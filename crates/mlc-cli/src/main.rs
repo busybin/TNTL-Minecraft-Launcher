@@ -1,5 +1,3 @@
-mod app;
-
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -7,11 +5,11 @@ use anyhow::{Result, bail};
 use clap::{Parser, Subcommand};
 use mlc_instance::Instance;
 use mlc_launch::{CrashKind, LaunchOptions};
-use mlc_model::{Environment, VersionJson};
+use mlc_model::VersionJson;
 use mlc_resolve::{LaunchPlan, MissingKind, VerifyMode};
-use mlc_source::{InstallEvent, InstallOptions, Installer, endpoints};
+use mlc_source::{InstallEvent, endpoints};
 
-use crate::app::Launcher;
+use mlc_app::{Launcher, list_instances};
 
 #[derive(Parser)]
 #[command(name = "mlc", version, about = "Minecraft launcher core (Windows and Linux)")]
@@ -168,17 +166,12 @@ fn cmd_install(
     no_instance: bool,
     name: Option<String>,
 ) -> Result<i32> {
-    let http = mlc_source::Http::new()?;
-    let install_options = InstallOptions {
-        assets: !no_assets,
-        ..InstallOptions::default()
-    };
-    let installer = Installer::new(&http, launcher.layout(), Environment::current());
-    let mut last_stage = "";
-    let report = installer.install(version, &install_options, &mut |event: InstallEvent| {
-        if event.stage != last_stage {
+    let last_stage = std::sync::Mutex::new(String::new());
+    let report = launcher.install(version, !no_assets, None, &|event: InstallEvent| {
+        let mut stage = last_stage.lock().unwrap_or_else(|poison| poison.into_inner());
+        if *stage != event.stage {
             println!("{}: {} files", event.stage, event.total);
-            last_stage = event.stage;
+            *stage = event.stage.to_string();
         }
     })?;
     println!(
@@ -246,7 +239,7 @@ fn cmd_import(launcher: &Launcher, path: &Path, name: Option<String>, version: O
 }
 
 fn cmd_list(launcher: &Launcher) -> Result<i32> {
-    let instances = app::list_instances(launcher)?;
+    let instances = list_instances(launcher)?;
     if instances.is_empty() {
         println!("no instances in {}", launcher.instances_dir().display());
         return Ok(0);
@@ -345,7 +338,7 @@ fn cmd_doctor(launcher: &Launcher) -> Result<i32> {
     println!("mc-launcher {}", env!("CARGO_PKG_VERSION"));
     println!("platform: {} {}", std::env::consts::OS, std::env::consts::ARCH);
     println!("data dir: {}", launcher.root.display());
-    println!("instances: {}", app::list_instances(launcher)?.len());
+    println!("instances: {}", list_instances(launcher)?.len());
     println!("java:");
     let installs = mlc_java::discover();
     if installs.is_empty() {

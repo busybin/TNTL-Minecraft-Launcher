@@ -1,0 +1,21 @@
+[package]
+name = "mlc-app"
+version = "0.0.0"
+edition = "2024"
+publish = false
+license.workspace = true
+
+[dependencies]
+mlc-auth = { path = "../mlc-auth" }
+mlc-instance = { path = "../mlc-instance" }
+mlc-java = { path = "../mlc-java" }
+mlc-launch = { path = "../mlc-launch" }
+mlc-model = { path = "../mlc-model" }
+mlc-resolve = { path = "../mlc-resolve" }
+mlc-source = { path = "../mlc-source" }
+mlc-store = { path = "../mlc-store" }
+
+anyhow.workspace = true
+dirs.workspace = true
+serde.workspace = true
+serde_json.workspace = true

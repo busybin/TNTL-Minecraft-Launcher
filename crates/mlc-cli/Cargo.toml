@@ -10,6 +10,7 @@ name = "mlc"
 path = "src/main.rs"
 
 [dependencies]
+mlc-app = { path = "../mlc-app" }
 mlc-auth = { path = "../mlc-auth" }
 mlc-instance = { path = "../mlc-instance" }
 mlc-java = { path = "../mlc-java" }

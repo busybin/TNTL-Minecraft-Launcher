@@ -769,6 +769,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "mlc-app"
+version = "0.0.0"
+dependencies = [
+ "anyhow",
+ "dirs",
+ "mlc-auth",
+ "mlc-instance",
+ "mlc-java",
+ "mlc-launch",
+ "mlc-model",
+ "mlc-resolve",
+ "mlc-source",
+ "mlc-store",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "mlc-auth"
 version = "0.0.0"
 dependencies = [
@@ -783,6 +801,7 @@ dependencies = [
  "anyhow",
  "clap",
  "dirs",
+ "mlc-app",
  "mlc-auth",
  "mlc-instance",
  "mlc-java",

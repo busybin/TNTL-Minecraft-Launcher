@@ -11,6 +11,9 @@ use std::thread::JoinHandle;
 use std::time::Instant;
 
 use mlc_resolve::LaunchPlan;
+
+/// Receives one line of game output as it is produced.
+pub type LineSink = Arc<dyn Fn(&str) + Send + Sync>;
 use thiserror::Error;
 
 #[derive(Debug, Error)]
@@ -31,13 +34,27 @@ pub enum LaunchError {
     },
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct LaunchOptions {
     pub log_path: PathBuf,
     /// Mirror game output to this process' stdout/stderr.
     pub echo: bool,
     /// Delete the natives directory before extracting.
     pub clean_natives: bool,
+    /// Receives every output line as it is written, for live consoles.
+    pub line_sink: Option<LineSink>,
+}
+
+impl std::fmt::Debug for LaunchOptions {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("LaunchOptions")
+            .field("log_path", &self.log_path)
+            .field("echo", &self.echo)
+            .field("clean_natives", &self.clean_natives)
+            .field("line_sink", &self.line_sink.is_some())
+            .finish()
+    }
 }
 
 impl LaunchOptions {
@@ -46,6 +63,7 @@ impl LaunchOptions {
             log_path: log_path.into(),
             echo: false,
             clean_natives: true,
+            line_sink: None,
         }
     }
 }
@@ -77,15 +95,34 @@ pub struct LaunchOutcome {
 }
 
 pub struct GameProcess {
-    child: Child,
+    child: Arc<Mutex<Child>>,
     log_path: PathBuf,
     started: Instant,
     pumps: Vec<JoinHandle<()>>,
 }
 
+/// Cheap handle that can stop the game from another thread.
+#[derive(Clone)]
+pub struct GameHandle {
+    child: Arc<Mutex<Child>>,
+}
+
+impl GameHandle {
+    pub fn kill(&self) {
+        let mut child = self.child.lock().unwrap_or_else(|poison| poison.into_inner());
+        let _ = child.kill();
+    }
+}
+
 impl GameProcess {
     pub fn id(&self) -> u32 {
-        self.child.id()
+        self.child.lock().unwrap_or_else(|poison| poison.into_inner()).id()
+    }
+
+    pub fn handle(&self) -> GameHandle {
+        GameHandle {
+            child: Arc::clone(&self.child),
+        }
     }
 
     pub fn log_path(&self) -> &Path {
@@ -93,11 +130,14 @@ impl GameProcess {
     }
 
     pub fn try_wait(&mut self) -> std::io::Result<Option<std::process::ExitStatus>> {
-        self.child.try_wait()
+        self.child
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .try_wait()
     }
 
     pub fn kill(&mut self) {
-        let _ = self.child.kill();
+        self.handle().kill();
     }
 
     pub fn wait(self) -> Result<LaunchOutcome, LaunchError> {
@@ -109,17 +149,24 @@ impl GameProcess {
     pub fn wait_timeout(mut self, timeout: Option<std::time::Duration>) -> Result<LaunchOutcome, LaunchError> {
         let deadline = timeout.map(|timeout| Instant::now() + timeout);
         let status = loop {
-            if let Some(status) = self.child.try_wait().map_err(|source| LaunchError::Spawn {
-                path: self.log_path.clone(),
-                source,
-            })? {
+            let exited = self
+                .child
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .try_wait()
+                .map_err(|source| LaunchError::Spawn {
+                    path: self.log_path.clone(),
+                    source,
+                })?;
+            if let Some(status) = exited {
                 break status;
             }
             if let Some(deadline) = deadline
                 && Instant::now() >= deadline
             {
-                let _ = self.child.kill();
-                break self.child.wait().map_err(|source| LaunchError::Spawn {
+                let mut child = self.child.lock().unwrap_or_else(|poison| poison.into_inner());
+                let _ = child.kill();
+                break child.wait().map_err(|source| LaunchError::Spawn {
                     path: self.log_path.clone(),
                     source,
                 })?;
@@ -180,21 +227,33 @@ pub fn launch(plan: &LaunchPlan, options: &LaunchOptions) -> Result<GameProcess,
 
     let mut pumps = Vec::new();
     if let Some(stdout) = child.stdout.take() {
-        pumps.push(pump(stdout, log.clone(), options.echo, false));
+        pumps.push(pump(
+            stdout,
+            log.clone(),
+            options.echo,
+            false,
+            options.line_sink.clone(),
+        ));
     }
     if let Some(stderr) = child.stderr.take() {
-        pumps.push(pump(stderr, log.clone(), options.echo, true));
+        pumps.push(pump(stderr, log.clone(), options.echo, true, options.line_sink.clone()));
     }
 
     Ok(GameProcess {
-        child,
+        child: Arc::new(Mutex::new(child)),
         log_path: options.log_path.clone(),
         started: Instant::now(),
         pumps,
     })
 }
 
-fn pump<R: Read + Send + 'static>(reader: R, log: Arc<Mutex<File>>, echo: bool, stderr: bool) -> JoinHandle<()> {
+fn pump<R: Read + Send + 'static>(
+    reader: R,
+    log: Arc<Mutex<File>>,
+    echo: bool,
+    stderr: bool,
+    sink: Option<LineSink>,
+) -> JoinHandle<()> {
     std::thread::spawn(move || {
         let reader = BufReader::new(reader);
         for line in reader.lines() {
@@ -202,6 +261,9 @@ fn pump<R: Read + Send + 'static>(reader: R, log: Arc<Mutex<File>>, echo: bool, 
             {
                 let mut file = log.lock().unwrap_or_else(|poison| poison.into_inner());
                 let _ = writeln!(file, "{line}");
+            }
+            if let Some(sink) = &sink {
+                sink(&line);
             }
             if echo {
                 if stderr {

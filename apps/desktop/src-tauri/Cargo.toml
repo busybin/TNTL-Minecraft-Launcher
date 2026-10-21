@@ -1,0 +1,24 @@
+[package]
+name = "mc-launcher-desktop"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+publish = false
+
+# Separate workspace: this crate needs the webkit toolchain and must not be
+# built by `cargo build --workspace` or CI.
+[workspace]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+mlc-app = { path = "../../../crates/mlc-app" }
+mlc-instance = { path = "../../../crates/mlc-instance" }
+mlc-launch = { path = "../../../crates/mlc-launch" }
+mlc-resolve = { path = "../../../crates/mlc-resolve" }
+mlc-source = { path = "../../../crates/mlc-source" }
+anyhow = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tauri = { version = "2", features = [] }

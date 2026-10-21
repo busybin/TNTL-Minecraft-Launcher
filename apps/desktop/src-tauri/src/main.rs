@@ -1,0 +1,320 @@
+//! Desktop shell: Tauri commands over the `mlc-app` service layer.
+
+#![forbid(unsafe_code)]
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+use std::path::PathBuf;
+use std::sync::Mutex;
+
+use mlc_app::{InstanceView, JavaView, Launcher, VersionView};
+use mlc_instance::Instance;
+use mlc_launch::{GameHandle, GameProcess, LaunchOptions};
+use mlc_resolve::{MissingKind, VerifyMode};
+use mlc_source::InstallEvent;
+use serde::Serialize;
+use tauri::{Emitter, Manager, State};
+
+struct AppState {
+    launcher: Launcher,
+    game: Mutex<Option<RunningGame>>,
+}
+
+struct RunningGame {
+    name: String,
+    handle: GameHandle,
+}
+
+#[derive(Serialize)]
+struct Bootstrap {
+    root: String,
+    instances: Vec<InstanceView>,
+    installed_versions: Vec<String>,
+    java: Vec<JavaView>,
+}
+
+#[derive(Clone, Serialize)]
+struct InstallDone {
+    version: String,
+    downloaded: usize,
+    skipped: usize,
+    bytes: u64,
+}
+
+#[derive(Clone, Serialize)]
+struct GameExit {
+    instance: String,
+    exit_code: Option<i32>,
+    duration_ms: u128,
+    crash: Option<CrashInfo>,
+}
+
+#[derive(Clone, Serialize)]
+struct CrashInfo {
+    kind: String,
+    summary: String,
+    hints: Vec<String>,
+}
+
+fn state_launcher(state: &State<'_, AppState>) -> Launcher {
+    Launcher::from_root(Some(state.launcher.root.clone()))
+}
+
+#[tauri::command]
+fn bootstrap(state: State<'_, AppState>) -> Result<Bootstrap, String> {
+    let launcher = state_launcher(&state);
+    Ok(Bootstrap {
+        root: launcher.root.display().to_string(),
+        instances: launcher.instance_views().map_err(message)?,
+        installed_versions: launcher.installed_versions(),
+        java: launcher.java_list(),
+    })
+}
+
+#[tauri::command]
+fn list_instances(state: State<'_, AppState>) -> Result<Vec<InstanceView>, String> {
+    state_launcher(&state).instance_views().map_err(message)
+}
+
+#[tauri::command]
+async fn list_versions(state: State<'_, AppState>, snapshots: bool) -> Result<Vec<VersionView>, String> {
+    let launcher = state_launcher(&state);
+    tauri::async_runtime::spawn_blocking(move || launcher.versions(snapshots).map_err(message))
+        .await
+        .map_err(message)?
+}
+
+#[tauri::command]
+async fn install_version(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    version: String,
+    assets: bool,
+    instance_name: Option<String>,
+) -> Result<(), String> {
+    let launcher = state_launcher(&state);
+    tauri::async_runtime::spawn_blocking(move || {
+        let _ = app.emit(
+            "install-start",
+            serde_json::json!({ "version": version, "instance": instance_name }),
+        );
+        let progress = |event: InstallEvent| {
+            let _ = app.emit("install-progress", &event);
+        };
+        let result = launcher.install(&version, assets, instance_name.as_deref(), &progress);
+        match result {
+            Ok(report) => {
+                let _ = app.emit(
+                    "install-done",
+                    InstallDone {
+                        version: report.version_id,
+                        downloaded: report.downloaded,
+                        skipped: report.skipped,
+                        bytes: report.bytes,
+                    },
+                );
+            }
+            Err(error) => {
+                let _ = app.emit("install-failed", format!("{error:#}"));
+            }
+        }
+    })
+    .await
+    .map_err(message)?;
+    Ok(())
+}
+
+#[tauri::command]
+fn create_instance(
+    state: State<'_, AppState>,
+    name: String,
+    version_id: String,
+    username: Option<String>,
+    max_memory_mb: Option<u32>,
+) -> Result<(), String> {
+    let launcher = state_launcher(&state);
+    let mut instance = Instance::new(&name, &version_id);
+    if let Some(username) = username.filter(|name| !name.trim().is_empty()) {
+        instance.username = username;
+    }
+    if let Some(memory) = max_memory_mb {
+        instance.max_memory_mb = memory.clamp(512, 65536);
+    }
+    launcher.create_instance(&instance).map_err(message)?;
+    Ok(())
+}
+
+#[tauri::command]
+fn save_instance(state: State<'_, AppState>, instance: Instance) -> Result<(), String> {
+    state_launcher(&state).save_instance(&instance).map_err(message)?;
+    Ok(())
+}
+
+#[tauri::command]
+fn load_instance(state: State<'_, AppState>, name: String) -> Result<Instance, String> {
+    state_launcher(&state).load_instance(&name).map_err(message)
+}
+
+#[tauri::command]
+fn delete_instance(state: State<'_, AppState>, name: String) -> Result<(), String> {
+    let launcher = state_launcher(&state);
+    let dir = launcher.instance_dir(&name).map_err(message)?;
+    if dir.exists() {
+        std::fs::remove_dir_all(&dir).map_err(message)?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn launch_instance(app: tauri::AppHandle, state: State<'_, AppState>, name: String) -> Result<u32, String> {
+    let mut running = state.game.lock().unwrap_or_else(|poison| poison.into_inner());
+    if let Some(game) = running.as_ref() {
+        return Err(format!("instance {} is already running", game.name));
+    }
+    let launcher = state_launcher(&state);
+    let instance = launcher.load_instance(&name).map_err(message)?;
+    let plan = launcher
+        .plan_instance(&instance, None, VerifyMode::Exists)
+        .map_err(message)?;
+    if !plan.missing.is_empty() {
+        let java_missing = plan.missing.iter().any(|missing| missing.kind == MissingKind::Java);
+        if java_missing {
+            return Err("no usable Java runtime found".to_string());
+        }
+        return Err(format!(
+            "instance {name} is incomplete; install {} again",
+            instance.version_id
+        ));
+    }
+    let log_path = launcher
+        .instance_dir(&name)
+        .map_err(message)?
+        .join("logs")
+        .join(format!("{}.log", timestamp()));
+    let mut options = LaunchOptions::new(&log_path);
+    let sink_app = app.clone();
+    options.line_sink = Some(std::sync::Arc::new(move |line: &str| {
+        let _ = sink_app.emit("game-line", line.to_string());
+    }));
+    let process = start_game(&plan, &options).map_err(message)?;
+    let pid = process.id();
+    let handle = process.handle();
+    *running = Some(RunningGame {
+        name: name.clone(),
+        handle,
+    });
+    drop(running);
+
+    let exit_app = app.clone();
+    std::thread::spawn(move || {
+        let exit = match process.wait() {
+            Ok(outcome) => GameExit {
+                instance: name.clone(),
+                exit_code: outcome.exit_code,
+                duration_ms: outcome.duration_ms,
+                crash: outcome.crash.map(|crash| CrashInfo {
+                    kind: format!("{:?}", crash.kind),
+                    summary: crash.summary,
+                    hints: crash.hints,
+                }),
+            },
+            Err(error) => GameExit {
+                instance: name.clone(),
+                exit_code: None,
+                duration_ms: 0,
+                crash: Some(CrashInfo {
+                    kind: "LaunchFailure".to_string(),
+                    summary: format!("{error:#}"),
+                    hints: Vec::new(),
+                }),
+            },
+        };
+        let _ = exit_app.emit("game-exit", exit.clone());
+        if let Some(state) = exit_app.try_state::<AppState>() {
+            let mut running = state.game.lock().unwrap_or_else(|poison| poison.into_inner());
+            if running.as_ref().is_some_and(|game| game.name == name) {
+                *running = None;
+            }
+        }
+    });
+    Ok(pid)
+}
+
+fn start_game(plan: &mlc_resolve::LaunchPlan, options: &LaunchOptions) -> anyhow::Result<GameProcess> {
+    Ok(mlc_launch::launch(plan, options)?)
+}
+
+#[tauri::command]
+fn stop_game(state: State<'_, AppState>) -> Result<bool, String> {
+    let running = state.game.lock().unwrap_or_else(|poison| poison.into_inner());
+    match running.as_ref() {
+        Some(game) => {
+            game.handle.kill();
+            Ok(true)
+        }
+        None => Ok(false),
+    }
+}
+
+#[tauri::command]
+fn running_instance(state: State<'_, AppState>) -> Option<String> {
+    let running = state.game.lock().unwrap_or_else(|poison| poison.into_inner());
+    running.as_ref().map(|game| game.name.clone())
+}
+
+#[tauri::command]
+fn read_log(path: String) -> Result<String, String> {
+    let path = PathBuf::from(path);
+    Ok(mlc_launch::read_tail(&path, 128 * 1024))
+}
+
+#[tauri::command]
+fn read_instance_log(state: State<'_, AppState>, name: String) -> Result<String, String> {
+    let launcher = state_launcher(&state);
+    let dir = launcher.instance_dir(&name).map_err(message)?;
+    match mlc_app::newest_log(&dir) {
+        Some(path) => Ok(mlc_launch::read_tail(&path, 128 * 1024)),
+        None => Ok(String::new()),
+    }
+}
+
+fn message(error: impl std::fmt::Display) -> String {
+    format!("{error:#}")
+}
+
+fn timestamp() -> u64 {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_secs())
+        .unwrap_or_default()
+}
+
+fn main() {
+    let launcher = Launcher::from_root(
+        std::env::var_os("MLC_ROOT")
+            .map(PathBuf::from)
+            .or_else(|| std::env::args().nth(1).map(PathBuf::from)),
+    );
+    tauri::Builder::default()
+        .manage(AppState {
+            launcher,
+            game: Mutex::new(None),
+        })
+        .invoke_handler(tauri::generate_handler![
+            bootstrap,
+            list_instances,
+            list_versions,
+            install_version,
+            create_instance,
+            save_instance,
+            load_instance,
+            delete_instance,
+            launch_instance,
+            stop_game,
+            running_instance,
+            read_log,
+            read_instance_log
+        ])
+        .run(tauri::generate_context!())
+        .expect("failed to start the desktop shell");
+}

@@ -1,21 +1,40 @@
 # Desktop shell
 
-Not scaffolded yet. The core is built and tested first so the UI has a stable
-contract.
+Tauri 2 + Vue 3 + TypeScript shell over the `mlc-app` service layer. Windows and
+Linux only; there is no macOS bundle target.
 
-Target: Tauri 2 + Vue 3 + TypeScript, Windows and Linux only.
+## Layout
+
+- `src/` — Vue UI. No game logic: everything goes through the commands in
+  `src-tauri/src/main.rs`.
+- `src-tauri/` — Rust shell. Commands validate input, call `mlc-app` on a worker
+  thread and stream progress back as Tauri events (`install-progress`,
+  `game-line`, `game-exit`, …).
+- The shell is a **separate Cargo workspace** so `cargo build --workspace` and CI
+  never need the webkit toolchain. It reaches the core crates by path.
+
+## Development
+
+Requires `webkit2gtk-4.1`, `libsoup3`, `gtk3`, Node and Rust.
 
 ```sh
-cd apps
-pnpm create tauri-app@latest desktop --template vue-ts --manager pnpm
+cd apps/desktop
+pnpm install
+pnpm tauri dev          # Vite on :1420 + the desktop window
 ```
 
-After scaffolding:
+The data directory defaults to the platform data dir (`~/.local/share/mc-launcher`
+on Linux). Pass `MLC_ROOT` or a directory argument to use another one.
 
-- add `apps/desktop/src-tauri` to the workspace members only if it is a Cargo
-  workspace member; otherwise keep it a separate Cargo project that depends on
-  the `mlc-*` crates by path;
-- remove every macOS bundle target and icon from `tauri.conf.json`;
-- keep commands thin: validate input, start a job, return a job id;
-- stream progress through Tauri events, not polling;
-- no business logic in the frontend.
+## Build
+
+```sh
+pnpm tauri build        # deb + appimage on Linux
+```
+
+## Checks
+
+```sh
+pnpm build              # vue-tsc + vite build
+cd src-tauri && cargo check
+```

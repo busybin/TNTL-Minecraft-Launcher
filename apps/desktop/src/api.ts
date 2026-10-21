@@ -1,0 +1,128 @@
+import { invoke } from "@tauri-apps/api/core";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+
+export interface InstanceView {
+  name: string;
+  version_id: string;
+  username: string;
+  max_memory_mb: number;
+  java: string | null;
+  imported: boolean;
+  dir: string;
+  game_dir: string;
+  installed: boolean;
+  last_log: string | null;
+}
+
+export interface VersionView {
+  id: string;
+  version_type: string;
+  release_time: string;
+  installed: boolean;
+}
+
+export interface JavaView {
+  path: string;
+  major: number;
+  version: string;
+  vendor: string | null;
+}
+
+export interface Bootstrap {
+  root: string;
+  instances: InstanceView[];
+  installed_versions: string[];
+  java: JavaView[];
+}
+
+/** Mirrors `mlc_instance::Instance`. */
+export interface InstanceConfig {
+  name: string;
+  version_id: string;
+  root: string | null;
+  game_dir: string | null;
+  java: string | null;
+  min_memory_mb: number | null;
+  max_memory_mb: number;
+  jvm_args: string[];
+  game_args: string[];
+  username: string;
+  width: number | null;
+  height: number | null;
+  created_at: string | null;
+}
+
+export interface InstallEvent {
+  stage: string;
+  done: number;
+  total: number;
+  bytes: number;
+  bytes_total: number | null;
+}
+
+export interface InstallDone {
+  version: string;
+  downloaded: number;
+  skipped: number;
+  bytes: number;
+}
+
+export interface CrashInfo {
+  kind: string;
+  summary: string;
+  hints: string[];
+}
+
+export interface GameExit {
+  instance: string;
+  exit_code: number | null;
+  duration_ms: number;
+  crash: CrashInfo | null;
+}
+
+export const api = {
+  bootstrap: () => invoke<Bootstrap>("bootstrap"),
+  listInstances: () => invoke<InstanceView[]>("list_instances"),
+  listVersions: (snapshots: boolean) => invoke<VersionView[]>("list_versions", { snapshots }),
+  installVersion: (version: string, assets: boolean, instanceName: string | null) =>
+    invoke<void>("install_version", { version, assets, instanceName }),
+  createInstance: (name: string, versionId: string, username: string | null, maxMemoryMb: number | null) =>
+    invoke<void>("create_instance", { name, versionId, username, maxMemoryMb }),
+  loadInstance: (name: string) => invoke<InstanceConfig>("load_instance", { name }),
+  saveInstance: (instance: InstanceConfig) => invoke<void>("save_instance", { instance }),
+  deleteInstance: (name: string) => invoke<void>("delete_instance", { name }),
+  launchInstance: (name: string) => invoke<number>("launch_instance", { name }),
+  stopGame: () => invoke<boolean>("stop_game"),
+  runningInstance: () => invoke<string | null>("running_instance"),
+  readInstanceLog: (name: string) => invoke<string>("read_instance_log", { name }),
+};
+
+export const events = {
+  onInstallProgress: (handler: (event: InstallEvent) => void) =>
+    listen<InstallEvent>("install-progress", (event) => handler(event.payload)),
+  onInstallStart: (handler: (payload: { version: string; instance: string | null }) => void) =>
+    listen<{ version: string; instance: string | null }>("install-start", (event) => handler(event.payload)),
+  onInstallDone: (handler: (payload: InstallDone) => void) =>
+    listen<InstallDone>("install-done", (event) => handler(event.payload)),
+  onInstallFailed: (handler: (payload: string) => void) =>
+    listen<string>("install-failed", (event) => handler(event.payload)),
+  onGameLine: (handler: (line: string) => void) => listen<string>("game-line", (event) => handler(event.payload)),
+  onGameExit: (handler: (payload: GameExit) => void) =>
+    listen<GameExit>("game-exit", (event) => handler(event.payload)),
+};
+
+export type { UnlistenFn };
+
+export function formatBytes(bytes: number): string {
+  if (!bytes) return "0 B";
+  const units = ["B", "KiB", "MiB", "GiB"];
+  const index = Math.min(units.length - 1, Math.floor(Math.log(bytes) / Math.log(1024)));
+  return `${(bytes / 1024 ** index).toFixed(index === 0 ? 0 : 1)} ${units[index]}`;
+}
+
+export function formatDuration(ms: number): string {
+  const seconds = Math.round(ms / 1000);
+  if (seconds < 60) return `${seconds}s`;
+  const minutes = Math.floor(seconds / 60);
+  return `${minutes}m ${seconds % 60}s`;
+}

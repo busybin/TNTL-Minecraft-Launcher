@@ -21,8 +21,9 @@ mlc-auth       Microsoft/Xbox auth, token refresh, OS keyring
 mlc-instance   instance model, mods, worlds, logs
 mlc-launch     process spawn, log pump, crash classification
 mlc-job        cancellable jobs and progress events
+mlc-app        service layer: instances, install, launch, Java; used by CLI and shell
 
-mlc-cli        depends on everything above
+mlc-cli        depends on mlc-app and the core crates
 apps/desktop   Tauri commands -> core; depends on crates, never the reverse
 ```
 

@@ -1,14 +1,15 @@
 # mc-launcher (working title)
 
 A Minecraft launcher for **Windows and Linux**, built from scratch. Rust core,
-headless CLI first; the Tauri 2 desktop shell comes later.
+headless CLI and a Tauri 2 desktop shell.
 
-Status: the core can install a vanilla version from the official Mojang sources
-and launch it. The CLI has been tested end to end on Linux with 1.20.1. The GUI
-does not exist yet.
+Status: the core installs vanilla versions from the official Mojang sources and
+launches them. Tested end to end on Linux with 1.20.1, through both the CLI and
+the desktop shell.
 
-- Rust workspace in `crates/`; the CLI is `mlc-cli`, binary `mlc`.
-- Desktop shell: Tauri 2 + Vue 3 under `apps/desktop` (not scaffolded yet).
+- Rust workspace in `crates/`; the CLI is `mlc-cli`, binary `mlc`; the shared
+  service layer is `mlc-app`.
+- Desktop shell: Tauri 2 + Vue 3 under `apps/desktop`.
 - Official upstream sources only. No Chinese mirrors, no mirror picker, no
   region detection. See [`docs/02-endpoints.md`](docs/02-endpoints.md).
 - Scope: [`docs/00-scope.md`](docs/00-scope.md)
@@ -16,6 +17,16 @@ does not exist yet.
 - Development workflow: [`docs/05-workflow.md`](docs/05-workflow.md)
 
 ## Try it
+
+Desktop shell (needs `webkit2gtk-4.1`, Node and Rust):
+
+```sh
+cd apps/desktop
+pnpm install
+pnpm tauri dev
+```
+
+Or use the CLI:
 
 ```sh
 cargo run -p mlc-cli -- install 1.20.1     # download from Mojang and create an instance

@@ -8,14 +8,31 @@ use mlc_store::RootLayout;
 use crate::endpoints;
 use crate::http::{DownloadOutcome, DownloadRequest, Http, SourceError};
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize)]
 pub struct InstallEvent {
     pub stage: &'static str,
+    /// Files finished in this stage.
     pub done: usize,
     pub total: usize,
+    /// Bytes downloaded in this stage. Counts retried bytes more than once.
+    pub bytes: u64,
+    /// Expected bytes for this stage, when every request declared a size.
+    pub bytes_total: Option<u64>,
 }
 
-#[derive(Debug, Clone, Default)]
+impl InstallEvent {
+    fn new(stage: &'static str, done: usize, total: usize) -> Self {
+        Self {
+            stage,
+            done,
+            total,
+            bytes: 0,
+            bytes_total: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, serde::Serialize)]
 pub struct InstallReport {
     pub version_id: String,
     pub downloaded: usize,
@@ -55,14 +72,10 @@ impl<'a> Installer<'a> {
         &self,
         id: &str,
         options: &InstallOptions,
-        progress: &mut dyn FnMut(InstallEvent),
+        progress: &(dyn Fn(InstallEvent) + Send + Sync),
     ) -> Result<InstallReport, SourceError> {
         let manifest = self.http.version_manifest()?;
-        progress(InstallEvent {
-            stage: "manifest",
-            done: 1,
-            total: 1,
-        });
+        progress(InstallEvent::new("manifest", 1, 1));
 
         // Version chain, target first.
         let mut chain = Vec::new();
@@ -76,11 +89,7 @@ impl<'a> Installer<'a> {
             current = json.inherits_from.clone();
             chain.push(json);
         }
-        progress(InstallEvent {
-            stage: "metadata",
-            done: chain.len(),
-            total: chain.len(),
-        });
+        progress(InstallEvent::new("metadata", chain.len(), chain.len()));
 
         let mut queue: Vec<DownloadRequest> = Vec::new();
         let mut seen = HashSet::new();
@@ -149,12 +158,7 @@ impl<'a> Installer<'a> {
             }
         }
 
-        let (downloaded, skipped, mut bytes) = self.download_all(&queue, options.concurrency)?;
-        progress(InstallEvent {
-            stage: "libraries",
-            done: queue.len(),
-            total: queue.len(),
-        });
+        let (downloaded, skipped, mut bytes) = self.download_all("libraries", &queue, options.concurrency, progress)?;
 
         if options.assets
             && let Some(index_ref) = &asset_index
@@ -181,14 +185,9 @@ impl<'a> Installer<'a> {
                         .with_size(object.size),
                 );
             }
-            let total = assets.len();
-            let (asset_downloaded, asset_skipped, asset_bytes) = self.download_all(&assets, options.concurrency)?;
+            let (asset_downloaded, asset_skipped, asset_bytes) =
+                self.download_all("assets", &assets, options.concurrency, progress)?;
             bytes += asset_bytes;
-            progress(InstallEvent {
-                stage: "assets",
-                done: total,
-                total,
-            });
             return Ok(InstallReport {
                 version_id: id.to_string(),
                 downloaded: downloaded + asset_downloaded,
@@ -286,10 +285,13 @@ impl<'a> Installer<'a> {
 
     fn download_all(
         &self,
+        stage: &'static str,
         requests: &[DownloadRequest],
         concurrency: usize,
+        progress: &(dyn Fn(InstallEvent) + Send + Sync),
     ) -> Result<(usize, usize, u64), SourceError> {
         if requests.is_empty() {
+            progress(InstallEvent::new(stage, 0, 0));
             return Ok((0, 0, 0));
         }
         let concurrency = concurrency.clamp(1, 32).min(requests.len());
@@ -298,6 +300,21 @@ impl<'a> Installer<'a> {
         let skipped = AtomicUsize::new(0);
         let bytes = AtomicUsize::new(0);
         let errors: Mutex<Vec<SourceError>> = Mutex::new(Vec::new());
+        let bytes_total = requests
+            .iter()
+            .map(|request| request.size)
+            .try_fold(0u64, |sum, size| size.map(|size| sum + size));
+        let started = std::time::Instant::now();
+        let last_emit = AtomicUsize::new(0);
+        let emit = |done: usize| {
+            progress(InstallEvent {
+                stage,
+                done,
+                total: requests.len(),
+                bytes: bytes.load(Ordering::Relaxed) as u64,
+                bytes_total,
+            });
+        };
 
         std::thread::scope(|scope| {
             for _ in 0..concurrency {
@@ -308,15 +325,26 @@ impl<'a> Installer<'a> {
                             break;
                         };
                         let mut last = 0u64;
-                        match self.http.download(request, &mut |size| {
+                        let result = self.http.download(request, &mut |size| {
                             bytes.fetch_add((size - last) as usize, Ordering::Relaxed);
                             last = size;
-                        }) {
+                            // At most one event per 100 ms keeps the channel
+                            // cheap while still tracking slow connections.
+                            let elapsed = started.elapsed().as_millis() as usize;
+                            if elapsed.saturating_sub(last_emit.load(Ordering::Relaxed)) >= 100
+                                && last_emit.swap(elapsed, Ordering::Relaxed) != elapsed
+                            {
+                                emit(next.load(Ordering::Relaxed).min(requests.len()));
+                            }
+                        });
+                        match result {
                             Ok(DownloadOutcome::AlreadyValid) => {
                                 skipped.fetch_add(1, Ordering::Relaxed);
+                                emit(next.load(Ordering::Relaxed).min(requests.len()));
                             }
                             Ok(DownloadOutcome::Downloaded) => {
                                 downloaded.fetch_add(1, Ordering::Relaxed);
+                                emit(next.load(Ordering::Relaxed).min(requests.len()));
                             }
                             Err(error) => {
                                 errors.lock().unwrap_or_else(|poison| poison.into_inner()).push(error);
@@ -335,10 +363,18 @@ impl<'a> Installer<'a> {
         {
             return Err(error);
         }
+        let bytes_done = bytes.load(Ordering::Relaxed) as u64;
+        progress(InstallEvent {
+            stage,
+            done: requests.len(),
+            total: requests.len(),
+            bytes: bytes_done,
+            bytes_total,
+        });
         Ok((
             downloaded.load(Ordering::Relaxed),
             skipped.load(Ordering::Relaxed),
-            bytes.load(Ordering::Relaxed) as u64,
+            bytes_done,
         ))
     }
 }

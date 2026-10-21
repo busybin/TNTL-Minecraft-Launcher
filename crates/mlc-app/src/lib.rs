@@ -1,0 +1,353 @@
+//! Service layer shared by the command line and the desktop shell.
+//!
+//! Everything here is synchronous and UI agnostic: callers pass callbacks for
+//! progress and log lines, and decide themselves whether to run on a worker
+//! thread.
+
+#![forbid(unsafe_code)]
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result, bail};
+use mlc_instance::Instance;
+use mlc_java::JavaInstall;
+use mlc_model::{Environment, VersionJson};
+use mlc_resolve::{InstanceOptions, LaunchPlan, ResolveInput, VerifyMode, plan as build_plan};
+use mlc_source::endpoints;
+use mlc_source::{InstallEvent, InstallOptions, InstallReport, Installer};
+use mlc_store::RootLayout;
+use serde::{Deserialize, Serialize};
+
+pub use mlc_source::Http;
+
+/// A launcher data directory: `instances/`, `versions/`, `libraries/`, `assets/`.
+pub struct Launcher {
+    pub root: PathBuf,
+}
+
+/// Instance view for user interfaces.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct InstanceView {
+    pub name: String,
+    pub version_id: String,
+    pub username: String,
+    pub max_memory_mb: u32,
+    pub java: Option<String>,
+    pub imported: bool,
+    pub dir: PathBuf,
+    pub game_dir: PathBuf,
+    pub installed: bool,
+    pub last_log: Option<PathBuf>,
+}
+
+/// Version entry for the install picker.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VersionView {
+    pub id: String,
+    pub version_type: String,
+    pub release_time: String,
+    pub installed: bool,
+}
+
+/// Java runtime view for settings.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct JavaView {
+    pub path: PathBuf,
+    pub major: u32,
+    pub version: String,
+    pub vendor: Option<String>,
+}
+
+impl Launcher {
+    pub fn from_root(root: Option<PathBuf>) -> Self {
+        let root = root.unwrap_or_else(|| {
+            dirs::data_dir()
+                .unwrap_or_else(|| PathBuf::from("."))
+                .join("mc-launcher")
+        });
+        Self { root }
+    }
+
+    pub fn layout(&self) -> RootLayout {
+        RootLayout::new(&self.root)
+    }
+
+    pub fn instances_dir(&self) -> PathBuf {
+        self.root.join("instances")
+    }
+
+    pub fn instance_dir(&self, name: &str) -> Result<PathBuf> {
+        validate_name(name)?;
+        Ok(self.instances_dir().join(name))
+    }
+
+    pub fn load_instance(&self, name: &str) -> Result<Instance> {
+        let dir = self.instance_dir(name)?;
+        Instance::load(&dir).with_context(|| format!("cannot load instance {name} at {}", dir.display()))
+    }
+
+    pub fn create_instance(&self, instance: &Instance) -> Result<PathBuf> {
+        let dir = self.instance_dir(&instance.name)?;
+        if dir.join(mlc_instance::INSTANCE_FILE).exists() {
+            bail!("instance {} already exists; pick another name", instance.name);
+        }
+        instance.save(&dir)?;
+        Ok(dir)
+    }
+
+    pub fn save_instance(&self, instance: &Instance) -> Result<PathBuf> {
+        let dir = self.instance_dir(&instance.name)?;
+        instance.save(&dir)?;
+        Ok(dir)
+    }
+
+    /// Read `id` and its `inheritsFrom` chain from disk.
+    pub fn load_chain(&self, layout: &RootLayout, id: &str) -> Result<Vec<VersionJson>> {
+        let mut chain = Vec::new();
+        let mut current = Some(id.to_string());
+        while let Some(version_id) = current {
+            if chain.iter().any(|json: &VersionJson| json.id == version_id) {
+                break;
+            }
+            if chain.len() > 16 {
+                bail!("version inheritance chain is too deep at {version_id}");
+            }
+            let path = layout.version_json(&version_id);
+            let bytes = fs::read(&path).with_context(|| {
+                format!(
+                    "version {version_id} is not installed ({}); run `mlc install {version_id}`",
+                    path.display()
+                )
+            })?;
+            let json: VersionJson = serde_json::from_slice(&bytes)
+                .with_context(|| format!("invalid version json at {}", path.display()))?;
+            current = json.inherits_from.clone();
+            chain.push(json);
+        }
+        Ok(chain)
+    }
+
+    pub fn required_java(&self, chain: &[VersionJson]) -> u32 {
+        chain
+            .iter()
+            .find_map(|version| version.java_version.as_ref().and_then(|java| java.major_version))
+            .unwrap_or(8)
+    }
+
+    pub fn resolve_java(&self, chain: &[VersionJson], override_path: Option<&Path>) -> (PathBuf, Option<JavaInstall>) {
+        if let Some(path) = override_path {
+            return (path.to_path_buf(), None);
+        }
+        let required = self.required_java(chain);
+        let installs = mlc_java::discover();
+        match mlc_java::select(&installs, required) {
+            Some(install) => (install.path.clone(), Some(install.clone())),
+            None => (PathBuf::from(if cfg!(windows) { "java.exe" } else { "java" }), None),
+        }
+    }
+
+    pub fn plan_instance(&self, instance: &Instance, java: Option<&Path>, verify: VerifyMode) -> Result<LaunchPlan> {
+        let instance_dir = self.instance_dir(&instance.name)?;
+        let layout = instance.layout(&self.root);
+        let chain = self.load_chain(&layout, &instance.version_id)?;
+        let (java_path, _) = self.resolve_java(&chain, java.or(instance.java.as_deref()));
+        let account = mlc_auth::Account::offline(&instance.username)?;
+        let mut options = InstanceOptions::new(instance.game_dir(&instance_dir), instance.natives_dir(&instance_dir));
+        options.java = java_path;
+        options.min_memory_mb = instance.min_memory_mb;
+        options.max_memory_mb = instance.max_memory_mb;
+        options.extra_jvm_args = instance.jvm_args.clone();
+        options.extra_game_args = instance.game_args.clone();
+        options.width = instance.width;
+        options.height = instance.height;
+        let input = ResolveInput {
+            chain,
+            roots: layout,
+            env: Environment::current(),
+            account,
+            options,
+            verify,
+            library_base_url: endpoints::LIBRARIES.to_string(),
+            launcher_version: env!("CARGO_PKG_VERSION").to_string(),
+        };
+        Ok(build_plan(&input)?)
+    }
+
+    /// Instances with enough derived data to render a list.
+    pub fn instance_views(&self) -> Result<Vec<InstanceView>> {
+        let mut views = Vec::new();
+        for instance in list_instances(self)? {
+            let dir = self.instance_dir(&instance.name)?;
+            let game_dir = instance.game_dir(&dir);
+            let layout = instance.layout(&self.root);
+            views.push(InstanceView {
+                installed: layout.version_json(&instance.version_id).exists(),
+                last_log: newest_log(&dir),
+                name: instance.name,
+                version_id: instance.version_id,
+                username: instance.username,
+                max_memory_mb: instance.max_memory_mb,
+                java: instance.java.map(|path| path.display().to_string()),
+                imported: instance.root.is_some(),
+                dir,
+                game_dir,
+            });
+        }
+        Ok(views)
+    }
+
+    /// Versions already present in `versions/`.
+    pub fn installed_versions(&self) -> Vec<String> {
+        let dir = self.root.join("versions");
+        let mut versions = Vec::new();
+        if let Ok(entries) = fs::read_dir(&dir) {
+            for entry in entries.flatten() {
+                let id = entry.file_name().to_string_lossy().to_string();
+                if self.layout().version_json(&id).exists() {
+                    versions.push(id);
+                }
+            }
+        }
+        versions.sort();
+        versions
+    }
+
+    pub fn versions(&self, snapshots: bool) -> Result<Vec<VersionView>> {
+        let http = Http::new()?;
+        let manifest = http.version_manifest()?;
+        let installed = self.installed_versions();
+        Ok(manifest
+            .versions
+            .into_iter()
+            .filter(|version| snapshots || version.version_type == "release")
+            .map(|version| VersionView {
+                installed: installed.contains(&version.id),
+                id: version.id,
+                version_type: version.version_type,
+                release_time: version.release_time.unwrap_or_default(),
+            })
+            .collect())
+    }
+
+    /// Download a version and optionally register it as an instance.
+    pub fn install(
+        &self,
+        version: &str,
+        assets: bool,
+        instance_name: Option<&str>,
+        progress: &(dyn Fn(InstallEvent) + Send + Sync),
+    ) -> Result<InstallReport> {
+        if let Some(name) = instance_name {
+            let dir = self.instance_dir(name)?;
+            if dir.join(mlc_instance::INSTANCE_FILE).exists() {
+                bail!("instance {name} already exists; pick another name");
+            }
+        }
+        let http = Http::new()?;
+        let options = InstallOptions {
+            assets,
+            ..InstallOptions::default()
+        };
+        let installer = Installer::new(&http, self.layout(), Environment::current());
+        let report = installer.install(version, &options, progress)?;
+        if let Some(name) = instance_name {
+            let instance = Instance::new(name, version);
+            self.create_instance(&instance)?;
+        }
+        Ok(report)
+    }
+
+    pub fn java_list(&self) -> Vec<JavaView> {
+        mlc_java::discover()
+            .into_iter()
+            .map(|install| JavaView {
+                path: install.path,
+                major: install.major,
+                version: install.version,
+                vendor: install.vendor,
+            })
+            .collect()
+    }
+}
+
+/// Instance names become directory names, so they must stay boring.
+pub fn validate_name(name: &str) -> Result<()> {
+    if name.is_empty()
+        || name == "."
+        || name == ".."
+        || name.contains('/')
+        || name.contains('\\')
+        || name.chars().any(|ch| ch.is_control())
+    {
+        bail!("invalid instance name: {name}");
+    }
+    Ok(())
+}
+
+pub fn sanitize_name(value: &str) -> String {
+    let name: String = value
+        .chars()
+        .map(|ch| {
+            if ch.is_ascii_alphanumeric() || ch == '.' || ch == '-' || ch == '_' {
+                ch
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    if name.is_empty() { "instance".to_string() } else { name }
+}
+
+pub fn list_instances(launcher: &Launcher) -> Result<Vec<Instance>> {
+    let dir = launcher.instances_dir();
+    let mut instances = Vec::new();
+    let Ok(entries) = fs::read_dir(&dir) else {
+        return Ok(instances);
+    };
+    for entry in entries.flatten() {
+        if !entry.path().is_dir() {
+            continue;
+        }
+        if let Ok(instance) = Instance::load(&entry.path()) {
+            instances.push(instance);
+        }
+    }
+    instances.sort_by(|left, right| left.name.cmp(&right.name));
+    Ok(instances)
+}
+
+/// Newest file in `<instance>/logs`, so the UI can offer "last log".
+pub fn newest_log(instance_dir: &Path) -> Option<PathBuf> {
+    let dir = instance_dir.join("logs");
+    let mut newest: Option<(std::time::SystemTime, PathBuf)> = None;
+    for entry in fs::read_dir(dir).ok()?.flatten() {
+        let path = entry.path();
+        let Ok(modified) = entry.metadata().and_then(|meta| meta.modified()) else {
+            continue;
+        };
+        if newest.as_ref().is_none_or(|(time, _)| modified > *time) {
+            newest = Some((modified, path));
+        }
+    }
+    newest.map(|(_, path)| path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_directory_traversal() {
+        assert!(validate_name("../escape").is_err());
+        assert!(validate_name("a/b").is_err());
+        assert!(validate_name("").is_err());
+        assert!(validate_name("1.20.1").is_ok());
+    }
+
+    #[test]
+    fn sanitizes_version_ids() {
+        assert_eq!(sanitize_name("1.20.1"), "1.20.1");
+        assert_eq!(sanitize_name("24w14a (test)"), "24w14a--test-");
+    }
+}
