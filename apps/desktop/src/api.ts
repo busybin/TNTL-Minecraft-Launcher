@@ -105,6 +105,9 @@ export const api = {
   loadInstance: (name: string) => invoke<InstanceConfig>("load_instance", { name }),
   saveInstance: (instance: InstanceConfig) => invoke<void>("save_instance", { instance }),
   deleteInstance: (name: string) => invoke<void>("delete_instance", { name }),
+  renameInstance: (name: string, newName: string) => invoke<string>("rename_instance", { name, newName }),
+  importInstance: (path: string, name: string | null, version: string | null) =>
+    invoke<string>("import_instance", { path, name, version }),
   launchInstance: (name: string) => invoke<number>("launch_instance", { name }),
   stopGame: () => invoke<boolean>("stop_game"),
   runningInstance: () => invoke<string | null>("running_instance"),

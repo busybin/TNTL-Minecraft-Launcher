@@ -17,6 +17,7 @@ defineEmits<{
   edit: [name: string];
   remove: [name: string];
   new: [];
+  importMc: [];
   refresh: [];
 }>();
 
@@ -41,7 +42,10 @@ const rest = computed(() => props.instances.filter((instance) => instance !== fe
       </div>
       <h2>Your library is empty</h2>
       <p>Grab a version from the official Mojang servers and it will land here, ready to play.</p>
-      <button class="primary" @click="$emit('new')"><Icon name="download" />Browse versions</button>
+      <div class="empty-actions">
+        <button class="primary" @click="$emit('new')"><Icon name="download" />Browse versions</button>
+        <button class="ghost" @click="$emit('importMc')"><Icon name="folder" />Import .minecraft</button>
+      </div>
     </div>
 
     <template v-else>
@@ -84,6 +88,9 @@ const rest = computed(() => props.instances.filter((instance) => instance !== fe
             </button>
             <button class="ghost" @click="$emit('new')">
               <Icon name="plus" :size="15" />New instance
+            </button>
+            <button class="ghost" @click="$emit('importMc')">
+              <Icon name="folder" :size="15" />Import
             </button>
             <button class="icon" title="Edit instance" @click="$emit('edit', featured.name)">
               <Icon name="edit" />
@@ -203,6 +210,13 @@ const rest = computed(() => props.instances.filter((instance) => instance !== fe
   color: var(--muted);
   font-size: 13px;
   line-height: 1.6;
+}
+
+.empty-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  justify-content: center;
 }
 
 .hero {

@@ -3,9 +3,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
-use mlc_instance::Instance;
 use mlc_launch::{CrashKind, LaunchOptions};
-use mlc_model::VersionJson;
 use mlc_resolve::{LaunchPlan, MissingKind, VerifyMode};
 use mlc_source::{InstallEvent, LoaderKind, endpoints};
 
@@ -67,6 +65,15 @@ enum Command {
         name: Option<String>,
         #[arg(long)]
         version: Option<String>,
+    },
+    /// Rename an instance (moves its directory).
+    Rename { instance: String, name: String },
+    /// Delete an instance and its game directory.
+    Delete {
+        instance: String,
+        /// Delete without asking.
+        #[arg(long)]
+        yes: bool,
     },
     /// List instances.
     List,
@@ -131,6 +138,8 @@ fn run(cli: Cli) -> Result<i32> {
         ),
         Command::Loaders { version, loader, limit } => cmd_loaders(&version, &loader, limit),
         Command::Import { path, name, version } => cmd_import(&launcher, &path, name, version),
+        Command::Rename { instance, name } => cmd_rename(&launcher, &instance, &name),
+        Command::Delete { instance, yes } => cmd_delete(&launcher, &instance, yes),
         Command::List => cmd_list(&launcher),
         Command::Plan { instance, json } => cmd_plan(&launcher, &instance, json),
         Command::Launch {
@@ -249,50 +258,39 @@ fn cmd_loaders(version: &str, loader: &str, limit: usize) -> Result<i32> {
 }
 
 fn cmd_import(launcher: &Launcher, path: &Path, name: Option<String>, version: Option<String>) -> Result<i32> {
-    let versions_dir = path.join("versions");
-    if !versions_dir.is_dir() {
-        bail!("{} does not look like a .minecraft directory", path.display());
-    }
-    let mut found: Vec<(String, String)> = Vec::new();
-    for entry in std::fs::read_dir(&versions_dir)?.flatten() {
-        let json_path = entry
-            .path()
-            .join(format!("{}.json", entry.file_name().to_string_lossy()));
-        let Ok(bytes) = std::fs::read(&json_path) else {
-            continue;
-        };
-        let Ok(json) = serde_json::from_slice::<VersionJson>(&bytes) else {
-            continue;
-        };
-        found.push((json.release_time.unwrap_or_default(), json.id));
-    }
-    if found.is_empty() {
-        bail!("no versions found in {}", versions_dir.display());
-    }
-    let version_id = match version {
-        Some(wanted) => {
-            if !found.iter().any(|(_, id)| id == &wanted) {
-                bail!("version {wanted} not found in {}", versions_dir.display());
-            }
-            wanted
-        }
-        None => {
-            found.sort();
-            found.last().map(|(_, id)| id.clone()).unwrap()
-        }
-    };
-    let instance_name = name.unwrap_or_else(|| sanitize_name(&version_id));
-    let mut instance = Instance::new(&instance_name, &version_id);
-    instance.root = Some(path.to_path_buf());
-    instance.game_dir = Some(path.to_path_buf());
-    let dir = launcher.create_instance(&instance)?;
+    let instance = launcher.import_instance(path, name.as_deref(), version.as_deref())?;
     println!(
-        "imported {} as instance {} ({})",
-        version_id,
-        instance_name,
-        dir.display()
+        "imported {} as instance {} (root {})",
+        instance.version_id,
+        instance.name,
+        path.display()
     );
     Ok(0)
+}
+
+fn cmd_rename(launcher: &Launcher, old: &str, new: &str) -> Result<i32> {
+    let dir = launcher.rename_instance(old, new)?;
+    println!("renamed {old} to {new} ({})", dir.display());
+    Ok(0)
+}
+
+fn cmd_delete(launcher: &Launcher, name: &str, yes: bool) -> Result<i32> {
+    if !yes && !confirm(&format!("delete instance {name} and its game directory?"))? {
+        println!("cancelled");
+        return Ok(0);
+    }
+    launcher.delete_instance(name)?;
+    println!("deleted {name}");
+    Ok(0)
+}
+
+fn confirm(question: &str) -> Result<bool> {
+    use std::io::Write;
+    print!("{question} [y/N] ");
+    std::io::stdout().flush()?;
+    let mut answer = String::new();
+    std::io::stdin().read_line(&mut answer)?;
+    Ok(matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes"))
 }
 
 fn cmd_list(launcher: &Launcher) -> Result<i32> {
@@ -450,20 +448,6 @@ fn print_missing(plan: &LaunchPlan) {
         let url = missing.url.as_ref().map(|url| format!("  {url}")).unwrap_or_default();
         println!("  [{:?}] {}{}", missing.kind, missing.path.display(), url);
     }
-}
-
-fn sanitize_name(value: &str) -> String {
-    let name: String = value
-        .chars()
-        .map(|ch| {
-            if ch.is_ascii_alphanumeric() || ch == '.' || ch == '-' || ch == '_' {
-                ch
-            } else {
-                '-'
-            }
-        })
-        .collect();
-    if name.is_empty() { "instance".to_string() } else { name }
 }
 
 fn timestamp() -> u64 {

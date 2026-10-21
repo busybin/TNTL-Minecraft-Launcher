@@ -12,10 +12,12 @@ const error = ref<string | null>(null);
 const saving = ref(false);
 const jvmArgs = ref("");
 const gameArgs = ref("");
+const name = ref("");
 
 onMounted(async () => {
   try {
     config.value = await api.loadInstance(props.name);
+    name.value = config.value.name;
     jvmArgs.value = config.value.jvm_args.join("\n");
     gameArgs.value = config.value.game_args.join("\n");
     const boot = await api.bootstrap();
@@ -37,6 +39,11 @@ async function save() {
   saving.value = true;
   error.value = null;
   try {
+    const nextName = name.value.trim() || props.name;
+    if (nextName !== props.name) {
+      await api.renameInstance(props.name, nextName);
+      config.value.name = nextName;
+    }
     await api.saveInstance({
       ...config.value,
       java: config.value.java?.trim() || null,
@@ -71,6 +78,10 @@ async function save() {
         <div class="group">
           <h3>Game</h3>
           <div class="grid">
+            <label>
+              <span>Instance name</span>
+              <input v-model="name" spellcheck="false" />
+            </label>
             <label>
               <span>Version</span>
               <input v-model="config.version_id" class="mono" spellcheck="false" />

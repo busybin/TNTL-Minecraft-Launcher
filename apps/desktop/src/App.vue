@@ -7,6 +7,7 @@ import InstallView from "./views/InstallView.vue";
 import SettingsView from "./views/SettingsView.vue";
 import GameConsole from "./views/GameConsole.vue";
 import InstanceEditor from "./views/InstanceEditor.vue";
+import ImportDialog from "./views/ImportDialog.vue";
 
 type Page = "instances" | "install" | "settings";
 
@@ -26,6 +27,8 @@ const logLoading = ref(false);
 
 const editorOpen = ref(false);
 const editorInstance = ref<string | null>(null);
+
+const importOpen = ref(false);
 
 const nav = [
   { id: "instances" as Page, label: "Instances", icon: "grid" },
@@ -134,6 +137,12 @@ function onSaved() {
   refresh();
 }
 
+function onImported(name: string) {
+  importOpen.value = false;
+  notify(`Imported ${name}`);
+  refresh();
+}
+
 const unlisteners: UnlistenFn[] = [];
 
 onMounted(async () => {
@@ -218,6 +227,7 @@ onUnmounted(() => {
           @edit="edit"
           @remove="remove"
           @new="page = 'install'"
+          @import-mc="importOpen = true"
           @refresh="refresh"
         />
 
@@ -249,6 +259,8 @@ onUnmounted(() => {
       @close="consoleOpen = false"
       @stop="stop"
     />
+
+    <ImportDialog v-if="importOpen" @close="importOpen = false" @imported="onImported" />
 
     <InstanceEditor
       v-if="editorOpen && editorInstance"

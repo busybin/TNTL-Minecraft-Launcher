@@ -185,12 +185,30 @@ fn load_instance(state: State<'_, AppState>, name: String) -> Result<Instance, S
 
 #[tauri::command]
 fn delete_instance(state: State<'_, AppState>, name: String) -> Result<(), String> {
+    state_launcher(&state).delete_instance(&name).map_err(message)
+}
+
+#[tauri::command]
+fn rename_instance(state: State<'_, AppState>, name: String, new_name: String) -> Result<String, String> {
     let launcher = state_launcher(&state);
-    let dir = launcher.instance_dir(&name).map_err(message)?;
-    if dir.exists() {
-        std::fs::remove_dir_all(&dir).map_err(message)?;
-    }
-    Ok(())
+    launcher
+        .rename_instance(&name, &new_name)
+        .map(|dir| dir.display().to_string())
+        .map_err(message)
+}
+
+#[tauri::command]
+fn import_instance(
+    state: State<'_, AppState>,
+    path: String,
+    name: Option<String>,
+    version: Option<String>,
+) -> Result<String, String> {
+    let launcher = state_launcher(&state);
+    launcher
+        .import_instance(std::path::Path::new(&path), name.as_deref(), version.as_deref())
+        .map(|instance| instance.name)
+        .map_err(message)
 }
 
 #[tauri::command]
@@ -353,6 +371,8 @@ fn main() {
             save_instance,
             load_instance,
             delete_instance,
+            rename_instance,
+            import_instance,
             launch_instance,
             stop_game,
             running_instance,

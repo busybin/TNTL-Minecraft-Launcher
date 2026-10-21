@@ -141,6 +141,86 @@ impl Launcher {
         Ok(dir)
     }
 
+    /// Move an instance directory and update the name inside `instance.json`.
+    pub fn rename_instance(&self, old: &str, new: &str) -> Result<PathBuf> {
+        validate_name(new)?;
+        let old_dir = self.instance_dir(old)?;
+        let new_dir = self.instance_dir(new)?;
+        if old == new {
+            return Ok(old_dir);
+        }
+        if !old_dir.join(mlc_instance::INSTANCE_FILE).exists() {
+            bail!("instance {old} does not exist");
+        }
+        if new_dir.exists() {
+            bail!("instance {new} already exists; pick another name");
+        }
+        fs::rename(&old_dir, &new_dir).with_context(|| format!("cannot rename {old} to {new}"))?;
+        let mut instance = Instance::load(&new_dir)?;
+        instance.name = new.to_string();
+        instance.save(&new_dir)?;
+        Ok(new_dir)
+    }
+
+    /// Delete an instance directory (game files inside it included).
+    pub fn delete_instance(&self, name: &str) -> Result<()> {
+        let dir = self.instance_dir(name)?;
+        if dir.exists() {
+            fs::remove_dir_all(&dir).with_context(|| format!("cannot delete {}", dir.display()))?;
+        }
+        Ok(())
+    }
+
+    /// Register an existing `.minecraft` directory as an instance without
+    /// copying anything: the instance keeps a pointer to that root.
+    pub fn import_instance(&self, path: &Path, name: Option<&str>, version: Option<&str>) -> Result<Instance> {
+        let versions_dir = path.join("versions");
+        if !versions_dir.is_dir() {
+            bail!("{} does not look like a .minecraft directory", path.display());
+        }
+        let mut found: Vec<(String, String)> = Vec::new();
+        for entry in fs::read_dir(&versions_dir)?.flatten() {
+            let json_path = entry
+                .path()
+                .join(format!("{}.json", entry.file_name().to_string_lossy()));
+            let Ok(bytes) = fs::read(&json_path) else {
+                continue;
+            };
+            let Ok(json) = serde_json::from_slice::<VersionJson>(&bytes) else {
+                continue;
+            };
+            found.push((json.release_time.unwrap_or_default(), json.id));
+        }
+        if found.is_empty() {
+            bail!("no versions found in {}", versions_dir.display());
+        }
+        let version_id = match version {
+            Some(wanted) => {
+                if !found.iter().any(|(_, id)| id.as_str() == wanted) {
+                    bail!("version {wanted} not found in {}", versions_dir.display());
+                }
+                wanted.to_string()
+            }
+            None => {
+                found.sort();
+                found.last().map(|(_, id)| id.clone()).unwrap()
+            }
+        };
+        let instance_name = name
+            .map(ToString::to_string)
+            .unwrap_or_else(|| sanitize_name(&version_id));
+        validate_name(&instance_name)?;
+        let dir = self.instance_dir(&instance_name)?;
+        if dir.join(mlc_instance::INSTANCE_FILE).exists() {
+            bail!("instance {instance_name} already exists; pick another name");
+        }
+        let mut instance = Instance::new(&instance_name, &version_id);
+        instance.root = Some(path.to_path_buf());
+        instance.game_dir = Some(path.to_path_buf());
+        instance.save(&dir)?;
+        Ok(instance)
+    }
+
     /// Read `id` and its `inheritsFrom` chain from disk.
     pub fn load_chain(&self, layout: &RootLayout, id: &str) -> Result<Vec<VersionJson>> {
         let mut chain = Vec::new();
