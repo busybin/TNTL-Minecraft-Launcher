@@ -3,9 +3,23 @@ name = "mlc-cli"
 version = "0.0.0"
 edition = "2024"
 publish = false
+license.workspace = true
 
 [[bin]]
 name = "mlc"
 path = "src/main.rs"
 
 [dependencies]
+mlc-auth = { path = "../mlc-auth" }
+mlc-instance = { path = "../mlc-instance" }
+mlc-java = { path = "../mlc-java" }
+mlc-launch = { path = "../mlc-launch" }
+mlc-model = { path = "../mlc-model" }
+mlc-resolve = { path = "../mlc-resolve" }
+mlc-source = { path = "../mlc-source" }
+mlc-store = { path = "../mlc-store" }
+
+anyhow.workspace = true
+clap.workspace = true
+dirs.workspace = true
+serde_json.workspace = true

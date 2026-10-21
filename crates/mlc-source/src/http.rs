@@ -1,0 +1,248 @@
+use std::fs::{self, File};
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use mlc_store::{StoreError, Verify, verify_file};
+use serde::de::DeserializeOwned;
+use thiserror::Error;
+
+use crate::endpoints;
+
+#[derive(Debug, Error)]
+pub enum SourceError {
+    #[error("network error: {0}")]
+    Network(#[from] reqwest::Error),
+    #[error("http status {status} for {url}")]
+    Status { status: u16, url: String },
+    #[error("io error at {path}: {source}")]
+    Io {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+    #[error("hash mismatch for {path}: expected {expected}, got {actual}")]
+    Hash {
+        path: PathBuf,
+        expected: String,
+        actual: String,
+    },
+    #[error("unknown version: {0}")]
+    UnknownVersion(String),
+    #[error("download failed after {attempts} attempts: {url}")]
+    Retries { attempts: u32, url: String },
+    #[error(transparent)]
+    Store(#[from] StoreError),
+}
+
+fn io_error(path: &Path, source: std::io::Error) -> SourceError {
+    SourceError::Io {
+        path: path.to_path_buf(),
+        source,
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct DownloadRequest {
+    pub url: String,
+    pub dest: PathBuf,
+    pub sha1: Option<String>,
+    pub size: Option<u64>,
+}
+
+impl DownloadRequest {
+    pub fn new(url: impl Into<String>, dest: impl Into<PathBuf>) -> Self {
+        Self {
+            url: url.into(),
+            dest: dest.into(),
+            sha1: None,
+            size: None,
+        }
+    }
+
+    pub fn with_sha1(mut self, sha1: impl Into<String>) -> Self {
+        self.sha1 = Some(sha1.into());
+        self
+    }
+
+    pub fn with_size(mut self, size: u64) -> Self {
+        self.size = Some(size);
+        self
+    }
+
+    fn is_valid(&self) -> bool {
+        matches!(verify_file(&self.dest, self.sha1.as_deref(), self.size), Verify::Ok)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DownloadOutcome {
+    AlreadyValid,
+    Downloaded,
+}
+
+#[derive(Debug, Clone)]
+pub struct Http {
+    client: reqwest::blocking::Client,
+}
+
+impl Http {
+    pub fn new() -> Result<Self, SourceError> {
+        let client = reqwest::blocking::Client::builder()
+            .user_agent(endpoints::user_agent())
+            .connect_timeout(Duration::from_secs(15))
+            .pool_max_idle_per_host(8)
+            .build()?;
+        Ok(Self { client })
+    }
+
+    pub fn get_json<T: DeserializeOwned>(&self, url: &str) -> Result<T, SourceError> {
+        let body = self.get_bytes(url, 8 * 1024 * 1024)?;
+        serde_json::from_slice(&body).map_err(|error| SourceError::Io {
+            path: PathBuf::from(url),
+            source: std::io::Error::new(std::io::ErrorKind::InvalidData, error),
+        })
+    }
+
+    pub fn get_bytes(&self, url: &str, limit: usize) -> Result<Vec<u8>, SourceError> {
+        let mut last_error = None;
+        for attempt in 0..4 {
+            if attempt > 0 {
+                std::thread::sleep(backoff(attempt));
+            }
+            match self.client.get(url).send() {
+                Ok(response) => {
+                    let status = response.status();
+                    if status.is_success() {
+                        let mut body = Vec::new();
+                        let mut limited = response.take(limit as u64 + 1);
+                        limited.read_to_end(&mut body).map_err(|error| SourceError::Io {
+                            path: PathBuf::from(url),
+                            source: error,
+                        })?;
+                        return Ok(body);
+                    }
+                    if retryable(status.as_u16()) {
+                        last_error = Some(SourceError::Status {
+                            status: status.as_u16(),
+                            url: url.to_string(),
+                        });
+                        continue;
+                    }
+                    return Err(SourceError::Status {
+                        status: status.as_u16(),
+                        url: url.to_string(),
+                    });
+                }
+                Err(error) => {
+                    let retry = error.is_timeout() || error.is_connect() || error.is_request();
+                    last_error = Some(SourceError::Network(error));
+                    if !retry {
+                        break;
+                    }
+                }
+            }
+        }
+        Err(last_error.unwrap_or(SourceError::Retries {
+            attempts: 4,
+            url: url.to_string(),
+        }))
+    }
+
+    /// Download one artifact. Existing files that pass verification are kept.
+    pub fn download(
+        &self,
+        request: &DownloadRequest,
+        progress: &mut dyn FnMut(u64),
+    ) -> Result<DownloadOutcome, SourceError> {
+        if request.is_valid() {
+            return Ok(DownloadOutcome::AlreadyValid);
+        }
+        if let Some(parent) = request.dest.parent() {
+            fs::create_dir_all(parent).map_err(|error| io_error(parent, error))?;
+        }
+        let temp = temp_path(&request.dest);
+        let mut last_error = None;
+        for attempt in 0..4 {
+            if attempt > 0 {
+                std::thread::sleep(backoff(attempt));
+            }
+            match self.fetch_to_file(&request.url, &temp, progress) {
+                Ok(()) => {
+                    let actual = mlc_store::sha1_file(&temp).map_err(|error| io_error(&temp, error))?;
+                    if let Some(expected) = &request.sha1
+                        && !actual.eq_ignore_ascii_case(expected)
+                    {
+                        let _ = fs::remove_file(&temp);
+                        return Err(SourceError::Hash {
+                            path: request.dest.clone(),
+                            expected: expected.clone(),
+                            actual,
+                        });
+                    }
+                    fs::rename(&temp, &request.dest).map_err(|error| io_error(&request.dest, error))?;
+                    return Ok(DownloadOutcome::Downloaded);
+                }
+                Err(error) => {
+                    let _ = fs::remove_file(&temp);
+                    let retry = matches!(error, SourceError::Network(_) | SourceError::Status { .. });
+                    last_error = Some(error);
+                    if !retry {
+                        break;
+                    }
+                }
+            }
+        }
+        Err(last_error.unwrap_or(SourceError::Retries {
+            attempts: 4,
+            url: request.url.clone(),
+        }))
+    }
+
+    fn fetch_to_file(&self, url: &str, dest: &Path, progress: &mut dyn FnMut(u64)) -> Result<(), SourceError> {
+        let mut response = self.client.get(url).send()?;
+        let status = response.status();
+        if !status.is_success() {
+            return Err(SourceError::Status {
+                status: status.as_u16(),
+                url: url.to_string(),
+            });
+        }
+        let mut file = File::create(dest).map_err(|error| io_error(dest, error))?;
+        let mut buffer = [0u8; 64 * 1024];
+        let mut total = 0u64;
+        loop {
+            let read = response.read(&mut buffer).map_err(|error| SourceError::Io {
+                path: dest.to_path_buf(),
+                source: error,
+            })?;
+            if read == 0 {
+                break;
+            }
+            file.write_all(&buffer[..read]).map_err(|error| io_error(dest, error))?;
+            total += read as u64;
+            progress(total);
+        }
+        file.flush().map_err(|error| io_error(dest, error))?;
+        Ok(())
+    }
+}
+
+fn retryable(status: u16) -> bool {
+    status == 408 || status == 429 || (500..600).contains(&status)
+}
+
+fn backoff(attempt: u32) -> Duration {
+    let base = 400u64 << attempt.min(4);
+    let jitter = (std::process::id() as u64 * 31 + attempt as u64 * 17) % 250;
+    Duration::from_millis(base + jitter)
+}
+
+fn temp_path(dest: &Path) -> PathBuf {
+    let mut name = dest
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "download".to_string());
+    name.push_str(&format!(".{}.part", std::process::id()));
+    dest.with_file_name(name)
+}

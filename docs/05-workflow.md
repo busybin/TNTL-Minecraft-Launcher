@@ -18,8 +18,34 @@ Other distributions map the same packages.
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
+bash scripts/check-endpoints.sh
 cargo run -p mlc-cli -- --help
 ```
+
+## Headless end-to-end check
+
+The CLI is the integration test. On a machine without a display, run the game
+under Xvfb (Linux):
+
+```sh
+export MLC_ROOT="$HOME/tmp/mlc-smoke"
+export JAVA_HOME=/path/to/jdk-17
+cargo run -p mlc-cli -- install 1.20.1
+cargo run -p mlc-cli -- verify 1.20.1
+xvfb-run -a -s "-screen 0 1280x720x24 +extension GLX" \
+  cargo run -p mlc-cli -- launch 1.20.1 --timeout 40
+```
+
+Success looks like `Setting user:`, `Backend library: LWJGL` and
+`Sound engine started` in the instance log, and a clean exit after the timeout.
+Without software GL (`LIBGL_ALWAYS_SOFTWARE=1`) the client may fail in the
+render thread on a server GPU-less host.
+
+Mute the instance before a headless run so the host does not play the menu
+music: put `soundCategory_master:0.0` (and the other `soundCategory_*` keys) in
+`<instance>/minecraft/options.txt`. Do not point
+`-Dorg.lwjgl.openal.libname` at a missing library; the client crashes during
+sound initialization instead of falling back to silence.
 
 The desktop app is scaffolded once, after P1, so the core is stable first:
 

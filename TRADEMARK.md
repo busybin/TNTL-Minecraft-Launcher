@@ -10,10 +10,9 @@ You may:
 
 You may not:
 
-- use the name, logo or icon for a modified version or a fork, including a
-  macOS port;
+- use the name, logo or icon for a modified version or a fork;
 - imply endorsement by the project;
 - register a confusingly similar name or domain.
 
-Forks must use a different name and icon. This applies regardless of whether
-the fork complies with the platform restriction.
+Forks must use a different name and icon. This is separate from the GPL-3.0
+license, which governs the code itself.

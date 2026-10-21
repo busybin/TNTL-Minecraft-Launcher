@@ -3,5 +3,9 @@ name = "mlc-launch"
 version = "0.0.0"
 edition = "2024"
 publish = false
+license.workspace = true
 
 [dependencies]
+mlc-resolve = { path = "../mlc-resolve" }
+mlc-store = { path = "../mlc-store" }
+thiserror.workspace = true
