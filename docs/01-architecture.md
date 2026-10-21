@@ -1,0 +1,117 @@
+# Architecture (ADR-0001, draft)
+
+## Goals
+
+1. The launcher does not need a JVM. Java is only a runtime that gets launched.
+2. The core is headless, deterministic where it matters, and testable without a
+   desktop.
+3. A launch is described by data (`LaunchPlan`) before anything is executed.
+4. Network access is explicit, typed and auditable.
+5. No global mutable state; no UI toolkit inside the core.
+
+## Crate graph
+
+```
+mlc-model      pure data: version JSON, rules, arguments, asset index
+mlc-resolve    pure: version tree -> LaunchPlan + missing objects
+mlc-store      content-addressed objects, external read-only roots, verify/repair
+mlc-source     network sources: Mojang, Fabric, Quilt, NeoForge, Forge, Modrinth, CurseForge
+mlc-java       JVM discovery and version matching
+mlc-auth       Microsoft/Xbox auth, token refresh, OS keyring
+mlc-instance   instance model, mods, worlds, logs
+mlc-launch     process spawn, log pump, crash classification
+mlc-job        cancellable jobs and progress events
+
+mlc-cli        depends on everything above
+apps/desktop   Tauri commands -> core; depends on crates, never the reverse
+```
+
+Dependency direction is one-way. `mlc-model` has no project dependencies;
+nothing under `crates/` may depend on Tauri, Vue or any GUI crate.
+
+## Invariants
+
+1. **No UI in the core.** `mlc-cli` can install, verify and launch a game with
+   no window system.
+2. **`resolve` is pure.** It takes the version tree, the environment and the
+   instance overrides, and returns a `LaunchPlan`. It performs no I/O.
+3. **Missing files are data, not an excuse to fetch.** `resolve` reports missing
+   objects; fetching is a separate job the caller starts explicitly.
+4. **No hidden network.** Every host lives in `mlc_source::endpoints`. CI runs
+   `scripts/check-endpoints.sh`; a forbidden host fails the build.
+5. **No region detection and no mirror picking.** There is exactly one source
+   per artifact, and it is the official one.
+6. **Jobs are cancellable and observable.** Every long operation is a `Job`
+   with an id, a stage, progress and a cancellation token. The UI subscribes to
+   events; it never polls internal state.
+7. **Settings are versioned.** A single schema with explicit migrations and
+   atomic writes (temp file + rename). Secrets live in the OS keyring, never in
+   JSON.
+8. **Instance changes are transactional.** Write a journal, apply, then commit
+   with an atomic rename; a crash leaves a recoverable state.
+9. **Source and docs are English.** User-visible strings go through Fluent;
+   there is no string concatenation in the core.
+
+## LaunchPlan
+
+```rust
+pub struct LaunchPlan {
+    pub java: PathBuf,
+    pub jvm_args: Vec<String>,
+    pub main_class: String,
+    pub classpath: Vec<PathBuf>,
+    pub natives: Vec<PathBuf>,
+    pub game_args: Vec<String>,
+    pub working_dir: PathBuf,
+    pub env: BTreeMap<String, String>,
+    pub warnings: Vec<Diagnostic>,
+    pub missing: Vec<MissingObject>,
+}
+```
+
+A plan can be printed, diffed, stored in a bug report and replayed. This is the
+main debugging and testing surface.
+
+## Storage
+
+- `objects/<sha1[0..2]>/<sha1[2..]>` — content-addressed, immutable.
+- External roots (an existing `.minecraft`, another launcher's libraries and
+  assets) are mounted read-only and verified by hash; nothing is copied unless
+  the user asks for isolation.
+- Instances reference objects; a mark-and-sweep GC removes unreferenced
+  objects.
+- Downloads are resumable, hash-checked and written to a temp file first.
+
+## Network
+
+- One module owns hosts, paths and user agents.
+- Per-host concurrency limits, exponential backoff with jitter, `Retry-After`
+  support.
+- No request is made at startup except the explicit update check (opt-in) and
+  the version list the user opens.
+- HTTP proxy comes from the system/environment; there is no proxy UI.
+
+## Security
+
+- Zip extraction rejects absolute paths, `..`, symlinks and entries that escape
+  the destination.
+- Every downloaded artifact is verified against its published hash.
+- Executing a downloaded jar is only allowed for loader installers, after an
+  explicit user action.
+- Logs redact access tokens and profile secrets.
+
+## Testing
+
+- Golden fixtures: real version JSONs, asset indexes and loader metadata,
+  checked into `crates/*/tests/fixtures`.
+- Property tests for rule evaluation (os, arch, features).
+- A local HTTP server for download/retry tests; no test hits the internet by
+  default.
+- A smoke test that builds a plan for a hand-written 1.20.1 tree and compares it
+  to a stored expectation.
+
+## UI
+
+- Tauri 2 commands are thin wrappers around core jobs.
+- The frontend keeps only view state; persisted state belongs to the core.
+- i18n: Fluent bundles, English source, `zh-Hans` first translation.
