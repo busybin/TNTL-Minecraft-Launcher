@@ -153,7 +153,7 @@ pub struct PackEnv {
 
 impl PackFile {
     /// Files marked `unsupported` on the client stay out of the game directory.
-    fn client_side(&self) -> bool {
+    pub fn client_side(&self) -> bool {
         self.env
             .as_ref()
             .and_then(|env| env.client.as_deref())

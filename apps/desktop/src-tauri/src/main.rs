@@ -323,9 +323,27 @@ async fn install_mods(
 }
 
 #[tauri::command]
-fn list_content(state: State<'_, AppState>, name: String, kind: String) -> Result<Vec<mlc_app::ContentFile>, String> {
+fn list_content(
+    state: State<'_, AppState>,
+    name: String,
+    kind: String,
+) -> Result<mlc_app::ContentListing, String> {
     let kind = mlc_app::ProjectKind::from_key(&kind).ok_or_else(|| format!("unknown project kind {kind}"))?;
     state_launcher(&state).content(&name, kind).map_err(message)
+}
+
+#[tauri::command]
+fn set_content_enabled(
+    state: State<'_, AppState>,
+    name: String,
+    kind: String,
+    file: String,
+    enabled: bool,
+) -> Result<mlc_app::ContentListing, String> {
+    let kind = mlc_app::ProjectKind::from_key(&kind).ok_or_else(|| format!("unknown project kind {kind}"))?;
+    state_launcher(&state)
+        .set_content_enabled(&name, kind, &file, enabled)
+        .map_err(message)
 }
 
 #[tauri::command]
@@ -370,26 +388,67 @@ async fn install_projects(
 }
 
 #[tauri::command]
-async fn check_mod_updates(state: State<'_, AppState>, instance: String) -> Result<Vec<mlc_app::ModUpdate>, String> {
+async fn check_updates(
+    state: State<'_, AppState>,
+    instance: String,
+    kind: String,
+) -> Result<Vec<mlc_app::ModUpdate>, String> {
     let launcher = state_launcher(&state);
-    tauri::async_runtime::spawn_blocking(move || launcher.check_mod_updates(&instance).map_err(message))
+    let kind = mlc_app::ProjectKind::from_key(&kind).ok_or_else(|| format!("unknown project kind {kind}"))?;
+    tauri::async_runtime::spawn_blocking(move || launcher.check_updates(&instance, kind).map_err(message))
         .await
         .map_err(message)?
 }
 
 #[tauri::command]
-async fn update_mods(
+async fn update_content(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
     instance: String,
+    kind: String,
     files: Vec<String>,
 ) -> Result<Vec<InstalledMod>, String> {
     let launcher = state_launcher(&state);
+    let kind = mlc_app::ProjectKind::from_key(&kind).ok_or_else(|| format!("unknown project kind {kind}"))?;
     tauri::async_runtime::spawn_blocking(move || {
         launcher
-            .update_mods(&instance, &files, &|event| {
+            .update_content(&instance, kind, &files, &|event| {
                 let _ = app.emit("mod-progress", event);
             })
+            .map_err(message)
+    })
+    .await
+    .map_err(message)?
+}
+
+#[tauri::command]
+async fn check_pack_update(state: State<'_, AppState>, instance: String) -> Result<mlc_app::PackUpdate, String> {
+    let launcher = state_launcher(&state);
+    tauri::async_runtime::spawn_blocking(move || launcher.check_pack_update(&instance).map_err(message))
+        .await
+        .map_err(message)?
+}
+
+#[tauri::command]
+async fn update_pack(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    instance: String,
+    version_id: String,
+) -> Result<mlc_app::PackUpdateReport, String> {
+    let launcher = state_launcher(&state);
+    tauri::async_runtime::spawn_blocking(move || {
+        launcher
+            .update_pack(
+                &instance,
+                &version_id,
+                &|event| {
+                    let _ = app.emit("install-progress", &event);
+                },
+                &|event| {
+                    let _ = app.emit("pack-progress", &event);
+                },
+            )
             .map_err(message)
     })
     .await
@@ -568,8 +627,11 @@ fn main() {
             search_projects,
             install_projects,
             list_content,
-            check_mod_updates,
-            update_mods,
+            set_content_enabled,
+            check_updates,
+            update_content,
+            check_pack_update,
+            update_pack,
             launch_instance,
             stop_game,
             running_instance,

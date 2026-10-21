@@ -152,15 +152,45 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
-    /// Check installed mods for newer Modrinth builds.
+    /// Check installed mods, resource packs or shaders for newer builds.
     Updates {
         instance: String,
-        /// Download and install the newer jars.
+        /// `mod`, `resourcepack` or `shader`.
+        #[arg(long, default_value = "mod", value_name = "KIND")]
+        kind: String,
+        /// Download and install the newer files.
         #[arg(long)]
         apply: bool,
-        /// Only update these files (defaults to every outdated mod).
+        /// Only update these files (defaults to everything outdated).
         #[arg(long = "file", value_name = "FILE")]
         files: Vec<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// List resource packs or shaders, or switch one on/off.
+    Content {
+        instance: String,
+        /// `resourcepack` or `shader`.
+        #[arg(long, default_value = "resourcepack", value_name = "KIND")]
+        kind: String,
+        /// Switch this file on.
+        #[arg(long)]
+        enable: Option<String>,
+        /// Switch this file off.
+        #[arg(long)]
+        disable: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Check a Modrinth modpack instance for a newer build, or install one.
+    Pack {
+        instance: String,
+        /// Install the newest build (prefers the one that keeps the game version).
+        #[arg(long)]
+        apply: bool,
+        /// Install this pack version instead of the newest one.
+        #[arg(long, value_name = "VERSION_ID")]
+        version: Option<String>,
         #[arg(long)]
         json: bool,
     },
@@ -259,10 +289,24 @@ fn run(cli: Cli) -> Result<i32> {
         } => cmd_add(&launcher, &project, &instance, &kind, json),
         Command::Updates {
             instance,
+            kind,
             apply,
             files,
             json,
-        } => cmd_updates(&launcher, &instance, apply, &files, json),
+        } => cmd_updates(&launcher, &instance, &kind, apply, &files, json),
+        Command::Content {
+            instance,
+            kind,
+            enable,
+            disable,
+            json,
+        } => cmd_content(&launcher, &instance, &kind, enable, disable, json),
+        Command::Pack {
+            instance,
+            apply,
+            version,
+            json,
+        } => cmd_pack(&launcher, &instance, apply, version, json),
         Command::Modpack { path, name, json } => cmd_modpack(&launcher, &path, name, json),
         Command::Doctor => cmd_doctor(&launcher),
     }
@@ -648,9 +692,18 @@ fn cmd_add(launcher: &Launcher, project: &str, instance: &str, kind: &str, json:
     Ok(0)
 }
 
-fn cmd_updates(launcher: &Launcher, instance: &str, apply: bool, files: &[String], json: bool) -> Result<i32> {
+fn cmd_updates(
+    launcher: &Launcher,
+    instance: &str,
+    kind: &str,
+    apply: bool,
+    files: &[String],
+    json: bool,
+) -> Result<i32> {
+    let kind = ProjectKind::from_key(kind)
+        .with_context(|| format!("unknown project kind {kind}; expected mod, resourcepack or shader"))?;
     if apply {
-        let applied = launcher.update_mods(instance, files, &|event| match event {
+        let applied = launcher.update_content(instance, kind, files, &|event| match event {
             ModEvent::Resolving { project } => println!("updating {project}"),
             ModEvent::Installed {
                 title, version, file, ..
@@ -665,13 +718,13 @@ fn cmd_updates(launcher: &Launcher, instance: &str, apply: bool, files: &[String
         return Ok(0);
     }
 
-    let updates = launcher.check_mod_updates(instance)?;
+    let updates = launcher.check_updates(instance, kind)?;
     if json {
         println!("{}", serde_json::to_string_pretty(&updates)?);
         return Ok(0);
     }
     if updates.is_empty() {
-        println!("all mods of {instance} are up to date");
+        println!("all {kind}s of {instance} are up to date");
         return Ok(0);
     }
     println!("{} update(s) available:", updates.len());
@@ -681,7 +734,137 @@ fn cmd_updates(launcher: &Launcher, instance: &str, apply: bool, files: &[String
             update.name, update.current_version, update.latest_version, update.latest_file
         );
     }
-    println!("run `mlc updates {instance} --apply` to install them");
+    println!("run `mlc updates {instance} --kind {kind} --apply` to install them");
+    Ok(0)
+}
+
+fn cmd_content(
+    launcher: &Launcher,
+    instance: &str,
+    kind: &str,
+    enable: Option<String>,
+    disable: Option<String>,
+    json: bool,
+) -> Result<i32> {
+    let kind = ProjectKind::from_key(kind)
+        .with_context(|| format!("unknown project kind {kind}; expected resourcepack or shader"))?;
+    let listing = match (enable, disable) {
+        (Some(file), None) => launcher.set_content_enabled(instance, kind, &file, true)?,
+        (None, Some(file)) => launcher.set_content_enabled(instance, kind, &file, false)?,
+        (Some(_), Some(_)) => bail!("pick either --enable or --disable"),
+        (None, None) => launcher.content(instance, kind)?,
+    };
+    if json {
+        println!("{}", serde_json::to_string_pretty(&listing)?);
+        return Ok(0);
+    }
+    if listing.files.is_empty() {
+        println!("no {kind}s installed for {instance}");
+        return Ok(0);
+    }
+    if !listing.toggle_supported {
+        println!("switching is unavailable: install Iris to enable shaders from here");
+    }
+    for entry in listing.files {
+        let state = if entry.enabled { "on" } else { "off" };
+        println!(
+            "{state:<4} {:<44} {:.1} MiB",
+            entry.file,
+            entry.bytes as f64 / (1024.0 * 1024.0)
+        );
+    }
+    Ok(0)
+}
+
+fn cmd_pack(launcher: &Launcher, instance: &str, apply: bool, version: Option<String>, json: bool) -> Result<i32> {
+    let update = launcher.check_pack_update(instance)?;
+    if apply {
+        let target = match version {
+            Some(id) => update
+                .targets
+                .iter()
+                .find(|target| target.version_id == id)
+                .with_context(|| format!("version {id} is not a newer build of {}", update.name))?,
+            None => update
+                .targets
+                .first()
+                .with_context(|| format!("{} is up to date ({})", update.name, update.current_version))?,
+        };
+        let chosen = target.clone();
+        let last_stage = std::sync::Mutex::new(String::new());
+        let report = launcher.update_pack(
+            instance,
+            &chosen.version_id,
+            &|event: InstallEvent| {
+                let mut stage = last_stage.lock().unwrap_or_else(|poison| poison.into_inner());
+                if *stage != event.stage {
+                    println!("{}: {} files", event.stage, event.total);
+                    *stage = event.stage.to_string();
+                }
+            },
+            &|event: PackEvent| match event {
+                PackEvent::Installed { path, .. } => println!("downloaded {path}"),
+                PackEvent::Skipped { path } => println!("already present: {path}"),
+                PackEvent::Extracting { prefix, entries } => {
+                    println!("copied {entries} file(s) from {prefix}/");
+                }
+                PackEvent::Downloading { .. } => {}
+            },
+        )?;
+        if json {
+            println!("{}", serde_json::to_string_pretty(&report)?);
+            return Ok(0);
+        }
+        println!(
+            "updated {} to {} ({}{}), removed {} stale file(s)",
+            report.name,
+            report.version_number,
+            report.game_version,
+            report
+                .loader
+                .as_deref()
+                .map(|loader| format!(" + {loader}"))
+                .unwrap_or_default(),
+            report.removed
+        );
+        println!(
+            "{} pack file(s): {} downloaded, {} already valid, {:.1} MiB; {} override file(s)",
+            report.files.files,
+            report.files.downloaded,
+            report.files.skipped,
+            report.files.bytes as f64 / (1024.0 * 1024.0),
+            report.files.overrides
+        );
+        return Ok(0);
+    }
+    if json {
+        println!("{}", serde_json::to_string_pretty(&update)?);
+        return Ok(0);
+    }
+    println!(
+        "{} {} (Minecraft {})",
+        update.name, update.current_version, update.current_game_version
+    );
+    if update.targets.is_empty() {
+        println!("up to date");
+        return Ok(0);
+    }
+    for target in &update.targets {
+        let kind = if target.in_place {
+            "same game version"
+        } else {
+            "new game version"
+        };
+        println!(
+            "{:<12} {} ({}, {}, {:.1} MiB, {kind})",
+            target.version_id,
+            target.version_number,
+            target.game_version,
+            target.version_type,
+            target.size as f64 / (1024.0 * 1024.0)
+        );
+    }
+    println!("run `mlc pack {instance} --apply` to install the first one");
     Ok(0)
 }
 

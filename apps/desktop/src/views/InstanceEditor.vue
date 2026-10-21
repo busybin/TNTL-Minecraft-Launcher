@@ -4,20 +4,24 @@ import {
   api,
   events,
   formatBytes,
+  type ContentFile,
   type InstanceConfig,
   type JavaView,
   type ModInfo,
   type ModProgress,
   type ModUpdate,
+  type PackProgress,
+  type PackTarget,
+  type PackUpdate,
   type ProjectKind,
-  type ContentFile,
   type UnlistenFn,
 } from "../api";
 import Icon from "../components/Icon.vue";
+import UpdateList from "../components/UpdateList.vue";
 import ModrinthDialog from "./ModrinthDialog.vue";
 import { t } from "../i18n";
 
-const props = defineProps<{ name: string }>();
+const props = defineProps<{ name: string; modpack?: string | null }>();
 const emit = defineEmits<{ close: []; saved: [] }>();
 
 const config = ref<InstanceConfig | null>(null);
@@ -30,17 +34,27 @@ const name = ref("");
 const mods = ref<ModInfo[]>([]);
 const resourcePacks = ref<ContentFile[]>([]);
 const shaders = ref<ContentFile[]>([]);
+const shaderToggle = ref(false);
 const browseKind = ref<ProjectKind>("mod");
 const toggling = ref<string | null>(null);
+const togglingContent = ref<string | null>(null);
 const browsing = ref(false);
-const updates = ref<ModUpdate[]>([]);
-const checking = ref(false);
+const modUpdates = ref<ModUpdate[]>([]);
+const packUpdates = ref<ModUpdate[]>([]);
+const shaderUpdates = ref<ModUpdate[]>([]);
+const checking = ref<ProjectKind | null>(null);
+const checkingPack = ref(false);
 const updating = ref<string | null>(null);
+const packUpdate = ref<PackUpdate | null>(null);
+const packUpdating = ref<string | null>(null);
 const modStatus = ref<string | null>(null);
-let unlisten: UnlistenFn | null = null;
+const packStatus = ref<string | null>(null);
+const shaderStatus = ref<string | null>(null);
+const bundleStatus = ref<string | null>(null);
+let unlisten: UnlistenFn[] = [];
 
 onMounted(async () => {
-  unlisten = await events.onModProgress(onProgress);
+  unlisten = [await events.onModProgress(onProgress), await events.onPackProgress(onPackProgress)];
   try {
     config.value = await api.loadInstance(props.name);
     name.value = config.value.name;
@@ -55,7 +69,7 @@ onMounted(async () => {
   }
 });
 
-onBeforeUnmount(() => unlisten?.());
+onBeforeUnmount(() => unlisten.forEach((off) => off()));
 
 function onProgress(event: ModProgress) {
   if (event.stage === "downloading") {
@@ -63,6 +77,15 @@ function onProgress(event: ModProgress) {
     modStatus.value = t("modrinth.progress", { name: event.project, size });
   } else if (event.stage === "resolving") {
     modStatus.value = t("modrinth.resolving", { name: event.project });
+  }
+}
+
+function onPackProgress(event: PackProgress) {
+  if (event.stage === "downloading") {
+    const size = event.total ? `${formatBytes(event.done)} / ${formatBytes(event.total)}` : formatBytes(event.done);
+    bundleStatus.value = t("editor.packDownloading", { size });
+  } else if (event.stage === "extracting") {
+    bundleStatus.value = t("editor.packOverrides", { prefix: event.prefix, count: event.entries });
   }
 }
 
@@ -75,10 +98,13 @@ async function reloadMods() {
 }
 
 async function reloadContent() {
-  const name = config.value?.name ?? props.name;
+  const instance = config.value?.name ?? props.name;
   try {
-    resourcePacks.value = await api.listContent(name, "resourcepack");
-    shaders.value = await api.listContent(name, "shader");
+    const packs = await api.listContent(instance, "resourcepack");
+    resourcePacks.value = packs.files;
+    const shaderListing = await api.listContent(instance, "shader");
+    shaders.value = shaderListing.files;
+    shaderToggle.value = shaderListing.toggle_supported;
   } catch (cause) {
     error.value = String(cause);
   }
@@ -93,31 +119,47 @@ async function onBrowsed() {
   await Promise.all([reloadMods(), reloadContent()]);
 }
 
-async function checkUpdates() {
-  checking.value = true;
+function updatesOf(kind: ProjectKind): ModUpdate[] {
+  return kind === "mod" ? modUpdates.value : kind === "resourcepack" ? packUpdates.value : shaderUpdates.value;
+}
+
+function setUpdates(kind: ProjectKind, list: ModUpdate[]) {
+  if (kind === "mod") modUpdates.value = list;
+  else if (kind === "resourcepack") packUpdates.value = list;
+  else shaderUpdates.value = list;
+}
+
+function setStatus(kind: ProjectKind, text: string | null) {
+  if (kind === "mod") modStatus.value = text;
+  else if (kind === "resourcepack") packStatus.value = text;
+  else shaderStatus.value = text;
+}
+
+async function checkKind(kind: ProjectKind) {
+  checking.value = kind;
   error.value = null;
-  modStatus.value = t("editor.checkingModrinth");
+  setStatus(kind, t("editor.checkingModrinth"));
   try {
-    updates.value = await api.checkModUpdates(props.name);
-    modStatus.value = updates.value.length
-      ? t("editor.updatesAvailable", { count: updates.value.length })
-      : t("editor.allUpToDate");
+    const list = await api.checkUpdates(props.name, kind);
+    setUpdates(kind, list);
+    setStatus(kind, list.length ? null : t("editor.noUpdates"));
   } catch (cause) {
     error.value = String(cause);
-    modStatus.value = null;
+    setStatus(kind, null);
   } finally {
-    checking.value = false;
+    checking.value = null;
   }
 }
 
-async function applyUpdates(files: string[]) {
+async function applyUpdates(kind: ProjectKind, files: string[]) {
   updating.value = files.length === 1 ? files[0] : "*";
   error.value = null;
   try {
-    const applied = await api.updateMods(props.name, files);
-    modStatus.value = applied.length ? t("editor.updated", { count: applied.length }) : t("editor.nothingToUpdate");
-    updates.value = files.length ? updates.value.filter((update) => !files.includes(update.file)) : [];
-    await reloadMods();
+    const applied = await api.updateContent(props.name, kind, files);
+    setStatus(kind, applied.length ? t("editor.updated", { count: applied.length }) : t("editor.nothingToUpdate"));
+    setUpdates(kind, files.length ? updatesOf(kind).filter((update) => !files.includes(update.file)) : []);
+    if (kind === "mod") await reloadMods();
+    else await reloadContent();
   } catch (cause) {
     error.value = String(cause);
   } finally {
@@ -134,6 +176,57 @@ async function toggleMod(mod: ModInfo) {
     error.value = String(cause);
   } finally {
     toggling.value = null;
+  }
+}
+
+async function toggleContent(kind: "resourcepack" | "shader", file: ContentFile) {
+  togglingContent.value = file.file;
+  error.value = null;
+  try {
+    const listing = await api.setContentEnabled(props.name, kind, file.file, !file.enabled);
+    if (kind === "resourcepack") resourcePacks.value = listing.files;
+    else shaders.value = listing.files;
+  } catch (cause) {
+    error.value = String(cause);
+  } finally {
+    togglingContent.value = null;
+  }
+}
+
+async function checkPackUpdate() {
+  checkingPack.value = true;
+  error.value = null;
+  bundleStatus.value = t("editor.checkingModrinth");
+  try {
+    const update = await api.checkPackUpdate(props.name);
+    packUpdate.value = update;
+    bundleStatus.value = update.targets.length
+      ? t("editor.packUpdateAvailable", { current: update.current_version })
+      : t("editor.packUpToDate");
+  } catch (cause) {
+    error.value = String(cause);
+    bundleStatus.value = null;
+  } finally {
+    checkingPack.value = false;
+  }
+}
+
+async function applyPackUpdate(target: PackTarget) {
+  packUpdating.value = target.version_id;
+  error.value = null;
+  bundleStatus.value = t("editor.packUpdating", { version: target.version_number });
+  try {
+    const report = await api.updatePack(props.name, target.version_id);
+    bundleStatus.value = t("editor.packUpdated", { version: report.version_number });
+    packUpdate.value = null;
+    config.value = await api.loadInstance(props.name);
+    await Promise.all([reloadMods(), reloadContent()]);
+    emit("saved");
+  } catch (cause) {
+    error.value = String(cause);
+    bundleStatus.value = null;
+  } finally {
+    packUpdating.value = null;
   }
 }
 
@@ -185,6 +278,43 @@ async function save() {
       <p v-if="error" class="error">{{ error }}</p>
 
       <div v-if="config" class="body scroll">
+        <div v-if="modpack" class="group">
+          <div class="group-head">
+            <h3>
+              {{ t("editor.modpack") }}
+              <span class="count">{{ modpack }}</span>
+            </h3>
+            <button class="ghost small" :disabled="checkingPack || packUpdating !== null" @click="checkPackUpdate">
+              <Icon name="refresh" :size="13" /> {{ checkingPack ? t("editor.checking") : t("editor.checkPackUpdate") }}
+            </button>
+          </div>
+          <div v-if="packUpdate?.targets.length" class="updates">
+            <div class="updates-head">
+              <span>{{ t("editor.packUpdateAvailable", { current: packUpdate.current_version }) }}</span>
+            </div>
+            <ul>
+              <li v-for="target in packUpdate.targets" :key="target.version_id">
+                <div class="mod-text">
+                  <strong>{{ target.version_number }}</strong>
+                  <small class="mono">
+                    {{ t("modpack.gameVersion", { version: target.game_version }) }} · {{ target.version_type }} ·
+                    {{ formatBytes(target.size) }}
+                  </small>
+                  <small v-if="!target.in_place">{{ t("editor.packNewGame") }}</small>
+                </div>
+                <button
+                  class="ghost small"
+                  :disabled="packUpdating !== null"
+                  @click="applyPackUpdate(target)"
+                >
+                  {{ packUpdating === target.version_id ? t("editor.updating") : t("editor.update") }}
+                </button>
+              </li>
+            </ul>
+          </div>
+          <p v-else-if="bundleStatus" class="hint">{{ bundleStatus }}</p>
+        </div>
+
         <div class="group">
           <h3>{{ t("editor.game") }}</h3>
           <div class="grid">
@@ -231,37 +361,19 @@ async function save() {
         <div class="group">
           <div class="group-head">
             <h3>{{ t("editor.mods") }} <span v-if="mods.length" class="count">{{ mods.length }}</span></h3>
-            <button class="ghost small" :disabled="checking || !mods.length" @click="checkUpdates">
-              <Icon name="refresh" :size="13" /> {{ checking ? t("editor.checking") : t("editor.checkUpdates") }}
+            <button class="ghost small" :disabled="checking !== null || !mods.length" @click="checkKind('mod')">
+              <Icon name="refresh" :size="13" /> {{ checking === "mod" ? t("editor.checking") : t("editor.checkUpdates") }}
             </button>
             <button class="ghost small" :disabled="!config || updating !== null" @click="browsing = true">
               <Icon name="spark" :size="13" /> {{ t("editor.browseModrinth") }}
             </button>
           </div>
-          <div v-if="updates.length" class="updates">
-            <div class="updates-head">
-              <span>{{ t("editor.updatesAvailable", { count: updates.length }) }}</span>
-              <button class="primary small" :disabled="updating !== null" @click="applyUpdates([])">
-                {{ updating === "*" ? t("editor.updating") : t("editor.updateAll") }}
-              </button>
-            </div>
-            <ul>
-              <li v-for="update in updates" :key="update.file">
-                <div class="mod-text">
-                  <strong>{{ update.name }}</strong>
-                  <small class="mono">{{ update.current_version }} → {{ update.latest_version }}</small>
-                </div>
-                <button
-                  class="ghost small"
-                  :disabled="updating !== null"
-                  @click="applyUpdates([update.file])"
-                >
-                  {{ updating === update.file ? t("editor.updating") : t("editor.update") }}
-                </button>
-              </li>
-            </ul>
-          </div>
-          <p v-else-if="modStatus" class="hint">{{ modStatus }}</p>
+          <UpdateList
+            :updates="modUpdates"
+            :busy="updating"
+            @apply="(files) => applyUpdates('mod', files)"
+          />
+          <p v-if="!modUpdates.length && modStatus" class="hint">{{ modStatus }}</p>
           <p v-if="!mods.length" class="mods-empty">
             {{ t("editor.noMods") }}
           </p>
@@ -289,17 +401,39 @@ async function save() {
               {{ t("editor.resourcePacks") }}
               <span v-if="resourcePacks.length" class="count">{{ resourcePacks.length }}</span>
             </h3>
+            <button
+              class="ghost small"
+              :disabled="checking !== null || !resourcePacks.length"
+              @click="checkKind('resourcepack')"
+            >
+              <Icon name="refresh" :size="13" />
+              {{ checking === "resourcepack" ? t("editor.checking") : t("editor.checkUpdates") }}
+            </button>
             <button class="ghost small" @click="openBrowse('resourcepack')">
               <Icon name="spark" :size="13" /> {{ t("editor.browseModrinth") }}
             </button>
           </div>
+          <UpdateList
+            :updates="packUpdates"
+            :busy="updating"
+            @apply="(files) => applyUpdates('resourcepack', files)"
+          />
+          <p v-if="!packUpdates.length && packStatus" class="hint">{{ packStatus }}</p>
           <p v-if="!resourcePacks.length" class="mods-empty">{{ t("editor.noResourcePacks") }}</p>
           <ul v-else class="mods">
-            <li v-for="pack in resourcePacks" :key="pack.file">
+            <li v-for="pack in resourcePacks" :key="pack.file" :class="{ off: !pack.enabled }">
               <div class="mod-text">
                 <strong>{{ pack.file }}</strong>
                 <small class="mono">{{ formatBytes(pack.bytes) }}</small>
               </div>
+              <button
+                class="toggle"
+                :class="{ on: pack.enabled }"
+                :disabled="togglingContent === pack.file"
+                @click="toggleContent('resourcepack', pack)"
+              >
+                {{ pack.enabled ? t("editor.enabled") : t("editor.disabled") }}
+              </button>
             </li>
           </ul>
         </div>
@@ -310,19 +444,39 @@ async function save() {
               {{ t("editor.shaders") }}
               <span v-if="shaders.length" class="count">{{ shaders.length }}</span>
             </h3>
+            <button class="ghost small" :disabled="checking !== null || !shaders.length" @click="checkKind('shader')">
+              <Icon name="refresh" :size="13" />
+              {{ checking === "shader" ? t("editor.checking") : t("editor.checkUpdates") }}
+            </button>
             <button class="ghost small" @click="openBrowse('shader')">
               <Icon name="spark" :size="13" /> {{ t("editor.browseModrinth") }}
             </button>
           </div>
+          <UpdateList
+            :updates="shaderUpdates"
+            :busy="updating"
+            @apply="(files) => applyUpdates('shader', files)"
+          />
+          <p v-if="!shaderUpdates.length && shaderStatus" class="hint">{{ shaderStatus }}</p>
           <p v-if="!shaders.length" class="mods-empty">{{ t("editor.noShaders") }}</p>
           <ul v-else class="mods">
-            <li v-for="shader in shaders" :key="shader.file">
+            <li v-for="shader in shaders" :key="shader.file" :class="{ off: !shader.enabled }">
               <div class="mod-text">
                 <strong>{{ shader.file }}</strong>
                 <small class="mono">{{ formatBytes(shader.bytes) }}</small>
               </div>
+              <button
+                v-if="shaderToggle"
+                class="toggle"
+                :class="{ on: shader.enabled }"
+                :disabled="togglingContent === shader.file"
+                @click="toggleContent('shader', shader)"
+              >
+                {{ shader.enabled ? t("editor.enabled") : t("editor.disabled") }}
+              </button>
             </li>
           </ul>
+          <p v-if="shaders.length && !shaderToggle" class="hint">{{ t("editor.shadersNeedIris") }}</p>
         </div>
 
         <p v-if="config.game_dir" class="hint">
@@ -505,12 +659,6 @@ textarea {
   gap: 10px;
   font-size: 11.5px;
   color: var(--accent);
-}
-
-.updates-head .primary.small {
-  margin-left: auto;
-  padding: 4px 12px;
-  font-size: 11px;
 }
 
 .updates ul {

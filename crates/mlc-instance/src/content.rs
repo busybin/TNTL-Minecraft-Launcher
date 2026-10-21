@@ -1,0 +1,300 @@
+//! Resource packs and shaders: which files exist and which ones the game has
+//! switched on.
+//!
+//! Resource packs live in `options.txt` (`resourcePacks`, a JSON array of
+//! `file/<name>` entries). Shaders are owned by the shader mod: Iris keeps the
+//! active pack in `config/iris.properties` (`shaderPack`, `enableShaders`).
+
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use mlc_store::{StoreError, atomic_write};
+use thiserror::Error;
+
+pub const OPTIONS_FILE: &str = "options.txt";
+pub const IRIS_CONFIG: &str = "config/iris.properties";
+
+#[derive(Debug, Error)]
+pub enum ContentError {
+    #[error("io error at {path}: {source}")]
+    Io {
+        path: PathBuf,
+        #[source]
+        source: io::Error,
+    },
+    #[error(transparent)]
+    Store(#[from] StoreError),
+    #[error("shaders cannot be switched: Iris is not installed in this instance")]
+    NoShaderLoader,
+}
+
+fn io_error(path: &Path, source: io::Error) -> ContentError {
+    ContentError::Io {
+        path: path.to_path_buf(),
+        source,
+    }
+}
+
+/// File names in a content directory, sorted. A missing directory is empty.
+pub fn list(dir: &Path) -> io::Result<Vec<String>> {
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error),
+    };
+    let mut files: Vec<String> = entries
+        .flatten()
+        .filter(|entry| {
+            let path = entry.path();
+            path.is_file() || path.is_dir()
+        })
+        .map(|entry| entry.file_name().to_string_lossy().to_string())
+        .filter(|name| !name.starts_with('.'))
+        .collect();
+    files.sort();
+    Ok(files)
+}
+
+/// Resource packs the game has enabled, without the `file/` prefix.
+pub fn enabled_resource_packs(game_dir: &Path) -> Result<Vec<String>, ContentError> {
+    let options = Options::load(&game_dir.join(OPTIONS_FILE))?;
+    Ok(pack_entries(&options)
+        .iter()
+        .map(|entry| entry.strip_prefix("file/").unwrap_or(entry).to_string())
+        .collect())
+}
+
+/// Switch one resource pack on or off. The game must not be running: it writes
+/// `options.txt` back on exit.
+pub fn set_resource_pack(game_dir: &Path, file: &str, enabled: bool) -> Result<(), ContentError> {
+    let path = game_dir.join(OPTIONS_FILE);
+    let mut options = Options::load(&path)?;
+    let mut packs = pack_entries(&options);
+    packs.retain(|entry| entry.strip_prefix("file/").unwrap_or(entry) != file);
+    if enabled {
+        // Vanilla is the base layer; keep the game from ending up with no pack.
+        if !packs.iter().any(|entry| entry == "vanilla") {
+            packs.insert(0, "vanilla".to_string());
+        }
+        packs.push(format!("file/{file}"));
+    }
+    let value = serde_json::to_string(&packs).unwrap_or_else(|_| "[]".to_string());
+    options.set("resourcePacks", &value);
+    options.save(&path)
+}
+
+/// Shader packs the game can switch without help: Iris has to be installed.
+pub fn shaders_supported(game_dir: &Path) -> bool {
+    if game_dir.join(IRIS_CONFIG).is_file() {
+        return true;
+    }
+    let mods = game_dir.join("mods");
+    let Ok(entries) = fs::read_dir(mods) else {
+        return false;
+    };
+    entries.flatten().any(|entry| {
+        let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+        name.ends_with(".jar") && name.contains("iris")
+    })
+}
+
+/// Shader pack Iris has active, if any.
+pub fn active_shader(game_dir: &Path) -> Result<Option<String>, ContentError> {
+    let path = game_dir.join(IRIS_CONFIG);
+    if !path.is_file() {
+        return Ok(None);
+    }
+    let properties = Properties::load(&path)?;
+    if properties.get("enableShaders").is_some_and(|value| value == "false") {
+        return Ok(None);
+    }
+    Ok(properties
+        .get("shaderPack")
+        .map(str::trim)
+        .filter(|name| !name.is_empty() && *name != "(internal)")
+        .map(ToString::to_string))
+}
+
+/// Switch one shader pack on, or turn shaders off.
+pub fn set_shader(game_dir: &Path, file: &str, enabled: bool) -> Result<(), ContentError> {
+    if !shaders_supported(game_dir) {
+        return Err(ContentError::NoShaderLoader);
+    }
+    let path = game_dir.join(IRIS_CONFIG);
+    let mut properties = Properties::load(&path)?;
+    if enabled {
+        properties.set("shaderPack", file);
+        properties.set("enableShaders", "true");
+    } else {
+        properties.set("shaderPack", "");
+        properties.set("enableShaders", "false");
+    }
+    properties.save(&path)
+}
+
+fn pack_entries(options: &Options) -> Vec<String> {
+    let raw = options.get("resourcePacks").unwrap_or("[]");
+    serde_json::from_str(raw).unwrap_or_default()
+}
+
+/// `options.txt`: one `key:value` per line, order preserved.
+struct Options {
+    lines: Vec<String>,
+}
+
+impl Options {
+    fn load(path: &Path) -> Result<Self, ContentError> {
+        let text = match fs::read_to_string(path) {
+            Ok(text) => text,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
+            Err(error) => return Err(io_error(path, error)),
+        };
+        Ok(Self {
+            lines: text.lines().map(ToString::to_string).collect(),
+        })
+    }
+
+    fn get(&self, key: &str) -> Option<&str> {
+        let prefix = format!("{key}:");
+        self.lines
+            .iter()
+            .find_map(|line| line.strip_prefix(&prefix).map(str::trim))
+    }
+
+    fn set(&mut self, key: &str, value: &str) {
+        let prefix = format!("{key}:");
+        let line = format!("{key}:{value}");
+        match self.lines.iter().position(|entry| entry.starts_with(&prefix)) {
+            Some(index) => self.lines[index] = line,
+            None => self.lines.push(line),
+        }
+    }
+
+    fn save(&self, path: &Path) -> Result<(), ContentError> {
+        let mut text = self.lines.join("\n");
+        text.push('\n');
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).map_err(|error| io_error(parent, error))?;
+        }
+        atomic_write(path, text.as_bytes())?;
+        Ok(())
+    }
+}
+
+/// `iris.properties`: Java properties, only `key=value` lines are touched.
+struct Properties {
+    lines: Vec<String>,
+}
+
+impl Properties {
+    fn load(path: &Path) -> Result<Self, ContentError> {
+        let text = match fs::read_to_string(path) {
+            Ok(text) => text,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
+            Err(error) => return Err(io_error(path, error)),
+        };
+        Ok(Self {
+            lines: text.lines().map(ToString::to_string).collect(),
+        })
+    }
+
+    fn get(&self, key: &str) -> Option<&str> {
+        let prefix = format!("{key}=");
+        self.lines
+            .iter()
+            .find_map(|line| line.strip_prefix(&prefix).map(str::trim))
+    }
+
+    fn set(&mut self, key: &str, value: &str) {
+        let prefix = format!("{key}=");
+        let line = format!("{key}={value}");
+        match self.lines.iter().position(|entry| entry.starts_with(&prefix)) {
+            Some(index) => self.lines[index] = line,
+            None => self.lines.push(line),
+        }
+    }
+
+    fn save(&self, path: &Path) -> Result<(), ContentError> {
+        let mut text = self.lines.join("\n");
+        text.push('\n');
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).map_err(|error| io_error(parent, error))?;
+        }
+        atomic_write(path, text.as_bytes())?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("mlc-content-{tag}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn toggles_resource_packs_and_keeps_other_options() {
+        let dir = temp_dir("packs");
+        fs::write(
+            dir.join(OPTIONS_FILE),
+            "version:3955\nresourcePacks:[\"vanilla\"]\nfov:0.0\n",
+        )
+        .unwrap();
+
+        set_resource_pack(&dir, "Better Grass.zip", true).unwrap();
+        let options = fs::read_to_string(dir.join(OPTIONS_FILE)).unwrap();
+        assert!(options.contains(r#"resourcePacks:["vanilla","file/Better Grass.zip"]"#));
+        assert!(options.contains("fov:0.0"));
+        assert_eq!(enabled_resource_packs(&dir).unwrap(), ["vanilla", "Better Grass.zip"]);
+
+        set_resource_pack(&dir, "Better Grass.zip", false).unwrap();
+        assert_eq!(enabled_resource_packs(&dir).unwrap(), ["vanilla"]);
+        let options = fs::read_to_string(dir.join(OPTIONS_FILE)).unwrap();
+        assert!(options.contains("version:3955"));
+        assert!(options.contains("fov:0.0"));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn creates_options_when_the_game_never_ran() {
+        let dir = temp_dir("fresh");
+        set_resource_pack(&dir, "pack.zip", true).unwrap();
+        let options = fs::read_to_string(dir.join(OPTIONS_FILE)).unwrap();
+        assert_eq!(options, "resourcePacks:[\"vanilla\",\"file/pack.zip\"]\n");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn shaders_need_iris() {
+        let dir = temp_dir("shaders");
+        assert!(!shaders_supported(&dir));
+        assert!(set_shader(&dir, "bsl.zip", true).is_err());
+
+        fs::create_dir_all(dir.join("config")).unwrap();
+        fs::write(dir.join(IRIS_CONFIG), "shaderPack=\nenableShaders=true\n").unwrap();
+        assert!(shaders_supported(&dir));
+        assert_eq!(active_shader(&dir).unwrap(), None);
+
+        set_shader(&dir, "BSL v8.zip", true).unwrap();
+        assert_eq!(active_shader(&dir).unwrap().as_deref(), Some("BSL v8.zip"));
+        let properties = fs::read_to_string(dir.join(IRIS_CONFIG)).unwrap();
+        assert!(properties.contains("shaderPack=BSL v8.zip"));
+        assert!(properties.contains("enableShaders=true"));
+
+        set_shader(&dir, "BSL v8.zip", false).unwrap();
+        assert_eq!(active_shader(&dir).unwrap(), None);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn missing_directory_lists_nothing() {
+        let dir = temp_dir("missing");
+        assert!(list(&dir.join("resourcepacks")).unwrap().is_empty());
+        fs::remove_dir_all(dir).unwrap();
+    }
+}

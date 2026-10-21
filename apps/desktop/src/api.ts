@@ -80,6 +80,45 @@ export type ProjectKind = "mod" | "resourcepack" | "shader";
 export interface ContentFile {
   file: string;
   bytes: number;
+  enabled: boolean;
+}
+
+export interface ContentListing {
+  files: ContentFile[];
+  /** Shaders can only be switched when Iris is installed. */
+  toggle_supported: boolean;
+}
+
+export interface PackTarget {
+  version_id: string;
+  version_number: string;
+  version_type: string;
+  game_version: string;
+  loader: string | null;
+  in_place: boolean;
+  url: string;
+  sha1: string | null;
+  size: number;
+}
+
+export interface PackUpdate {
+  instance: string;
+  name: string;
+  project_id: string;
+  current_version: string;
+  current_game_version: string;
+  targets: PackTarget[];
+}
+
+export interface PackUpdateReport {
+  instance: string;
+  name: string;
+  version_number: string;
+  version_id: string;
+  game_version: string;
+  loader: string | null;
+  removed: number;
+  files: PackReport;
 }
 
 export interface ModSearchHit {
@@ -109,6 +148,7 @@ export interface ModUpdate {
   file: string;
   name: string;
   project_id: string;
+  kind: ProjectKind;
   current_version: string;
   latest_version: string;
   latest_file: string;
@@ -250,11 +290,18 @@ export const api = {
   installProjects: (instance: string, kind: ProjectKind, projects: string[]) =>
     invoke<InstalledMod[]>("install_projects", { instance, kind, projects }),
   listContent: (name: string, kind: ProjectKind) =>
-    invoke<ContentFile[]>("list_content", { name, kind }),
+    invoke<ContentListing>("list_content", { name, kind }),
+  setContentEnabled: (name: string, kind: ProjectKind, file: string, enabled: boolean) =>
+    invoke<ContentListing>("set_content_enabled", { name, kind, file, enabled }),
   installMods: (instance: string, projects: string[]) =>
     invoke<InstalledMod[]>("install_mods", { instance, projects }),
-  checkModUpdates: (instance: string) => invoke<ModUpdate[]>("check_mod_updates", { instance }),
-  updateMods: (instance: string, files: string[]) => invoke<InstalledMod[]>("update_mods", { instance, files }),
+  checkUpdates: (instance: string, kind: ProjectKind) =>
+    invoke<ModUpdate[]>("check_updates", { instance, kind }),
+  updateContent: (instance: string, kind: ProjectKind, files: string[]) =>
+    invoke<InstalledMod[]>("update_content", { instance, kind, files }),
+  checkPackUpdate: (instance: string) => invoke<PackUpdate>("check_pack_update", { instance }),
+  updatePack: (instance: string, versionId: string) =>
+    invoke<PackUpdateReport>("update_pack", { instance, versionId }),
   installModpack: (path: string, instanceName: string | null) =>
     invoke<ModpackReport>("install_modpack", { path, instanceName }),
   modpackInfo: (path: string) => invoke<ModpackInfo>("modpack_info", { path }),

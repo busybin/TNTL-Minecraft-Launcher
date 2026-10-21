@@ -6,6 +6,7 @@
 
 #![forbid(unsafe_code)]
 
+use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -20,7 +21,7 @@ pub use mlc_modrinth::{InstallEvent as ModInstallEvent, InstalledMod, ModUpdate,
 use mlc_resolve::{InstanceOptions, LaunchPlan, ResolveInput, VerifyMode, plan as build_plan};
 pub use mlc_runtime::{InstalledRuntime, RuntimeEvent, RuntimeOffer};
 use mlc_source::endpoints;
-use mlc_source::{InstallEvent, InstallOptions, InstallReport, Installer, LoaderKind, LoaderVersion};
+use mlc_source::{DownloadRequest, InstallEvent, InstallOptions, InstallReport, Installer, LoaderKind, LoaderVersion};
 use mlc_store::RootLayout;
 use serde::{Deserialize, Serialize};
 
@@ -33,6 +34,55 @@ pub struct Launcher {
 
 /// Copy of the pack index an instance was installed from.
 pub const PACK_FILE: &str = "modpack.json";
+
+/// Which Modrinth project a pack instance came from, so it can be updated.
+pub const PACK_SOURCE_FILE: &str = "modpack.source.json";
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PackSource {
+    pub project_id: String,
+    /// Version number written in the pack index, e.g. `5.4.1`.
+    pub version_number: String,
+}
+
+/// One newer build of the pack a Modrinth project publishes.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PackTarget {
+    pub version_id: String,
+    pub version_number: String,
+    /// `release`, `beta` or `alpha`.
+    pub version_type: String,
+    pub game_version: String,
+    pub loader: Option<String>,
+    /// Same game version as the instance, so no new game install is needed.
+    pub in_place: bool,
+    pub url: String,
+    pub sha1: Option<String>,
+    pub size: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PackUpdate {
+    pub instance: String,
+    pub name: String,
+    pub project_id: String,
+    pub current_version: String,
+    pub current_game_version: String,
+    pub targets: Vec<PackTarget>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PackUpdateReport {
+    pub instance: String,
+    pub name: String,
+    pub version_number: String,
+    pub version_id: String,
+    pub game_version: String,
+    pub loader: Option<String>,
+    /// Pack files the old build shipped and the new one dropped.
+    pub removed: usize,
+    pub files: PackReport,
+}
 
 /// Instance view for user interfaces.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -519,12 +569,179 @@ impl Launcher {
         let http = Http::new()?;
         let files = pack.install(&http, &game_dir, &mut |event| pack_progress(event))?;
         mlc_store::atomic_write_json(&instance_dir.join(PACK_FILE), &pack.index)?;
+        self.identify_pack(&pack, archive, &http, &instance_dir);
         Ok(ModpackReport {
             instance: name,
             name: pack.name(),
             game_version: game,
             loader: request.loader.map(|kind| kind.key().to_string()),
             version_id: report.version_id,
+            files,
+        })
+    }
+
+    /// Remember which Modrinth project a freshly installed pack came from.
+    /// The archive hash is the reliable way; the name is the fallback for
+    /// re-packed archives. Failures leave the instance installable, just
+    /// without update checks.
+    fn identify_pack(&self, pack: &Modpack, archive: &Path, http: &Http, dir: &Path) {
+        let remember = || -> Result<()> {
+            let modrinth = Modrinth::new(http);
+            let by_hash = mlc_store::sha1_file(archive)
+                .ok()
+                .and_then(|sha1| modrinth.version_by_hash(&sha1).ok().flatten())
+                .filter(|version| version.files.iter().any(|file| file.filename.ends_with(".mrpack")));
+            let source = match by_hash {
+                Some(version) => PackSource {
+                    project_id: version.project_id,
+                    version_number: version.version_number,
+                },
+                None => match modrinth.find_modpack(&pack.index.name)? {
+                    Some(hit) => PackSource {
+                        project_id: hit.project_id,
+                        version_number: pack.index.version_id.clone(),
+                    },
+                    None => return Ok(()),
+                },
+            };
+            mlc_store::atomic_write_json(&dir.join(PACK_SOURCE_FILE), &source)?;
+            Ok(())
+        };
+        let _ = remember();
+    }
+
+    /// Newer builds of the Modrinth pack an instance was installed from. The
+    /// newest build for the instance's own game version comes first; a build
+    /// for another Minecraft version is offered as a separate target.
+    pub fn check_pack_update(&self, name: &str) -> Result<PackUpdate> {
+        let instance = self.load_instance(name)?;
+        let dir = self.instance_dir(name)?;
+        let index = read_pack_index(&dir)?;
+        let environment = self.environment(name)?;
+        let http = Http::new()?;
+        let modrinth = Modrinth::new(&http);
+        let project_id = pack_project(&modrinth, &dir, &index)?;
+        let versions = modrinth.project_versions(&project_id)?;
+        let current_version = index.version_id.trim().to_string();
+        let current = versions
+            .iter()
+            .find(|version| version.version_number == current_version)
+            .with_context(|| {
+                format!("Modrinth no longer lists version {current_version} of {project_id}; check the pack by hand")
+            })?;
+        let current_date = current.date_published.clone();
+        // Stay on the channel the instance is on: release builds are not
+        // bothered with betas, while beta users still see releases and betas.
+        let allow_beta = current.version_type != "release";
+        let allow_alpha = current.version_type == "alpha";
+        let newer: Vec<_> = versions
+            .into_iter()
+            .filter(|version| version.date_published > current_date)
+            .collect();
+
+        let mut targets = Vec::new();
+        let same_game: Vec<_> = newer
+            .iter()
+            .filter(|version| {
+                version
+                    .game_versions
+                    .iter()
+                    .any(|game| game == &environment.game_version)
+            })
+            .collect();
+        if let Some(version) =
+            pick_pack_version(&same_game, allow_beta, allow_alpha).and_then(|version| pack_target(version, true))
+        {
+            targets.push(version);
+        }
+        let all: Vec<_> = newer.iter().collect();
+        if let Some(version) =
+            pick_pack_version(&all, allow_beta, allow_alpha).and_then(|version| pack_target(version, false))
+            && targets
+                .first()
+                .is_none_or(|target| target.version_id != version.version_id)
+        {
+            targets.push(version);
+        }
+        Ok(PackUpdate {
+            instance: instance.name,
+            name: index.name,
+            project_id,
+            current_version,
+            current_game_version: environment.game_version,
+            targets,
+        })
+    }
+
+    /// Download a newer pack build, install its game and loader, replace the
+    /// pack files and point the instance at the new version. Pack files the new
+    /// build dropped are removed only when they are still untouched.
+    pub fn update_pack(
+        &self,
+        name: &str,
+        version_id: &str,
+        version_progress: &(dyn Fn(InstallEvent) + Send + Sync),
+        pack_progress: &(dyn Fn(PackEvent) + Send + Sync),
+    ) -> Result<PackUpdateReport> {
+        let instance = self.load_instance(name)?;
+        let dir = self.instance_dir(name)?;
+        let old_index = read_pack_index(&dir)?;
+        let http = Http::new()?;
+        let version = Modrinth::new(&http).version(version_id)?;
+        let file = version
+            .files
+            .iter()
+            .find(|file| file.filename.ends_with(".mrpack"))
+            .with_context(|| format!("version {} does not publish a .mrpack file", version.version_number))?;
+        let temp_dir = self.root.join("tmp");
+        fs::create_dir_all(&temp_dir)?;
+        let archive = temp_dir.join(sanitize_name(&file.filename));
+        let mut request = DownloadRequest::new(&file.url, &archive);
+        if let Some(sha1) = &file.hashes.sha1 {
+            request = request.with_sha1(sha1.clone());
+        }
+        if file.size > 0 {
+            request = request.with_size(file.size);
+        }
+        http.download(&request, &mut |_| {})?;
+
+        let pack = Modpack::open(&archive)?;
+        let game = pack.game_version()?;
+        let mut install = InstallRequest::new(&game);
+        if let Some((loader, loader_version)) = pack.loader() {
+            let kind =
+                LoaderKind::from_key(loader.key()).with_context(|| format!("unsupported pack loader {loader}"))?;
+            install.loader = Some(kind);
+            install.loader_version = loader_version;
+        }
+        let report = self.install(&install, version_progress)?;
+
+        let game_dir = instance.game_dir(&dir);
+        // Drop files the new build no longer ships before the new ones land, so
+        // a path that became an override is written back by the extraction.
+        let removed = remove_stale_pack_files(&game_dir, &old_index, &pack.index);
+        let files = pack.install(&http, &game_dir, &mut |event| pack_progress(event))?;
+        mlc_store::atomic_write_json(&dir.join(PACK_FILE), &pack.index)?;
+        mlc_store::atomic_write_json(
+            &dir.join(PACK_SOURCE_FILE),
+            &PackSource {
+                project_id: version.project_id.clone(),
+                version_number: version.version_number.clone(),
+            },
+        )?;
+        let mut instance = instance;
+        instance.version_id = report.version_id.clone();
+        self.save_instance(&instance)?;
+        let _ = fs::remove_file(&archive);
+
+        Ok(PackUpdateReport {
+            instance: name.to_string(),
+            name: pack.name(),
+            version_number: version.version_number,
+            version_id: report.version_id,
+            game_version: game,
+            loader: install.loader.map(|kind| kind.key().to_string()),
+            removed,
             files,
         })
     }
@@ -769,62 +986,96 @@ impl Launcher {
         self.install_projects(name, ProjectKind::Mod, projects, progress)
     }
 
-    /// Jars of an instance with their sha1, plus the filter updates must match.
-    fn local_mods(&self, name: &str) -> Result<(PathBuf, Vec<LocalMod>, Filter)> {
+    /// Files of a content kind with their sha1, plus the filter updates must
+    /// match. Mods use their jar metadata; packs and shaders use the file name.
+    fn local_content(&self, name: &str, kind: ProjectKind) -> Result<(PathBuf, Vec<LocalMod>, Filter)> {
         let instance = self.load_instance(name)?;
         let environment = self.environment(name)?;
-        let loader = environment
-            .loader
-            .clone()
-            .with_context(|| format!("instance {name} has no mod loader; install Fabric or Quilt first"))?;
-        let dir = mlc_instance::mods::mods_dir(&instance.game_dir(&self.instance_dir(name)?));
-        let locals = mlc_instance::mods::scan(&dir)?
-            .into_iter()
-            .filter_map(|entry| {
-                let sha1 = mlc_store::sha1_file(&dir.join(&entry.file)).ok()?;
-                Some(LocalMod {
+        let loader = match kind {
+            ProjectKind::Mod => environment
+                .loader
+                .clone()
+                .with_context(|| format!("instance {name} has no mod loader; install Fabric or Quilt first"))?,
+            ProjectKind::ResourcePack | ProjectKind::Shader => String::new(),
+        };
+        let game_dir = instance.game_dir(&self.instance_dir(name)?);
+        let dir = match kind {
+            ProjectKind::Mod => mlc_instance::mods::mods_dir(&game_dir),
+            _ => game_dir.join(kind.dir()),
+        };
+        let mut locals = Vec::new();
+        if kind == ProjectKind::Mod {
+            for entry in mlc_instance::mods::scan(&dir)? {
+                let Ok(sha1) = mlc_store::sha1_file(&dir.join(&entry.file)) else {
+                    continue;
+                };
+                locals.push(LocalMod {
                     file: entry.file,
                     sha1,
                     name: entry.name,
                     version: entry.version,
-                })
-            })
-            .collect();
-        Ok((dir, locals, Filter::new(environment.game_version, loader)))
+                });
+            }
+        } else {
+            for file in mlc_instance::content::list(&dir)? {
+                // Unzipped packs are directories and have no hash to look up.
+                if !dir.join(&file).is_file() {
+                    continue;
+                }
+                let Ok(sha1) = mlc_store::sha1_file(&dir.join(&file)) else {
+                    continue;
+                };
+                let stem = file.rsplit_once('.').map(|(stem, _)| stem).unwrap_or(&file).to_string();
+                locals.push(LocalMod {
+                    file,
+                    sha1,
+                    name: stem.clone(),
+                    version: stem,
+                });
+            }
+        }
+        let filter = match kind {
+            ProjectKind::Mod => Filter::new(environment.game_version, loader),
+            _ => Filter::any_loader(environment.game_version),
+        };
+        Ok((dir, locals, filter))
     }
 
-    /// Newer Modrinth builds of the instance's mods. Jars dropped in by hand
-    /// and jars Modrinth never published are simply not reported.
-    pub fn check_mod_updates(&self, name: &str) -> Result<Vec<ModUpdate>> {
-        let (_, locals, filter) = self.local_mods(name)?;
+    /// Newer Modrinth builds of the instance's mods, resource packs or shaders.
+    /// Files dropped in by hand and files Modrinth never published are simply
+    /// not reported.
+    pub fn check_updates(&self, name: &str, kind: ProjectKind) -> Result<Vec<ModUpdate>> {
+        let (_, locals, filter) = self.local_content(name, kind)?;
         if locals.is_empty() {
             return Ok(Vec::new());
         }
         let http = Http::new()?;
-        Ok(Modrinth::new(&http).updates(&locals, &filter)?)
+        Ok(Modrinth::new(&http).updates(&locals, &filter, kind)?)
     }
 
-    /// Replace outdated jars, all of them unless `files` names specific ones.
-    pub fn update_mods(
+    /// Replace outdated files of one kind, all of them unless `files` names
+    /// specific ones.
+    pub fn update_content(
         &self,
         name: &str,
+        kind: ProjectKind,
         files: &[String],
         progress: &(dyn Fn(mlc_modrinth::InstallEvent) + Send + Sync),
     ) -> Result<Vec<InstalledMod>> {
         let selected: Vec<ModUpdate> = self
-            .check_mod_updates(name)?
+            .check_updates(name, kind)?
             .into_iter()
             .filter(|update| files.is_empty() || files.iter().any(|file| file == &update.file))
             .collect();
         if selected.is_empty() {
             return Ok(Vec::new());
         }
-        let (mods_dir, _, _) = self.local_mods(name)?;
+        let (dir, _, _) = self.local_content(name, kind)?;
         let http = Http::new()?;
         let modrinth = Modrinth::new(&http);
         let mut applied = Vec::new();
         for update in &selected {
-            applied.push(modrinth.apply_update(&mods_dir, update, &mut |event| progress(event))?);
+            applied.push(modrinth.apply_update(&dir, update, &mut |event| progress(event))?);
         }
         Ok(applied)
     }
@@ -841,18 +1092,70 @@ impl Launcher {
             .collect()
     }
 
-    /// Files of one content kind an instance has installed.
-    pub fn content(&self, name: &str, kind: ProjectKind) -> Result<Vec<ContentFile>> {
+    /// Files of one content kind an instance has installed, with the ones the
+    /// game has switched on.
+    pub fn content(&self, name: &str, kind: ProjectKind) -> Result<ContentListing> {
         let instance = self.load_instance(name)?;
         let game_dir = instance.game_dir(&self.instance_dir(name)?);
         let dir = game_dir.join(kind.dir());
-        Ok(content_files(&dir)
+        let (enabled, toggle_supported) = match kind {
+            ProjectKind::ResourcePack => (mlc_instance::content::enabled_resource_packs(&game_dir)?, true),
+            ProjectKind::Shader => (
+                mlc_instance::content::active_shader(&game_dir)?.into_iter().collect(),
+                mlc_instance::content::shaders_supported(&game_dir),
+            ),
+            ProjectKind::Mod => (
+                mlc_instance::mods::scan(&dir)?
+                    .into_iter()
+                    .filter(|entry| entry.enabled)
+                    .map(|entry| entry.file)
+                    .collect(),
+                true,
+            ),
+        };
+        let files = content_files(&dir)
             .into_iter()
             .map(|file| {
                 let bytes = fs::metadata(dir.join(&file)).map(|meta| meta.len()).unwrap_or(0);
-                ContentFile { file, bytes }
+                ContentFile {
+                    enabled: enabled.iter().any(|entry| entry == &file),
+                    file,
+                    bytes,
+                }
             })
-            .collect())
+            .collect();
+        Ok(ContentListing {
+            files,
+            toggle_supported,
+        })
+    }
+
+    /// Switch one resource pack or shader pack on or off. The game rewrites
+    /// these settings on exit, so it must not be running.
+    pub fn set_content_enabled(
+        &self,
+        name: &str,
+        kind: ProjectKind,
+        file: &str,
+        enabled: bool,
+    ) -> Result<ContentListing> {
+        if kind == ProjectKind::Mod {
+            bail!("mods are switched through the mods list");
+        }
+        if file.is_empty() || file.contains('/') || file.contains('\\') || file == ".." {
+            bail!("invalid content file name: {file}");
+        }
+        let instance = self.load_instance(name)?;
+        let game_dir = instance.game_dir(&self.instance_dir(name)?);
+        if !game_dir.join(kind.dir()).join(file).exists() {
+            bail!("{file} is not installed in {}", game_dir.join(kind.dir()).display());
+        }
+        match kind {
+            ProjectKind::ResourcePack => mlc_instance::content::set_resource_pack(&game_dir, file, enabled)?,
+            ProjectKind::Shader => mlc_instance::content::set_shader(&game_dir, file, enabled)?,
+            ProjectKind::Mod => unreachable!(),
+        }
+        self.content(name, kind)
     }
 }
 
@@ -861,6 +1164,15 @@ impl Launcher {
 pub struct ContentFile {
     pub file: String,
     pub bytes: u64,
+    /// Whether the game currently has it switched on.
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ContentListing {
+    pub files: Vec<ContentFile>,
+    /// Shaders can only be switched when Iris is installed.
+    pub toggle_supported: bool,
 }
 
 /// Name of the pack an instance was installed from, read from its copy of the
@@ -874,6 +1186,110 @@ fn modpack_name(instance_dir: &Path) -> Option<String> {
     }
     let version_id = index.version_id.trim();
     (!version_id.is_empty()).then(|| version_id.to_string())
+}
+
+/// The copy of a pack index an instance keeps.
+fn read_pack_index(instance_dir: &Path) -> Result<PackIndex> {
+    let path = instance_dir.join(PACK_FILE);
+    let bytes = fs::read(&path).with_context(|| {
+        format!(
+            "{} is not a modpack instance; install a .mrpack to get pack updates",
+            instance_dir.display()
+        )
+    })?;
+    serde_json::from_slice(&bytes).with_context(|| format!("invalid pack index at {}", path.display()))
+}
+
+/// Modrinth project a pack instance belongs to. Checked from the sidecar first,
+/// then guessed from the pack name and remembered for next time.
+fn pack_project(modrinth: &Modrinth, instance_dir: &Path, index: &PackIndex) -> Result<String> {
+    let path = instance_dir.join(PACK_SOURCE_FILE);
+    if let Ok(bytes) = fs::read(&path)
+        && let Ok(source) = serde_json::from_slice::<PackSource>(&bytes)
+        && !source.project_id.is_empty()
+    {
+        return Ok(source.project_id);
+    }
+    let hit = modrinth.find_modpack(&index.name)?.with_context(|| {
+        format!(
+            "cannot tell which Modrinth project {} came from; reinstall it from modrinth.com to get updates",
+            index.name
+        )
+    })?;
+    let source = PackSource {
+        project_id: hit.project_id.clone(),
+        version_number: index.version_id.clone(),
+    };
+    let _ = mlc_store::atomic_write_json(&path, &source);
+    Ok(hit.project_id)
+}
+
+/// Newest build of the channels the instance follows.
+fn pick_pack_version<'a>(
+    candidates: &[&'a mlc_modrinth::Version],
+    allow_beta: bool,
+    allow_alpha: bool,
+) -> Option<&'a mlc_modrinth::Version> {
+    let channels: &[&str] = if allow_alpha {
+        &["release", "beta", "alpha"]
+    } else if allow_beta {
+        &["release", "beta"]
+    } else {
+        &["release"]
+    };
+    channels.iter().find_map(|channel| {
+        candidates
+            .iter()
+            .copied()
+            .find(|version| version.version_type == *channel)
+    })
+}
+
+fn pack_target(version: &mlc_modrinth::Version, in_place: bool) -> Option<PackTarget> {
+    let file = version
+        .files
+        .iter()
+        .find(|file| file.filename.ends_with(".mrpack"))
+        .or_else(|| version.files.first())?;
+    Some(PackTarget {
+        version_id: version.id.clone(),
+        version_number: version.version_number.clone(),
+        version_type: version.version_type.clone(),
+        game_version: version.game_versions.first().cloned().unwrap_or_default(),
+        loader: version.loaders.first().cloned(),
+        in_place,
+        url: file.url.clone(),
+        sha1: file.hashes.sha1.clone(),
+        size: file.size,
+    })
+}
+
+/// Remove files the previous pack build shipped and the new one dropped. Files
+/// the user changed are left alone.
+fn remove_stale_pack_files(game_dir: &Path, old: &PackIndex, new: &PackIndex) -> usize {
+    let keep: HashSet<&str> = new.files.iter().map(|file| file.path.as_str()).collect();
+    let mut removed = 0;
+    for file in old.files.iter().filter(|file| file.client_side()) {
+        if keep.contains(file.path.as_str()) {
+            continue;
+        }
+        let Some(relative) = mlc_store::safe_relative(&file.path) else {
+            continue;
+        };
+        let path = game_dir.join(relative);
+        if !path.is_file() {
+            continue;
+        }
+        if let Some(sha1) = &file.hashes.sha1
+            && !mlc_store::sha1_file(&path).is_ok_and(|actual| actual.eq_ignore_ascii_case(sha1))
+        {
+            continue;
+        }
+        if fs::remove_file(&path).is_ok() {
+            removed += 1;
+        }
+    }
+    removed
 }
 
 /// Derive the game version and loader from a resolved version chain (child
@@ -901,14 +1317,18 @@ pub fn environment_from_chain(version_id: &str, chain: &[VersionJson]) -> Versio
     VersionEnvironment { game_version, loader }
 }
 
-/// Files in a content directory such as `resourcepacks/`.
+/// Files in a content directory such as `resourcepacks/`. Unzipped packs are
+/// directories and count as content too.
 fn content_files(dir: &Path) -> Vec<String> {
     let Ok(entries) = fs::read_dir(dir) else {
         return Vec::new();
     };
     let mut files: Vec<String> = entries
         .flatten()
-        .filter(|entry| entry.path().is_file())
+        .filter(|entry| {
+            let path = entry.path();
+            path.is_file() || path.is_dir()
+        })
         .map(|entry| entry.file_name().to_string_lossy().to_string())
         .collect();
     files.sort();
@@ -1041,5 +1461,73 @@ mod tests {
                 .instance_name(),
             "1.20.1-quilt"
         );
+    }
+
+    fn pack_version(id: &str, game: &str, channel: &str) -> mlc_modrinth::Version {
+        serde_json::from_value(serde_json::json!({
+            "id": id, "project_id": "1KVo5zza", "version_number": id,
+            "version_type": channel, "game_versions": [game], "loaders": ["fabric"],
+            "date_published": "2026-09-01T00:00:00Z",
+            "files": [{ "primary": true, "filename": "pack.mrpack",
+                        "url": format!("https://cdn.example/{id}.mrpack"), "size": 10 }]
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn pack_targets_follow_the_channel_of_the_instance() {
+        let beta = pack_version("15.0.0-beta", "26.3", "beta");
+        let release = pack_version("14.2.0", "26.2", "release");
+        assert_eq!(
+            pick_pack_version(&[&beta, &release], false, false).unwrap().id,
+            "14.2.0"
+        );
+        assert!(pick_pack_version(&[&beta], false, false).is_none());
+        assert_eq!(pick_pack_version(&[&beta], true, false).unwrap().id, "15.0.0-beta");
+    }
+
+    #[test]
+    fn pack_targets_carry_the_mrpack_file() {
+        let version = pack_version("14.1.1", "26.2", "release");
+        let target = pack_target(&version, true).unwrap();
+        assert!(target.in_place);
+        assert_eq!(target.game_version, "26.2");
+        assert_eq!(target.loader.as_deref(), Some("fabric"));
+        assert_eq!(target.url, "https://cdn.example/14.1.1.mrpack");
+    }
+
+    fn pack_file(path: &str, sha1: &str) -> mlc_modpack::PackFile {
+        mlc_modpack::PackFile {
+            path: path.to_string(),
+            hashes: mlc_modpack::PackHashes {
+                sha1: Some(sha1.to_string()),
+                sha512: None,
+            },
+            ..mlc_modpack::PackFile::default()
+        }
+    }
+
+    #[test]
+    fn stale_pack_files_go_only_when_untouched() {
+        let dir = std::env::temp_dir().join(format!("mlc-stale-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("mods")).unwrap();
+        fs::write(dir.join("mods/old.jar"), b"old").unwrap();
+        fs::write(dir.join("mods/edited.jar"), b"edited").unwrap();
+        let old = PackIndex {
+            files: vec![
+                pack_file("mods/old.jar", &mlc_store::sha1_bytes(b"old")),
+                pack_file("mods/edited.jar", "nope"),
+            ],
+            ..PackIndex::default()
+        };
+        let new = PackIndex {
+            files: vec![pack_file("mods/keep.jar", "aa")],
+            ..PackIndex::default()
+        };
+        assert_eq!(remove_stale_pack_files(&dir, &old, &new), 1);
+        assert!(!dir.join("mods/old.jar").exists());
+        assert!(dir.join("mods/edited.jar").exists());
+        fs::remove_dir_all(dir).unwrap();
     }
 }

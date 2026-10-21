@@ -40,7 +40,10 @@ cargo run -p mlc-cli -- install 1.21.1 --loader neoforge # needs Java 21
 cargo run -p mlc-cli -- mods 1.20.1-fabric               # list, --disable / --enable
 cargo run -p mlc-cli -- search sodium --instance 1.20.1-fabric
 cargo run -p mlc-cli -- add iris 1.20.1-fabric           # also installs required dependencies
-cargo run -p mlc-cli -- updates 1.20.1-fabric            # newer builds, --apply to install
+cargo run -p mlc-cli -- updates 1.20.1-fabric            # mods; --kind resourcepack|shader for the rest
+cargo run -p mlc-cli -- content 1.20.1-fabric --kind resourcepack   # list, --enable / --disable one
+cargo run -p mlc-cli -- modpack ./pack.mrpack            # new instance from a .mrpack
+cargo run -p mlc-cli -- pack 1.20.1-fabric               # newer build of the pack, --apply
 ```
 
 The interface ships in English and Chinese; pick the language under Settings.

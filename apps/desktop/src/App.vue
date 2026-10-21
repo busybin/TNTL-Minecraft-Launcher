@@ -29,6 +29,9 @@ const logLoading = ref(false);
 
 const editorOpen = ref(false);
 const editorInstance = ref<string | null>(null);
+const editorModpack = computed(
+  () => instances.value.find((instance) => instance.name === editorInstance.value)?.modpack ?? null,
+);
 
 const importOpen = ref(false);
 const modpackOpen = ref(false);
@@ -281,6 +284,7 @@ onUnmounted(() => {
     <InstanceEditor
       v-if="editorOpen && editorInstance"
       :name="editorInstance"
+      :modpack="editorModpack"
       @close="editorOpen = false"
       @saved="onSaved"
     />

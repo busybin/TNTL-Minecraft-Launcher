@@ -116,6 +116,9 @@ fn probe_all(candidates: Vec<PathBuf>) -> Vec<JavaInstall> {
 ///
 /// Exact match first, then the smallest newer major, then the newest JVM we
 /// have (the caller decides whether to warn).
+/// Exact match first, then the smallest installed JVM that is new enough. An
+/// older JVM cannot load newer class files, so there is no fallback: callers
+/// report the missing runtime instead.
 pub fn select(installs: &[JavaInstall], required: u32) -> Option<&JavaInstall> {
     if let Some(exact) = installs.iter().find(|install| install.major == required) {
         return Some(exact);
@@ -124,7 +127,6 @@ pub fn select(installs: &[JavaInstall], required: u32) -> Option<&JavaInstall> {
         .iter()
         .filter(|install| install.major > required)
         .min_by_key(|install| install.major)
-        .or_else(|| installs.iter().max_by_key(|install| install.major))
 }
 
 fn bin_name() -> &'static str {
@@ -223,7 +225,7 @@ mod tests {
     }
 
     #[test]
-    fn selects_exact_then_newer() {
+    fn selects_exact_then_newer_but_never_older() {
         let make = |major| JavaInstall {
             path: PathBuf::from(format!("/jvm/{major}/bin/java")),
             version: format!("{major}.0.0"),
@@ -234,7 +236,7 @@ mod tests {
         let installs = vec![make(8), make(17), make(21)];
         assert_eq!(select(&installs, 17).unwrap().major, 17);
         assert_eq!(select(&installs, 16).unwrap().major, 17);
-        assert_eq!(select(&installs, 22).unwrap().major, 21);
         assert_eq!(select(&installs, 8).unwrap().major, 8);
+        assert!(select(&installs, 22).is_none());
     }
 }
