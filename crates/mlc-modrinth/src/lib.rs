@@ -5,7 +5,7 @@
 
 #![forbid(unsafe_code)]
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -197,6 +197,31 @@ struct Target {
     dependency: bool,
 }
 
+/// A jar in an instance's `mods` directory, prepared for an update check.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LocalMod {
+    /// File name as it is on disk, `.disabled` suffix included.
+    pub file: String,
+    pub sha1: String,
+    pub name: String,
+    pub version: String,
+}
+
+/// A newer compatible build of an installed mod.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ModUpdate {
+    /// Current file name, `.disabled` suffix included.
+    pub file: String,
+    pub name: String,
+    pub project_id: String,
+    pub current_version: String,
+    pub latest_version: String,
+    pub latest_file: String,
+    pub url: String,
+    pub sha1: Option<String>,
+    pub size: u64,
+}
+
 pub struct Modrinth<'a> {
     http: &'a Http,
 }
@@ -247,6 +272,103 @@ impl<'a> Modrinth<'a> {
     fn get_json<T: serde::de::DeserializeOwned>(&self, url: &str) -> Result<T, ModrinthError> {
         let body = self.http.get_bytes(url, 8 * 1024 * 1024)?;
         serde_json::from_slice(&body).map_err(|source| decode_error(url, source))
+    }
+
+    /// Newest compatible builds for installed jars. Jars Modrinth does not
+    /// know, and jars that are already the newest build, are left out.
+    pub fn updates(&self, mods: &[LocalMod], filter: &Filter) -> Result<Vec<ModUpdate>, ModrinthError> {
+        let hashes: Vec<String> = mods
+            .iter()
+            .map(|local| local.sha1.trim().to_ascii_lowercase())
+            .filter(|sha1| sha1.len() == 40 && sha1.bytes().all(|byte| byte.is_ascii_hexdigit()))
+            .collect();
+        if hashes.is_empty() {
+            return Ok(Vec::new());
+        }
+        let url = format!("{}/version_files/update", endpoints::MODRINTH_API);
+        let body = serde_json::json!({
+            "hashes": hashes,
+            "algorithm": "sha1",
+            "loaders": [filter.loader],
+            "game_versions": [filter.game_version],
+        });
+        let payload = serde_json::to_string(&body).unwrap_or_else(|_| "{}".to_string());
+        let bytes = self.http.post_json(&url, &payload)?;
+        let latest: HashMap<String, Version> =
+            serde_json::from_slice(&bytes).map_err(|source| decode_error(&url, source))?;
+
+        let mut updates = Vec::new();
+        for local in mods {
+            let sha1 = local.sha1.trim().to_ascii_lowercase();
+            let Some(version) = latest.get(&sha1) else {
+                continue;
+            };
+            updates.extend(update_for(local, version));
+        }
+        updates.sort_by_key(|update| update.name.to_lowercase());
+        Ok(updates)
+    }
+
+    /// Download an update and drop the jar it replaces. A disabled mod stays
+    /// disabled: its replacement keeps the `.disabled` suffix.
+    pub fn apply_update(
+        &self,
+        mods_dir: &Path,
+        update: &ModUpdate,
+        progress: &mut dyn FnMut(InstallEvent),
+    ) -> Result<InstalledMod, ModrinthError> {
+        fs::create_dir_all(mods_dir).map_err(|source| ModrinthError::Io {
+            path: mods_dir.to_path_buf(),
+            source,
+        })?;
+        validate_filename(&update.latest_file)?;
+        let target_name = replacement_file(update);
+        let dest = mods_dir.join(&target_name);
+        let mut request = DownloadRequest::new(&update.url, &dest);
+        if let Some(sha1) = &update.sha1 {
+            request = request.with_sha1(sha1.clone());
+        }
+        if update.size > 0 {
+            request = request.with_size(update.size);
+        }
+        progress(InstallEvent::Resolving {
+            project: update.name.clone(),
+        });
+        let mut report = |done: u64| {
+            progress(InstallEvent::Downloading {
+                project: update.name.clone(),
+                file: target_name.clone(),
+                done,
+                total: if update.size > 0 { Some(update.size) } else { None },
+            });
+        };
+        let outcome = self.http.download(&request, &mut report)?;
+        let skipped = matches!(outcome, DownloadOutcome::AlreadyValid);
+
+        let previous = mods_dir.join(&update.file);
+        if previous != dest && previous.is_file() {
+            fs::remove_file(&previous).map_err(|source| ModrinthError::Io { path: previous, source })?;
+        }
+        if !skipped {
+            progress(InstallEvent::Installed {
+                project: update.project_id.clone(),
+                title: update.name.clone(),
+                file: target_name.clone(),
+                version: update.latest_version.clone(),
+                bytes: update.size,
+                dependency: false,
+            });
+        }
+        Ok(InstalledMod {
+            project_id: update.project_id.clone(),
+            slug: String::new(),
+            title: update.name.clone(),
+            version: update.latest_version.clone(),
+            file: target_name,
+            bytes: update.size,
+            dependency: false,
+            skipped,
+        })
     }
 
     /// Download each target and its required dependencies into `mods_dir`.
@@ -315,17 +437,12 @@ impl<'a> Modrinth<'a> {
                 None => self.latest(&project.id, filter)?,
             };
 
-            let file = version
-                .files
-                .iter()
-                .find(|file| file.primary)
-                .or_else(|| version.files.first())
-                .ok_or_else(|| {
-                    ModrinthError::Invalid(format!(
-                        "version {} of {} has no files",
-                        version.version_number, project.title
-                    ))
-                })?;
+            let file = primary_file(&version).ok_or_else(|| {
+                ModrinthError::Invalid(format!(
+                    "version {} of {} has no files",
+                    version.version_number, project.title
+                ))
+            })?;
             validate_filename(&file.filename)?;
             let dest = mods_dir.join(&file.filename);
             let mut request = DownloadRequest::new(&file.url, &dest);
@@ -381,6 +498,52 @@ impl<'a> Modrinth<'a> {
         }
         Ok(installed)
     }
+}
+
+/// Downloadable file of a version: the primary one, else the first.
+fn primary_file(version: &Version) -> Option<&VersionFile> {
+    version
+        .files
+        .iter()
+        .find(|file| file.primary)
+        .or_else(|| version.files.first())
+}
+
+/// File name the replacement jar gets on disk: disabled mods stay disabled.
+fn replacement_file(update: &ModUpdate) -> String {
+    if update.file.ends_with(".disabled") {
+        format!("{}.disabled", update.latest_file)
+    } else {
+        update.latest_file.clone()
+    }
+}
+
+/// Update entry for `local`, unless its jar already is the newest build.
+fn update_for(local: &LocalMod, version: &Version) -> Option<ModUpdate> {
+    let file = primary_file(version)?;
+    if file
+        .hashes
+        .sha1
+        .as_deref()
+        .is_some_and(|latest| latest.eq_ignore_ascii_case(local.sha1.trim()))
+    {
+        return None;
+    }
+    Some(ModUpdate {
+        file: local.file.clone(),
+        name: if local.name.is_empty() {
+            local.file.clone()
+        } else {
+            local.name.clone()
+        },
+        project_id: version.project_id.clone(),
+        current_version: local.version.clone(),
+        latest_version: version.version_number.clone(),
+        latest_file: file.filename.clone(),
+        url: file.url.clone(),
+        sha1: file.hashes.sha1.clone(),
+        size: file.size,
+    })
 }
 
 /// Required dependencies of a version, in declaration order.
@@ -572,6 +735,70 @@ mod tests {
         assert!(matches_project("fabric-api", &["FabricAPI".to_string()]));
         assert!(!matches_project("fabric-api", &["fabric".to_string()]));
         assert!(!matches_project("iris", &["sodium".to_string()]));
+    }
+
+    #[test]
+    fn reports_only_newer_builds() {
+        let local = LocalMod {
+            file: "sodium-fabric-0.5.11.jar".to_string(),
+            sha1: "a".repeat(40),
+            name: "Sodium".to_string(),
+            version: "0.5.11".to_string(),
+        };
+
+        let current: Version = serde_json::from_str(&format!(
+            r#"{{"id":"v1","project_id":"AANobbMI","version_number":"0.5.11",
+                 "files":[{{"primary":true,"filename":"sodium-fabric-0.5.11.jar","url":"https://cdn.example/v1.jar",
+                            "hashes":{{"sha1":"{}"}},"size":10}}]}}"#,
+            "a".repeat(40)
+        ))
+        .unwrap();
+        assert!(update_for(&local, &current).is_none());
+
+        let newer: Version = serde_json::from_str(&format!(
+            r#"{{"id":"v2","project_id":"AANobbMI","version_number":"0.6.0",
+                 "files":[{{"primary":true,"filename":"sodium-fabric-0.6.0.jar","url":"https://cdn.example/v2.jar",
+                            "hashes":{{"sha1":"{}"}},"size":20}}]}}"#,
+            "b".repeat(40)
+        ))
+        .unwrap();
+        let update = update_for(&local, &newer).unwrap();
+        assert_eq!(update.file, "sodium-fabric-0.5.11.jar");
+        assert_eq!(update.current_version, "0.5.11");
+        assert_eq!(update.latest_version, "0.6.0");
+        assert_eq!(update.latest_file, "sodium-fabric-0.6.0.jar");
+        assert_eq!(update.size, 20);
+        assert_eq!(replacement_file(&update), "sodium-fabric-0.6.0.jar");
+    }
+
+    #[test]
+    fn disabled_mods_stay_disabled_after_an_update() {
+        let update = ModUpdate {
+            file: "sodium.jar.disabled".to_string(),
+            name: "Sodium".to_string(),
+            project_id: "AANobbMI".to_string(),
+            current_version: "1.0".to_string(),
+            latest_version: "1.1".to_string(),
+            latest_file: "sodium-1.1.jar".to_string(),
+            url: "https://cdn.example/sodium-1.1.jar".to_string(),
+            sha1: None,
+            size: 0,
+        };
+        assert_eq!(replacement_file(&update), "sodium-1.1.jar.disabled");
+    }
+
+    #[test]
+    fn parses_the_update_lookup_response() {
+        let latest: HashMap<String, Version> = serde_json::from_str(&format!(
+            r#"{{"{}":{{"id":"v2","project_id":"P7dR8mSH","version_number":"0.92.12+1.20.1",
+                          "files":[{{"primary":true,"filename":"fabric-api.jar","url":"https://cdn.example/f.jar"}}]}}}}"#,
+            "c".repeat(40)
+        ))
+        .unwrap();
+        assert_eq!(
+            latest["cccccccccccccccccccccccccccccccccccccccc"].version_number,
+            "0.92.12+1.20.1"
+        );
     }
 
     #[test]

@@ -107,12 +107,29 @@ impl Http {
     }
 
     pub fn get_bytes(&self, url: &str, limit: usize) -> Result<Vec<u8>, SourceError> {
+        self.execute(url, limit, |client| client.get(url))
+    }
+
+    /// POST a JSON request body and return the response bytes.
+    pub fn post_json(&self, url: &str, body: &str) -> Result<Vec<u8>, SourceError> {
+        self.execute(url, 8 * 1024 * 1024, |client| {
+            client
+                .post(url)
+                .header(reqwest::header::CONTENT_TYPE, "application/json")
+                .body(body.to_string())
+        })
+    }
+
+    fn execute<F>(&self, url: &str, limit: usize, build: F) -> Result<Vec<u8>, SourceError>
+    where
+        F: Fn(&reqwest::blocking::Client) -> reqwest::blocking::RequestBuilder,
+    {
         let mut last_error = None;
         for attempt in 0..4 {
             if attempt > 0 {
                 std::thread::sleep(backoff(attempt));
             }
-            match self.client.get(url).send() {
+            match build(&self.client).send() {
                 Ok(response) => {
                     let status = response.status();
                     if status.is_success() {

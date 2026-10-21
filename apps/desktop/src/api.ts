@@ -75,8 +75,19 @@ export interface ModSearchPage {
   limit: number;
 }
 
-export interface InstalledMod {
+export interface ModUpdate {
+  file: string;
+  name: string;
   project_id: string;
+  current_version: string;
+  latest_version: string;
+  latest_file: string;
+  url: string;
+  sha1: string | null;
+  size: number;
+}
+
+export interface InstalledMod {  project_id: string;
   slug: string;
   title: string;
   version: string;
@@ -173,6 +184,8 @@ export const api = {
     invoke<ModSearchPage>("search_mods", { instance, query, limit, offset }),
   installMods: (instance: string, projects: string[]) =>
     invoke<InstalledMod[]>("install_mods", { instance, projects }),
+  checkModUpdates: (instance: string) => invoke<ModUpdate[]>("check_mod_updates", { instance }),
+  updateMods: (instance: string, files: string[]) => invoke<InstalledMod[]>("update_mods", { instance, files }),
   launchInstance: (name: string) => invoke<number>("launch_instance", { name }),
   stopGame: () => invoke<boolean>("stop_game"),
   runningInstance: () => invoke<string | null>("running_instance"),

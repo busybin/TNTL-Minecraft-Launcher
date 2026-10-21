@@ -1,6 +1,16 @@
 <script setup lang="ts">
-import { onMounted, ref } from "vue";
-import { api, formatBytes, type InstanceConfig, type JavaView, type ModInfo } from "../api";
+import { onBeforeUnmount, onMounted, ref } from "vue";
+import {
+  api,
+  events,
+  formatBytes,
+  type InstanceConfig,
+  type JavaView,
+  type ModInfo,
+  type ModProgress,
+  type ModUpdate,
+  type UnlistenFn,
+} from "../api";
 import Icon from "../components/Icon.vue";
 import ModrinthDialog from "./ModrinthDialog.vue";
 
@@ -17,8 +27,14 @@ const name = ref("");
 const mods = ref<ModInfo[]>([]);
 const toggling = ref<string | null>(null);
 const browsing = ref(false);
+const updates = ref<ModUpdate[]>([]);
+const checking = ref(false);
+const updating = ref<string | null>(null);
+const modStatus = ref<string | null>(null);
+let unlisten: UnlistenFn | null = null;
 
 onMounted(async () => {
+  unlisten = await events.onModProgress(onProgress);
   try {
     config.value = await api.loadInstance(props.name);
     name.value = config.value.name;
@@ -32,11 +48,56 @@ onMounted(async () => {
   }
 });
 
+onBeforeUnmount(() => unlisten?.());
+
+function onProgress(event: ModProgress) {
+  if (event.stage === "downloading") {
+    const size = event.total ? `${formatBytes(event.done)} / ${formatBytes(event.total)}` : formatBytes(event.done);
+    modStatus.value = `${event.project} · ${size}`;
+  } else if (event.stage === "resolving") {
+    modStatus.value = `Resolving ${event.project}…`;
+  }
+}
+
 async function reloadMods() {
   try {
     mods.value = await api.listMods(config.value?.name ?? props.name);
   } catch (cause) {
     error.value = String(cause);
+  }
+}
+
+async function checkUpdates() {
+  checking.value = true;
+  error.value = null;
+  modStatus.value = "Checking Modrinth…";
+  try {
+    updates.value = await api.checkModUpdates(props.name);
+    modStatus.value = updates.value.length
+      ? `${updates.value.length} update${updates.value.length === 1 ? "" : "s"} available`
+      : "All mods are up to date";
+  } catch (cause) {
+    error.value = String(cause);
+    modStatus.value = null;
+  } finally {
+    checking.value = false;
+  }
+}
+
+async function applyUpdates(files: string[]) {
+  updating.value = files.length === 1 ? files[0] : "*";
+  error.value = null;
+  try {
+    const applied = await api.updateMods(props.name, files);
+    modStatus.value = applied.length
+      ? `Updated ${applied.length} mod${applied.length === 1 ? "" : "s"}`
+      : "Nothing to update";
+    updates.value = files.length ? updates.value.filter((update) => !files.includes(update.file)) : [];
+    await reloadMods();
+  } catch (cause) {
+    error.value = String(cause);
+  } finally {
+    updating.value = null;
   }
 }
 
@@ -146,10 +207,37 @@ async function save() {
         <div class="group">
           <div class="group-head">
             <h3>Mods <span v-if="mods.length" class="count">{{ mods.length }}</span></h3>
-            <button class="ghost small" :disabled="!config" @click="browsing = true">
+            <button class="ghost small" :disabled="checking || !mods.length" @click="checkUpdates">
+              <Icon name="refresh" :size="13" /> {{ checking ? "Checking…" : "Check updates" }}
+            </button>
+            <button class="ghost small" :disabled="!config || updating !== null" @click="browsing = true">
               <Icon name="spark" :size="13" /> Browse Modrinth
             </button>
           </div>
+          <div v-if="updates.length" class="updates">
+            <div class="updates-head">
+              <span>{{ updates.length }} update{{ updates.length === 1 ? "" : "s" }} available</span>
+              <button class="primary small" :disabled="updating !== null" @click="applyUpdates([])">
+                {{ updating === "*" ? "Updating…" : "Update all" }}
+              </button>
+            </div>
+            <ul>
+              <li v-for="update in updates" :key="update.file">
+                <div class="mod-text">
+                  <strong>{{ update.name }}</strong>
+                  <small class="mono">{{ update.current_version }} → {{ update.latest_version }}</small>
+                </div>
+                <button
+                  class="ghost small"
+                  :disabled="updating !== null"
+                  @click="applyUpdates([update.file])"
+                >
+                  {{ updating === update.file ? "Updating…" : "Update" }}
+                </button>
+              </li>
+            </ul>
+          </div>
+          <p v-else-if="modStatus" class="hint">{{ modStatus }}</p>
           <p v-if="!mods.length" class="mods-empty">
             No mods yet. Drop jars into the <span class="mono">mods</span> directory, or install them from Modrinth.
           </p>
@@ -322,10 +410,58 @@ textarea {
 .group-head {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
+}
+
+.group-head h3 {
+  margin-right: auto;
 }
 
 .group-head .ghost {
+  padding: 4px 10px;
+  font-size: 11px;
+}
+
+.updates {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid rgba(92, 224, 140, 0.32);
+  border-radius: 12px;
+  background: rgba(92, 224, 140, 0.06);
+}
+
+.updates-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 11.5px;
+  color: var(--accent);
+}
+
+.updates-head .primary.small {
+  margin-left: auto;
+  padding: 4px 12px;
+  font-size: 11px;
+}
+
+.updates ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.updates li {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.updates li .ghost {
   margin-left: auto;
   padding: 4px 10px;
   font-size: 11px;

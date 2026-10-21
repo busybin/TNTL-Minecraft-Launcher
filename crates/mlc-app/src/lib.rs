@@ -13,8 +13,8 @@ use anyhow::{Context, Result, bail};
 use mlc_instance::Instance;
 use mlc_java::JavaInstall;
 use mlc_model::{Environment, MavenName, VersionJson};
-use mlc_modrinth::{Filter, Modrinth, SearchHit};
-pub use mlc_modrinth::{InstallEvent as ModInstallEvent, InstalledMod};
+use mlc_modrinth::{Filter, LocalMod, Modrinth, SearchHit};
+pub use mlc_modrinth::{InstallEvent as ModInstallEvent, InstalledMod, ModUpdate};
 use mlc_resolve::{InstanceOptions, LaunchPlan, ResolveInput, VerifyMode, plan as build_plan};
 use mlc_source::endpoints;
 use mlc_source::{InstallEvent, InstallOptions, InstallReport, Installer, LoaderKind, LoaderVersion};
@@ -534,6 +534,66 @@ impl Launcher {
             &mut |event| progress(event),
         )?;
         Ok(mods)
+    }
+
+    /// Jars of an instance with their sha1, plus the filter updates must match.
+    fn local_mods(&self, name: &str) -> Result<(PathBuf, Vec<LocalMod>, Filter)> {
+        let instance = self.load_instance(name)?;
+        let environment = self.environment(name)?;
+        let loader = environment
+            .loader
+            .clone()
+            .with_context(|| format!("instance {name} has no mod loader; install Fabric or Quilt first"))?;
+        let dir = mlc_instance::mods::mods_dir(&instance.game_dir(&self.instance_dir(name)?));
+        let locals = mlc_instance::mods::scan(&dir)?
+            .into_iter()
+            .filter_map(|entry| {
+                let sha1 = mlc_store::sha1_file(&dir.join(&entry.file)).ok()?;
+                Some(LocalMod {
+                    file: entry.file,
+                    sha1,
+                    name: entry.name,
+                    version: entry.version,
+                })
+            })
+            .collect();
+        Ok((dir, locals, Filter::new(environment.game_version, loader)))
+    }
+
+    /// Newer Modrinth builds of the instance's mods. Jars dropped in by hand
+    /// and jars Modrinth never published are simply not reported.
+    pub fn check_mod_updates(&self, name: &str) -> Result<Vec<ModUpdate>> {
+        let (_, locals, filter) = self.local_mods(name)?;
+        if locals.is_empty() {
+            return Ok(Vec::new());
+        }
+        let http = Http::new()?;
+        Ok(Modrinth::new(&http).updates(&locals, &filter)?)
+    }
+
+    /// Replace outdated jars, all of them unless `files` names specific ones.
+    pub fn update_mods(
+        &self,
+        name: &str,
+        files: &[String],
+        progress: &(dyn Fn(mlc_modrinth::InstallEvent) + Send + Sync),
+    ) -> Result<Vec<InstalledMod>> {
+        let selected: Vec<ModUpdate> = self
+            .check_mod_updates(name)?
+            .into_iter()
+            .filter(|update| files.is_empty() || files.iter().any(|file| file == &update.file))
+            .collect();
+        if selected.is_empty() {
+            return Ok(Vec::new());
+        }
+        let (mods_dir, _, _) = self.local_mods(name)?;
+        let http = Http::new()?;
+        let modrinth = Modrinth::new(&http);
+        let mut applied = Vec::new();
+        for update in &selected {
+            applied.push(modrinth.apply_update(&mods_dir, update, &mut |event| progress(event))?);
+        }
+        Ok(applied)
     }
 
     pub fn java_list(&self) -> Vec<JavaView> {

@@ -266,8 +266,34 @@ async fn install_mods(
 }
 
 #[tauri::command]
-fn launch_instance(app: tauri::AppHandle, state: State<'_, AppState>, name: String) -> Result<u32, String> {
-    let mut running = state.game.lock().unwrap_or_else(|poison| poison.into_inner());
+async fn check_mod_updates(state: State<'_, AppState>, instance: String) -> Result<Vec<mlc_app::ModUpdate>, String> {
+    let launcher = state_launcher(&state);
+    tauri::async_runtime::spawn_blocking(move || launcher.check_mod_updates(&instance).map_err(message))
+        .await
+        .map_err(message)?
+}
+
+#[tauri::command]
+async fn update_mods(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    instance: String,
+    files: Vec<String>,
+) -> Result<Vec<InstalledMod>, String> {
+    let launcher = state_launcher(&state);
+    tauri::async_runtime::spawn_blocking(move || {
+        launcher
+            .update_mods(&instance, &files, &|event| {
+                let _ = app.emit("mod-progress", event);
+            })
+            .map_err(message)
+    })
+    .await
+    .map_err(message)?
+}
+
+#[tauri::command]
+fn launch_instance(app: tauri::AppHandle, state: State<'_, AppState>, name: String) -> Result<u32, String> {    let mut running = state.game.lock().unwrap_or_else(|poison| poison.into_inner());
     if let Some(game) = running.as_ref() {
         return Err(format!("instance {} is already running", game.name));
     }
@@ -431,6 +457,8 @@ fn main() {
             set_mod_enabled,
             search_mods,
             install_mods,
+            check_mod_updates,
+            update_mods,
             launch_instance,
             stop_game,
             running_instance,

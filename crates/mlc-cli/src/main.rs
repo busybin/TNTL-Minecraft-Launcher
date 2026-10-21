@@ -140,10 +140,21 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// Check installed mods for newer Modrinth builds.
+    Updates {
+        instance: String,
+        /// Download and install the newer jars.
+        #[arg(long)]
+        apply: bool,
+        /// Only update these files (defaults to every outdated mod).
+        #[arg(long = "file", value_name = "FILE")]
+        files: Vec<String>,
+        #[arg(long)]
+        json: bool,
+    },
     /// Show environment and installation information.
     Doctor,
 }
-
 fn main() {
     let cli = Cli::parse();
     match run(cli) {
@@ -221,6 +232,12 @@ fn run(cli: Cli) -> Result<i32> {
             instance,
             json,
         } => cmd_add(&launcher, &project, &instance, json),
+        Command::Updates {
+            instance,
+            apply,
+            files,
+            json,
+        } => cmd_updates(&launcher, &instance, apply, &files, json),
         Command::Doctor => cmd_doctor(&launcher),
     }
 }
@@ -557,10 +574,46 @@ fn cmd_add(launcher: &Launcher, project: &str, instance: &str, json: bool) -> Re
     Ok(0)
 }
 
+fn cmd_updates(launcher: &Launcher, instance: &str, apply: bool, files: &[String], json: bool) -> Result<i32> {
+    if apply {
+        let applied = launcher.update_mods(instance, files, &|event| match event {
+            ModEvent::Resolving { project } => println!("updating {project}"),
+            ModEvent::Installed {
+                title, version, file, ..
+            } => println!("updated {title} to {version} ({file})"),
+            ModEvent::Skipped { .. } | ModEvent::Downloading { .. } => {}
+        })?;
+        if json {
+            println!("{}", serde_json::to_string_pretty(&applied)?);
+        } else if applied.is_empty() {
+            println!("nothing to update in {instance}");
+        }
+        return Ok(0);
+    }
+
+    let updates = launcher.check_mod_updates(instance)?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&updates)?);
+        return Ok(0);
+    }
+    if updates.is_empty() {
+        println!("all mods of {instance} are up to date");
+        return Ok(0);
+    }
+    println!("{} update(s) available:", updates.len());
+    for update in &updates {
+        println!(
+            "{:<28} {} -> {}  {}",
+            update.name, update.current_version, update.latest_version, update.latest_file
+        );
+    }
+    println!("run `mlc updates {instance} --apply` to install them");
+    Ok(0)
+}
+
 fn role(dependency: bool) -> &'static str {
     if dependency { "dependency" } else { "mod" }
 }
-
 fn cmd_doctor(launcher: &Launcher) -> Result<i32> {
     println!("mc-launcher {}", env!("CARGO_PKG_VERSION"));
     println!("platform: {} {}", std::env::consts::OS, std::env::consts::ARCH);
