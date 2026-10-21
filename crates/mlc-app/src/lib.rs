@@ -13,9 +13,12 @@ use anyhow::{Context, Result, bail};
 use mlc_instance::Instance;
 use mlc_java::JavaInstall;
 use mlc_model::{Environment, MavenName, VersionJson};
+use mlc_modpack::{Modpack, PackIndex};
+pub use mlc_modpack::{PackEvent, PackReport};
 use mlc_modrinth::{Filter, LocalMod, Modrinth, SearchHit};
-pub use mlc_modrinth::{InstallEvent as ModInstallEvent, InstalledMod, ModUpdate};
+pub use mlc_modrinth::{InstallEvent as ModInstallEvent, InstalledMod, ModUpdate, ProjectKind};
 use mlc_resolve::{InstanceOptions, LaunchPlan, ResolveInput, VerifyMode, plan as build_plan};
+pub use mlc_runtime::{InstalledRuntime, RuntimeEvent, RuntimeOffer};
 use mlc_source::endpoints;
 use mlc_source::{InstallEvent, InstallOptions, InstallReport, Installer, LoaderKind, LoaderVersion};
 use mlc_store::RootLayout;
@@ -27,6 +30,9 @@ pub use mlc_source::Http;
 pub struct Launcher {
     pub root: PathBuf,
 }
+
+/// Copy of the pack index an instance was installed from.
+pub const PACK_FILE: &str = "modpack.json";
 
 /// Instance view for user interfaces.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -41,6 +47,8 @@ pub struct InstanceView {
     pub game_dir: PathBuf,
     pub installed: bool,
     pub last_log: Option<PathBuf>,
+    /// Name of the Modrinth modpack the instance came from, if any.
+    pub modpack: Option<String>,
 }
 
 /// Version entry for the install picker.
@@ -117,6 +125,51 @@ impl InstallRequest {
             None => sanitize_name(&self.version),
         }
     }
+}
+
+/// Result of installing a Modrinth modpack.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ModpackReport {
+    /// Instance the pack was registered as.
+    pub instance: String,
+    /// Pack name as written in its index.
+    pub name: String,
+    pub game_version: String,
+    /// `fabric`, `quilt`, `forge`, `neoforge`, or `None` for a vanilla pack.
+    pub loader: Option<String>,
+    pub version_id: String,
+    pub files: PackReport,
+}
+
+/// What a `.mrpack` asks for, readable before anything is downloaded.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ModpackInfo {
+    pub name: String,
+    pub summary: String,
+    pub game_version: String,
+    pub loader: Option<String>,
+    pub loader_version: Option<String>,
+    /// Number of files the client needs.
+    pub files: usize,
+    pub bytes: u64,
+}
+
+/// Read a pack's index without installing it.
+pub fn modpack_info(archive: &Path) -> Result<ModpackInfo> {
+    let pack = Modpack::open(archive)?;
+    let (loader, loader_version) = match pack.loader() {
+        Some((loader, version)) => (Some(loader.key().to_string()), version),
+        None => (None, None),
+    };
+    Ok(ModpackInfo {
+        name: pack.name(),
+        summary: pack.index.summary.clone(),
+        game_version: pack.game_version()?,
+        loader,
+        loader_version,
+        files: pack.client_files().count(),
+        bytes: pack.client_files().map(|file| file.file_size).sum(),
+    })
 }
 
 impl Launcher {
@@ -280,11 +333,23 @@ impl Launcher {
             return (path.to_path_buf(), None);
         }
         let required = self.required_java(chain);
-        let installs = mlc_java::discover();
+        let installs = self.java_installs();
         match mlc_java::select(&installs, required) {
             Some(install) => (install.path.clone(), Some(install.clone())),
             None => (PathBuf::from(if cfg!(windows) { "java.exe" } else { "java" }), None),
         }
+    }
+
+    /// Directory holding the runtimes this launcher downloaded itself.
+    pub fn java_dir(&self) -> PathBuf {
+        self.root.join("java")
+    }
+
+    /// Managed runtimes first, then whatever the machine already has.
+    fn java_installs(&self) -> Vec<JavaInstall> {
+        let mut installs = mlc_java::discover_in(&self.java_dir());
+        installs.extend(mlc_java::discover());
+        installs
     }
 
     pub fn plan_instance(&self, instance: &Instance, java: Option<&Path>, verify: VerifyMode) -> Result<LaunchPlan> {
@@ -330,8 +395,9 @@ impl Launcher {
                 max_memory_mb: instance.max_memory_mb,
                 java: instance.java.map(|path| path.display().to_string()),
                 imported: instance.root.is_some(),
-                dir,
+                dir: dir.clone(),
                 game_dir,
+                modpack: modpack_name(&dir),
             });
         }
         Ok(views)
@@ -419,6 +485,50 @@ impl Launcher {
         Ok(report)
     }
 
+    /// Install a Modrinth modpack: the game version, its loader, then the pack's
+    /// files and overrides. The pack is registered as an instance.
+    pub fn install_modpack(
+        &self,
+        archive: &Path,
+        instance: Option<&str>,
+        version_progress: &(dyn Fn(InstallEvent) + Send + Sync),
+        pack_progress: &(dyn Fn(PackEvent) + Send + Sync),
+    ) -> Result<ModpackReport> {
+        let pack = Modpack::open(archive)?;
+        let game = pack.game_version()?;
+        let name = match instance {
+            Some(name) => {
+                validate_name(name)?;
+                name.to_string()
+            }
+            None => sanitize_name(&pack.name()),
+        };
+        let mut request = InstallRequest::new(&game);
+        request.instance = Some(name.clone());
+        if let Some((loader, version)) = pack.loader() {
+            let kind =
+                LoaderKind::from_key(loader.key()).with_context(|| format!("unsupported pack loader {loader}"))?;
+            request.loader = Some(kind);
+            request.loader_version = version;
+        }
+        let report = self.install(&request, version_progress)?;
+
+        let instance = self.load_instance(&name)?;
+        let instance_dir = self.instance_dir(&name)?;
+        let game_dir = instance.game_dir(&instance_dir);
+        let http = Http::new()?;
+        let files = pack.install(&http, &game_dir, &mut |event| pack_progress(event))?;
+        mlc_store::atomic_write_json(&instance_dir.join(PACK_FILE), &pack.index)?;
+        Ok(ModpackReport {
+            instance: name,
+            name: pack.name(),
+            game_version: game,
+            loader: request.loader.map(|kind| kind.key().to_string()),
+            version_id: report.version_id,
+            files,
+        })
+    }
+
     /// Forge and NeoForge run their own installer over the vanilla client jar,
     /// so that version has to be installed before the loader is.
     fn install_forge(
@@ -436,7 +546,7 @@ impl Launcher {
         };
         Installer::new(http, self.layout(), Environment::current()).install(&request.version, &options, progress)?;
 
-        let java = self.install_java(&request.version)?;
+        let java = self.java_for_version(&request.version)?;
         let installer = mlc_forge::ForgeInstaller::new(http, self.layout(), java);
         let version = match request.loader_version.clone() {
             Some(version) => version,
@@ -454,7 +564,7 @@ impl Launcher {
     }
 
     /// Java runtime the game version asks for; the installer processors run on it.
-    fn install_java(&self, version_id: &str) -> Result<PathBuf> {
+    fn java_for_version(&self, version_id: &str) -> Result<PathBuf> {
         let path = self.layout().version_json(version_id);
         let bytes = fs::read(&path).with_context(|| format!("version {version_id} is not installed"))?;
         let json: VersionJson =
@@ -464,10 +574,31 @@ impl Launcher {
             .as_ref()
             .and_then(|java| java.major_version)
             .unwrap_or(8);
-        match mlc_java::select(&mlc_java::discover(), required) {
+        match mlc_java::select(&self.java_installs(), required) {
             Some(install) => Ok(install.path.clone()),
-            None => bail!("no Java {required} runtime found; install one or point JAVA_HOME at it"),
+            None => {
+                bail!("no Java {required} runtime found; install one from the settings page or point JAVA_HOME at it")
+            }
         }
+    }
+
+    /// Java runtimes Mojang publishes for this platform.
+    pub fn java_offers(&self) -> Result<Vec<RuntimeOffer>> {
+        let http = Http::new()?;
+        Ok(mlc_runtime::offers(&http)?)
+    }
+
+    /// Download a Mojang runtime into the launcher's own `java/` directory.
+    pub fn install_java_runtime(
+        &self,
+        component: &str,
+        progress: &(dyn Fn(RuntimeEvent) + Send + Sync),
+    ) -> Result<InstalledRuntime> {
+        let http = Http::new()?;
+        let home = self.java_dir().join(sanitize_name(component));
+        Ok(mlc_runtime::install(&http, &home, component, &mut |event| {
+            progress(event)
+        })?)
     }
 
     /// Fetch a loader profile and check that it is safe to install.
@@ -531,15 +662,35 @@ impl Launcher {
 
     /// Search Modrinth for mods that fit the instance.
     pub fn search_mods(&self, name: &str, query: &str, limit: u32, offset: u32) -> Result<ModSearchPage> {
+        self.search_projects(name, ProjectKind::Mod, query, limit, offset)
+    }
+
+    /// Search Modrinth for projects of `kind` that fit the instance. Resource
+    /// packs and shaders ignore the loader.
+    pub fn search_projects(
+        &self,
+        name: &str,
+        kind: ProjectKind,
+        query: &str,
+        limit: u32,
+        offset: u32,
+    ) -> Result<ModSearchPage> {
         let environment = self.environment(name)?;
-        let loader = environment
-            .loader
-            .clone()
-            .with_context(|| format!("instance {name} has no mod loader; install Fabric or Quilt first"))?;
+        let loader = match kind {
+            ProjectKind::Mod => environment
+                .loader
+                .clone()
+                .with_context(|| format!("instance {name} has no mod loader; install Fabric or Quilt first"))?,
+            ProjectKind::ResourcePack | ProjectKind::Shader => String::new(),
+        };
+        let filter = if loader.is_empty() {
+            Filter::any_loader(&environment.game_version)
+        } else {
+            Filter::new(&environment.game_version, &loader)
+        };
         let http = Http::new()?;
-        let mut page =
-            Modrinth::new(&http).search(query, &Filter::new(&environment.game_version, &loader), limit, offset)?;
-        let installed = self.installed_mod_ids(name)?;
+        let mut page = Modrinth::new(&http).search(query, &filter, kind, limit, offset)?;
+        let installed = self.installed_ids(name, kind)?;
         for hit in &mut page.hits {
             hit.installed = mlc_modrinth::matches_project(&hit.slug, &installed)
                 || mlc_modrinth::matches_project(&hit.project_id, &installed);
@@ -555,40 +706,67 @@ impl Launcher {
     }
 
     /// Metadata ids of the mods already in the instance's `mods` directory.
-    fn installed_mod_ids(&self, name: &str) -> Result<Vec<String>> {
+    fn installed_ids(&self, name: &str, kind: ProjectKind) -> Result<Vec<String>> {
         let instance = self.load_instance(name)?;
-        let dir = mlc_instance::mods::mods_dir(&instance.game_dir(&self.instance_dir(name)?));
-        Ok(mlc_instance::mods::scan(&dir)?
-            .into_iter()
-            .map(|module| module.id)
+        let game_dir = instance.game_dir(&self.instance_dir(name)?);
+        if kind == ProjectKind::Mod {
+            let dir = mlc_instance::mods::mods_dir(&game_dir);
+            return Ok(mlc_instance::mods::scan(&dir)?
+                .into_iter()
+                .map(|module| module.id)
+                .collect());
+        }
+        Ok(content_files(&game_dir.join(kind.dir()))
+            .iter()
+            .map(|file| file_stem(file))
             .collect())
     }
 
-    /// Install projects (and their required dependencies) into the instance's
-    /// `mods` directory.
+    /// Install projects (and, for mods, their required dependencies) into the
+    /// directory that belongs to `kind`.
+    pub fn install_projects(
+        &self,
+        name: &str,
+        kind: ProjectKind,
+        projects: &[String],
+        progress: &(dyn Fn(mlc_modrinth::InstallEvent) + Send + Sync),
+    ) -> Result<Vec<InstalledMod>> {
+        let instance = self.load_instance(name)?;
+        let environment = self.environment(name)?;
+        let loader = match kind {
+            ProjectKind::Mod => environment
+                .loader
+                .clone()
+                .with_context(|| format!("instance {name} has no mod loader; install Fabric or Quilt first"))?,
+            ProjectKind::ResourcePack | ProjectKind::Shader => String::new(),
+        };
+        let game_dir = instance.game_dir(&self.instance_dir(name)?);
+        let target_dir = match kind {
+            ProjectKind::Mod => mlc_instance::mods::mods_dir(&game_dir),
+            _ => game_dir.join(kind.dir()),
+        };
+        let filter = if loader.is_empty() {
+            Filter::any_loader(&environment.game_version)
+        } else {
+            Filter::new(&environment.game_version, &loader)
+        };
+        let installed = self.installed_ids(name, kind)?;
+        let http = Http::new()?;
+        Ok(
+            Modrinth::new(&http).install(&target_dir, projects, &installed, &filter, kind, &mut |event| {
+                progress(event)
+            })?,
+        )
+    }
+
+    /// Install Modrinth mods and their required dependencies.
     pub fn install_mods(
         &self,
         name: &str,
         projects: &[String],
         progress: &(dyn Fn(mlc_modrinth::InstallEvent) + Send + Sync),
     ) -> Result<Vec<InstalledMod>> {
-        let instance = self.load_instance(name)?;
-        let environment = self.environment(name)?;
-        let loader = environment
-            .loader
-            .clone()
-            .with_context(|| format!("instance {name} has no mod loader; install Fabric or Quilt first"))?;
-        let mods_dir = mlc_instance::mods::mods_dir(&instance.game_dir(&self.instance_dir(name)?));
-        let installed = self.installed_mod_ids(name)?;
-        let http = Http::new()?;
-        let mods = Modrinth::new(&http).install(
-            &mods_dir,
-            projects,
-            &installed,
-            &Filter::new(&environment.game_version, loader),
-            &mut |event| progress(event),
-        )?;
-        Ok(mods)
+        self.install_projects(name, ProjectKind::Mod, projects, progress)
     }
 
     /// Jars of an instance with their sha1, plus the filter updates must match.
@@ -652,7 +830,7 @@ impl Launcher {
     }
 
     pub fn java_list(&self) -> Vec<JavaView> {
-        mlc_java::discover()
+        self.java_installs()
             .into_iter()
             .map(|install| JavaView {
                 path: install.path,
@@ -662,6 +840,40 @@ impl Launcher {
             })
             .collect()
     }
+
+    /// Files of one content kind an instance has installed.
+    pub fn content(&self, name: &str, kind: ProjectKind) -> Result<Vec<ContentFile>> {
+        let instance = self.load_instance(name)?;
+        let game_dir = instance.game_dir(&self.instance_dir(name)?);
+        let dir = game_dir.join(kind.dir());
+        Ok(content_files(&dir)
+            .into_iter()
+            .map(|file| {
+                let bytes = fs::metadata(dir.join(&file)).map(|meta| meta.len()).unwrap_or(0);
+                ContentFile { file, bytes }
+            })
+            .collect())
+    }
+}
+
+/// A file in `resourcepacks/` or `shaderpacks/`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ContentFile {
+    pub file: String,
+    pub bytes: u64,
+}
+
+/// Name of the pack an instance was installed from, read from its copy of the
+/// index.
+fn modpack_name(instance_dir: &Path) -> Option<String> {
+    let bytes = fs::read(instance_dir.join(PACK_FILE)).ok()?;
+    let index: PackIndex = serde_json::from_slice(&bytes).ok()?;
+    let name = index.name.trim();
+    if !name.is_empty() {
+        return Some(name.to_string());
+    }
+    let version_id = index.version_id.trim();
+    (!version_id.is_empty()).then(|| version_id.to_string())
 }
 
 /// Derive the game version and loader from a resolved version chain (child
@@ -687,6 +899,26 @@ pub fn environment_from_chain(version_id: &str, chain: &[VersionJson]) -> Versio
             .map(str::to_string)
         });
     VersionEnvironment { game_version, loader }
+}
+
+/// Files in a content directory such as `resourcepacks/`.
+fn content_files(dir: &Path) -> Vec<String> {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut files: Vec<String> = entries
+        .flatten()
+        .filter(|entry| entry.path().is_file())
+        .map(|entry| entry.file_name().to_string_lossy().to_string())
+        .collect();
+    files.sort();
+    files
+}
+
+/// File name without its extensions, comparable with a Modrinth slug.
+fn file_stem(file: &str) -> String {
+    let name = file.strip_suffix(".disabled").unwrap_or(file);
+    name.rsplit_once('.').map(|(stem, _)| stem).unwrap_or(name).to_string()
 }
 
 /// Instance names become directory names, so they must stay boring.

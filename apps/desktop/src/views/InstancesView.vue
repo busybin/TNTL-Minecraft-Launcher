@@ -19,6 +19,7 @@ defineEmits<{
   remove: [name: string];
   new: [];
   importMc: [];
+  modpack: [];
   refresh: [];
 }>();
 
@@ -45,6 +46,7 @@ const rest = computed(() => props.instances.filter((instance) => instance !== fe
       <p>{{ t("instances.emptyHint") }}</p>
       <div class="empty-actions">
         <button class="primary" @click="$emit('new')"><Icon name="download" />{{ t("instances.browse") }}</button>
+        <button class="ghost" @click="$emit('modpack')"><Icon name="package" />{{ t("instances.modpack") }}</button>
         <button class="ghost" @click="$emit('importMc')"><Icon name="folder" />{{ t("instances.importMc") }}</button>
       </div>
     </div>
@@ -64,6 +66,7 @@ const rest = computed(() => props.instances.filter((instance) => instance !== fe
             <span class="badge version mono">{{ featured.version_id }}</span>
             <span class="badge"><Icon name="user" :size="12" />{{ featured.username }}</span>
             <span class="badge"><Icon name="cpu" :size="12" />{{ featured.max_memory_mb }} MB</span>
+            <span v-if="featured.modpack" class="badge"><Icon name="package" :size="12" />{{ featured.modpack }}</span>
             <span v-if="featured.imported" class="badge">{{ t("instances.importedBadge") }}</span>
             <span v-if="!featured.installed" class="badge warn">{{ t("instances.missing") }}</span>
             <span v-if="running === featured.name" class="badge ok">{{ t("instances.running") }}</span>
@@ -89,6 +92,9 @@ const rest = computed(() => props.instances.filter((instance) => instance !== fe
             </button>
             <button class="ghost" @click="$emit('new')">
               <Icon name="plus" :size="15" />{{ t("instances.newInstance") }}
+            </button>
+            <button class="ghost" @click="$emit('modpack')">
+              <Icon name="package" :size="15" />{{ t("instances.modpack") }}
             </button>
             <button class="ghost" @click="$emit('importMc')">
               <Icon name="folder" :size="15" />{{ t("instances.import") }}
@@ -139,6 +145,7 @@ const rest = computed(() => props.instances.filter((instance) => instance !== fe
               <div class="tile-text">
                 <h4>{{ instance.name }}</h4>
                 <p class="mono">{{ instance.version_id }}</p>
+                <p v-if="instance.modpack" class="pack">{{ instance.modpack }}</p>
               </div>
               <div class="tile-actions">
                 <button class="icon" :title="t('instances.logsTitle')" @click="$emit('log', instance.name)">
@@ -441,6 +448,15 @@ const rest = computed(() => props.instances.filter((instance) => instance !== fe
   margin: 3px 0 0;
   font-size: 11px;
   color: var(--muted);
+}
+
+.tile-text .pack {
+  margin-top: 2px;
+  color: var(--accent);
+  opacity: 0.8;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .tile-actions {

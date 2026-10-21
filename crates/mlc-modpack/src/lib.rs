@@ -1,0 +1,512 @@
+//! Modrinth modpacks (`.mrpack`).
+//!
+//! A pack is a zip with `modrinth.index.json` at its root, a list of files to
+//! download and two override trees (`overrides/` and `client-overrides/`) that
+//! are copied into the game directory. Every downloaded file is verified
+//! against the SHA-1 the index publishes.
+
+#![forbid(unsafe_code)]
+
+use std::collections::BTreeMap;
+use std::fs::{self, File};
+use std::io;
+use std::path::{Path, PathBuf};
+
+use mlc_source::{DownloadOutcome, DownloadRequest, Http, SourceError};
+use mlc_store::{StoreError, safe_relative};
+use serde::{Deserialize, Serialize};
+use thiserror::Error;
+
+pub const INDEX_FILE: &str = "modrinth.index.json";
+pub const OVERRIDES_DIR: &str = "overrides";
+pub const CLIENT_OVERRIDES_DIR: &str = "client-overrides";
+pub const SERVER_OVERRIDES_DIR: &str = "server-overrides";
+const SUPPORTED_FORMAT: u32 = 1;
+const MAX_INDEX_BYTES: u64 = 8 * 1024 * 1024;
+
+#[derive(Debug, Error)]
+pub enum ModpackError {
+    #[error(transparent)]
+    Source(#[from] SourceError),
+    #[error(transparent)]
+    Store(#[from] StoreError),
+    #[error("io error at {path}: {source}")]
+    Io {
+        path: PathBuf,
+        #[source]
+        source: io::Error,
+    },
+    #[error("invalid pack index at {path}: {source}")]
+    Json {
+        path: PathBuf,
+        #[source]
+        source: serde_json::Error,
+    },
+    #[error("invalid modpack: {0}")]
+    Invalid(String),
+    #[error("unexpected archive layout: {0}")]
+    Zip(String),
+}
+
+fn io_error(path: &Path, source: io::Error) -> ModpackError {
+    ModpackError::Io {
+        path: path.to_path_buf(),
+        source,
+    }
+}
+
+/// Mod loader a pack is built for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PackLoader {
+    Fabric,
+    Quilt,
+    Forge,
+    NeoForge,
+}
+
+impl PackLoader {
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Fabric => "fabric",
+            Self::Quilt => "quilt",
+            Self::Forge => "forge",
+            Self::NeoForge => "neoforge",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<Self> {
+        match key.trim().to_ascii_lowercase().as_str() {
+            "fabric" | "fabric-loader" => Some(Self::Fabric),
+            "quilt" | "quilt-loader" => Some(Self::Quilt),
+            "forge" => Some(Self::Forge),
+            "neoforge" => Some(Self::NeoForge),
+            _ => None,
+        }
+    }
+
+    /// Key the pack index uses in its `dependencies` map.
+    pub fn dependency_key(self) -> &'static str {
+        match self {
+            Self::Fabric => "fabric-loader",
+            Self::Quilt => "quilt-loader",
+            Self::Forge => "forge",
+            Self::NeoForge => "neoforge",
+        }
+    }
+
+    /// Build string the loader installer expects. Forge maven versions carry
+    /// the game version (`1.20.1-47.4.28`), NeoForge only did so up to 1.20.1.
+    pub fn install_version(self, game: &str, value: &str) -> String {
+        let prefix = format!("{game}-");
+        let needs_prefix = self == Self::Forge || (self == Self::NeoForge && game == "1.20.1");
+        if needs_prefix && !value.starts_with(&prefix) {
+            format!("{prefix}{value}")
+        } else {
+            value.to_string()
+        }
+    }
+}
+
+impl std::fmt::Display for PackLoader {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(self.key())
+    }
+}
+
+/// `modrinth.index.json`.
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct PackIndex {
+    pub format_version: u32,
+    pub game: String,
+    pub version_id: String,
+    pub name: String,
+    pub summary: String,
+    pub files: Vec<PackFile>,
+    pub dependencies: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct PackFile {
+    pub path: String,
+    pub hashes: PackHashes,
+    pub env: Option<PackEnv>,
+    pub downloads: Vec<String>,
+    pub file_size: u64,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[serde(default)]
+pub struct PackHashes {
+    pub sha1: Option<String>,
+    pub sha512: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[serde(default)]
+pub struct PackEnv {
+    pub client: Option<String>,
+    pub server: Option<String>,
+}
+
+impl PackFile {
+    /// Files marked `unsupported` on the client stay out of the game directory.
+    fn client_side(&self) -> bool {
+        self.env
+            .as_ref()
+            .and_then(|env| env.client.as_deref())
+            .is_none_or(|side| side != "unsupported")
+    }
+}
+
+/// Progress of one pack install.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "stage", rename_all = "snake_case")]
+pub enum PackEvent {
+    Downloading {
+        path: String,
+        done: u64,
+        total: Option<u64>,
+    },
+    Installed {
+        path: String,
+        bytes: u64,
+    },
+    Skipped {
+        path: String,
+    },
+    Extracting {
+        prefix: String,
+        entries: usize,
+    },
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct PackReport {
+    pub files: usize,
+    pub downloaded: usize,
+    pub skipped: usize,
+    pub bytes: u64,
+    pub overrides: usize,
+}
+
+/// An opened `.mrpack` archive.
+pub struct Modpack {
+    pub index: PackIndex,
+    archive: PathBuf,
+}
+
+impl Modpack {
+    pub fn open(path: &Path) -> Result<Self, ModpackError> {
+        let file = File::open(path).map_err(|error| io_error(path, error))?;
+        let mut archive = zip::ZipArchive::new(file).map_err(|error| ModpackError::Zip(error.to_string()))?;
+        let mut index = Vec::new();
+        {
+            let mut entry = archive
+                .by_name(INDEX_FILE)
+                .map_err(|_| ModpackError::Invalid(format!("{} has no {INDEX_FILE}", path.display())))?;
+            if entry.size() > MAX_INDEX_BYTES {
+                return Err(ModpackError::Invalid(format!("{INDEX_FILE} is too large")));
+            }
+            io::copy(&mut entry, &mut index).map_err(|error| io_error(path, error))?;
+        }
+        let index: PackIndex = serde_json::from_slice(&index).map_err(|source| ModpackError::Json {
+            path: path.to_path_buf(),
+            source,
+        })?;
+        if index.format_version != SUPPORTED_FORMAT {
+            return Err(ModpackError::Invalid(format!(
+                "pack format {} is not supported",
+                index.format_version
+            )));
+        }
+        if !index.game.is_empty() && index.game != "minecraft" {
+            return Err(ModpackError::Invalid(format!("pack is for {}", index.game)));
+        }
+        for file in &index.files {
+            if safe_relative(&file.path).is_none() {
+                return Err(ModpackError::Invalid(format!("unsafe file path: {}", file.path)));
+            }
+            if file.client_side() && file.downloads.is_empty() {
+                return Err(ModpackError::Invalid(format!("{} has no download URL", file.path)));
+            }
+        }
+        Ok(Self {
+            index,
+            archive: path.to_path_buf(),
+        })
+    }
+
+    pub fn game_version(&self) -> Result<String, ModpackError> {
+        self.index
+            .dependencies
+            .get("minecraft")
+            .cloned()
+            .ok_or_else(|| ModpackError::Invalid("the pack does not name a Minecraft version".to_string()))
+    }
+
+    /// Loader and build the pack asks for, if any.
+    pub fn loader(&self) -> Option<(PackLoader, Option<String>)> {
+        let game = self.index.dependencies.get("minecraft").cloned().unwrap_or_default();
+        [
+            PackLoader::Fabric,
+            PackLoader::Quilt,
+            PackLoader::NeoForge,
+            PackLoader::Forge,
+        ]
+        .into_iter()
+        .find_map(|loader| {
+            self.index
+                .dependencies
+                .get(loader.dependency_key())
+                .map(|version| (loader, Some(loader.install_version(&game, version))))
+        })
+    }
+
+    /// Display name of the pack, falling back to its version id.
+    pub fn name(&self) -> String {
+        let name = self.index.name.trim();
+        if name.is_empty() {
+            self.index.version_id.trim().to_string()
+        } else {
+            name.to_string()
+        }
+    }
+
+    /// Files the client needs, in index order.
+    pub fn client_files(&self) -> impl Iterator<Item = &PackFile> {
+        self.index.files.iter().filter(|file| file.client_side())
+    }
+
+    /// Download every client file and copy the override trees into `game_dir`.
+    /// Overrides are extracted last, so they win over downloaded files.
+    pub fn install(
+        &self,
+        http: &Http,
+        game_dir: &Path,
+        progress: &mut dyn FnMut(PackEvent),
+    ) -> Result<PackReport, ModpackError> {
+        fs::create_dir_all(game_dir).map_err(|error| io_error(game_dir, error))?;
+        let mut report = PackReport::default();
+        for file in self.client_files() {
+            let relative = safe_relative(&file.path)
+                .ok_or_else(|| ModpackError::Invalid(format!("unsafe file path: {}", file.path)))?;
+            let dest = game_dir.join(&relative);
+            if !dest.starts_with(game_dir) {
+                return Err(ModpackError::Invalid(format!("unsafe file path: {}", file.path)));
+            }
+            let url = file
+                .downloads
+                .first()
+                .ok_or_else(|| ModpackError::Invalid(format!("{} has no download URL", file.path)))?;
+            let mut request = DownloadRequest::new(url, &dest);
+            if let Some(sha1) = &file.hashes.sha1 {
+                request = request.with_sha1(sha1.clone());
+            }
+            if file.file_size > 0 {
+                request = request.with_size(file.file_size);
+            }
+            let total = (file.file_size > 0).then_some(file.file_size);
+            let mut sink = |done: u64| {
+                progress(PackEvent::Downloading {
+                    path: file.path.clone(),
+                    done,
+                    total,
+                });
+            };
+            let outcome = http.download(&request, &mut sink)?;
+            report.files += 1;
+            if matches!(outcome, DownloadOutcome::AlreadyValid) {
+                report.skipped += 1;
+                progress(PackEvent::Skipped {
+                    path: file.path.clone(),
+                });
+            } else {
+                report.downloaded += 1;
+                report.bytes += file.file_size;
+                progress(PackEvent::Installed {
+                    path: file.path.clone(),
+                    bytes: file.file_size,
+                });
+            }
+        }
+        report.overrides = self.extract_overrides(game_dir, progress)?;
+        Ok(report)
+    }
+
+    /// Copy `overrides/` and then `client-overrides/` into the game directory.
+    fn extract_overrides(&self, game_dir: &Path, progress: &mut dyn FnMut(PackEvent)) -> Result<usize, ModpackError> {
+        let file = File::open(&self.archive).map_err(|error| io_error(&self.archive, error))?;
+        let mut archive = zip::ZipArchive::new(file).map_err(|error| ModpackError::Zip(error.to_string()))?;
+        let mut written = 0;
+        for prefix in [OVERRIDES_DIR, CLIENT_OVERRIDES_DIR] {
+            let head = format!("{prefix}/");
+            let mut entries = 0;
+            for index in 0..archive.len() {
+                let mut entry = archive
+                    .by_index(index)
+                    .map_err(|error| ModpackError::Zip(error.to_string()))?;
+                if entry.is_dir() {
+                    continue;
+                }
+                let name = entry.name().to_string();
+                let Some(stripped) = name.strip_prefix(&head) else {
+                    continue;
+                };
+                let relative = safe_relative(stripped)
+                    .ok_or_else(|| ModpackError::Invalid(format!("unsafe archive entry: {name}")))?;
+                let target = game_dir.join(&relative);
+                if !target.starts_with(game_dir) {
+                    return Err(ModpackError::Invalid(format!("unsafe archive entry: {name}")));
+                }
+                if let Some(parent) = target.parent() {
+                    fs::create_dir_all(parent).map_err(|error| io_error(parent, error))?;
+                }
+                let mut out = File::create(&target).map_err(|error| io_error(&target, error))?;
+                io::copy(&mut entry, &mut out).map_err(|error| io_error(&target, error))?;
+                entries += 1;
+            }
+            written += entries;
+            progress(PackEvent::Extracting {
+                prefix: prefix.to_string(),
+                entries,
+            });
+        }
+        Ok(written)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    fn index_json(files: &str, dependencies: &str) -> String {
+        format!(
+            r#"{{
+              "formatVersion": 1,
+              "game": "minecraft",
+              "versionId": "abc123",
+              "name": "Fabulously Optimized",
+              "summary": "A pack",
+              "files": [{files}],
+              "dependencies": {{{dependencies}}}
+            }}"#
+        )
+    }
+
+    fn build_pack(dir: &Path, index: &str) -> PathBuf {
+        fs::create_dir_all(dir).unwrap();
+        let path = dir.join("pack.mrpack");
+        let file = File::create(&path).unwrap();
+        let mut zip = zip::ZipWriter::new(file);
+        let options = zip::write::SimpleFileOptions::default();
+        zip.start_file(INDEX_FILE, options).unwrap();
+        zip.write_all(index.as_bytes()).unwrap();
+        zip.start_file("overrides/config/a.txt", options).unwrap();
+        zip.write_all(b"override").unwrap();
+        zip.start_file("client-overrides/config/a.txt", options).unwrap();
+        zip.write_all(b"client").unwrap();
+        zip.start_file("server-overrides/config/a.txt", options).unwrap();
+        zip.write_all(b"server").unwrap();
+        zip.finish().unwrap();
+        path
+    }
+
+    #[test]
+    fn parses_the_index_and_loader() {
+        let dir = std::env::temp_dir().join(format!("mlc-modpack-parse-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let path = build_pack(
+            &dir,
+            &index_json(
+                r#"{"path":"mods/sodium.jar","hashes":{"sha1":"aa","sha512":"bb"},
+                    "downloads":["https://cdn.example/sodium.jar"],"fileSize":42}"#,
+                r#""minecraft":"1.20.1","fabric-loader":"0.16.0""#,
+            ),
+        );
+        let pack = Modpack::open(&path).unwrap();
+        assert_eq!(pack.game_version().unwrap(), "1.20.1");
+        assert_eq!(pack.name(), "Fabulously Optimized");
+        assert_eq!(pack.loader(), Some((PackLoader::Fabric, Some("0.16.0".to_string()))));
+        assert_eq!(pack.client_files().count(), 1);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn maps_loader_builds_to_maven_versions() {
+        assert_eq!(PackLoader::Forge.install_version("1.20.1", "47.4.28"), "1.20.1-47.4.28");
+        assert_eq!(
+            PackLoader::Forge.install_version("1.20.1", "1.20.1-47.4.28"),
+            "1.20.1-47.4.28"
+        );
+        assert_eq!(
+            PackLoader::NeoForge.install_version("1.20.1", "47.1.106"),
+            "1.20.1-47.1.106"
+        );
+        assert_eq!(PackLoader::NeoForge.install_version("1.21.1", "21.1.264"), "21.1.264");
+        assert_eq!(PackLoader::Fabric.install_version("1.20.1", "0.16.0"), "0.16.0");
+        assert_eq!(PackLoader::from_key("quilt-loader"), Some(PackLoader::Quilt));
+    }
+
+    #[test]
+    fn skips_files_the_client_may_not_have() {
+        let dir = std::env::temp_dir().join(format!("mlc-modpack-env-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let path = build_pack(
+            &dir,
+            &index_json(
+                r#"{"path":"mods/client.jar","hashes":{"sha1":"aa"},"downloads":["https://cdn.example/a.jar"],
+                    "env":{"client":"required","server":"unsupported"}},
+                   {"path":"mods/server.jar","hashes":{"sha1":"bb"},"downloads":["https://cdn.example/b.jar"],
+                    "env":{"client":"unsupported","server":"required"}}"#,
+                r#""minecraft":"1.20.1""#,
+            ),
+        );
+        let pack = Modpack::open(&path).unwrap();
+        let files: Vec<&str> = pack.client_files().map(|file| file.path.as_str()).collect();
+        assert_eq!(files, ["mods/client.jar"]);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn rejects_unsafe_paths_and_unknown_formats() {
+        let dir = std::env::temp_dir().join(format!("mlc-modpack-bad-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let path = build_pack(
+            &dir,
+            &index_json(
+                r#"{"path":"../escape.jar","hashes":{"sha1":"aa"},"downloads":["https://cdn.example/x.jar"]}"#,
+                r#""minecraft":"1.20.1""#,
+            ),
+        );
+        assert!(Modpack::open(&path).is_err());
+        fs::remove_dir_all(&dir).unwrap();
+
+        let path = build_pack(&dir, r#"{"formatVersion":2,"game":"minecraft"}"#);
+        assert!(Modpack::open(&path).is_err());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn extracts_overrides_with_client_files_winning() {
+        let dir = std::env::temp_dir().join(format!("mlc-modpack-overrides-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let path = build_pack(&dir, &index_json("", r#""minecraft":"1.20.1""#));
+        let pack = Modpack::open(&path).unwrap();
+        let game_dir = dir.join("game");
+        let http = Http::new().unwrap();
+        let mut events = 0;
+        let report = pack
+            .install(&http, &game_dir, &mut |_| {
+                events += 1;
+            })
+            .unwrap();
+        assert_eq!(report.overrides, 2);
+        assert_eq!(events, 2);
+        assert_eq!(fs::read_to_string(game_dir.join("config/a.txt")).unwrap(), "client");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+}

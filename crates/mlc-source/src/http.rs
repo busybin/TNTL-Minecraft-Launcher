@@ -1,5 +1,6 @@
 use std::fs::{self, File};
 use std::io::{Read, Write};
+use std::net::{SocketAddr, ToSocketAddrs};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -95,6 +96,7 @@ impl Http {
         let client = reqwest::blocking::Client::builder()
             .user_agent(endpoints::user_agent())
             .connect_timeout(Duration::from_secs(15))
+            .dns_resolver(std::sync::Arc::new(PreferIpv4))
             .pool_max_idle_per_host(8)
             .build()?;
         Ok(Self { client })
@@ -248,6 +250,26 @@ impl Http {
         }
         file.flush().map_err(|error| io_error(dest, error))?;
         Ok(())
+    }
+}
+
+/// Puts IPv4 addresses before IPv6 ones. A machine whose IPv6 path is only
+/// half working would otherwise stall every download on the AAAA record.
+#[derive(Debug)]
+struct PreferIpv4;
+
+impl reqwest::dns::Resolve for PreferIpv4 {
+    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        let host = name.as_str().to_string();
+        let result = (host.as_str(), 0u16)
+            .to_socket_addrs()
+            .map(|addrs| {
+                let mut addrs: Vec<SocketAddr> = addrs.collect();
+                addrs.sort_by_key(|addr| !addr.is_ipv4());
+                Box::new(addrs.into_iter()) as reqwest::dns::Addrs
+            })
+            .map_err(|error| Box::new(error) as Box<dyn std::error::Error + Send + Sync>);
+        Box::pin(std::future::ready(result))
     }
 }
 

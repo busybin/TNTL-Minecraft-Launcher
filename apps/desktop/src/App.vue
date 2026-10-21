@@ -8,6 +8,7 @@ import SettingsView from "./views/SettingsView.vue";
 import GameConsole from "./views/GameConsole.vue";
 import InstanceEditor from "./views/InstanceEditor.vue";
 import ImportDialog from "./views/ImportDialog.vue";
+import ModpackDialog from "./views/ModpackDialog.vue";
 import { t } from "./i18n";
 
 type Page = "instances" | "install" | "settings";
@@ -30,6 +31,7 @@ const editorOpen = ref(false);
 const editorInstance = ref<string | null>(null);
 
 const importOpen = ref(false);
+const modpackOpen = ref(false);
 
 const nav = computed(() => [
   { id: "instances" as Page, label: t("nav.instances"), icon: "grid" },
@@ -147,6 +149,12 @@ function onImported(name: string) {
   refresh();
 }
 
+function onModpackInstalled(name: string) {
+  modpackOpen.value = false;
+  notify(t("app.modpackInstalled", { name }));
+  refresh();
+}
+
 const unlisteners: UnlistenFn[] = [];
 
 onMounted(async () => {
@@ -232,6 +240,7 @@ onUnmounted(() => {
           @remove="remove"
           @new="page = 'install'"
           @import-mc="importOpen = true"
+          @modpack="modpackOpen = true"
           @refresh="refresh"
         />
 
@@ -249,6 +258,7 @@ onUnmounted(() => {
           :root="root"
           :java="bootstrap?.java ?? []"
           :instances="instances"
+          @refresh="refresh"
         />
       </Transition>
     </main>
@@ -265,6 +275,8 @@ onUnmounted(() => {
     />
 
     <ImportDialog v-if="importOpen" @close="importOpen = false" @imported="onImported" />
+
+    <ModpackDialog v-if="modpackOpen" @close="modpackOpen = false" @installed="onModpackInstalled" />
 
     <InstanceEditor
       v-if="editorOpen && editorInstance"

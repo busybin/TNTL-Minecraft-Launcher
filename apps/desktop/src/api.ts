@@ -12,6 +12,7 @@ export interface InstanceView {
   game_dir: string;
   installed: boolean;
   last_log: string | null;
+  modpack: string | null;
 }
 
 export interface VersionView {
@@ -27,6 +28,28 @@ export interface JavaView {
   version: string;
   vendor: string | null;
 }
+
+export interface JavaOffer {
+  component: string;
+  version: string;
+  released: string | null;
+}
+
+export interface InstalledRuntime {
+  component: string;
+  version: string;
+  home: string;
+  java: string;
+  files: number;
+  bytes: number;
+  skipped: boolean;
+}
+
+export type RuntimeProgress =
+  | { stage: "manifest"; component: string; version: string; files: number }
+  | { stage: "downloading"; path: string; done: number; total: number | null }
+  | { stage: "installed"; path: string; bytes: number }
+  | { stage: "skipped"; path: string };
 
 export interface LoaderView {
   version: string;
@@ -50,6 +73,13 @@ export interface Bootstrap {
   instances: InstanceView[];
   installed_versions: string[];
   java: JavaView[];
+}
+
+export type ProjectKind = "mod" | "resourcepack" | "shader";
+
+export interface ContentFile {
+  file: string;
+  bytes: number;
 }
 
 export interface ModSearchHit {
@@ -143,6 +173,39 @@ export interface InstallDone {
   bytes: number;
 }
 
+export type PackProgress =
+  | { stage: "downloading"; path: string; done: number; total: number | null }
+  | { stage: "installed"; path: string; bytes: number }
+  | { stage: "skipped"; path: string }
+  | { stage: "extracting"; prefix: string; entries: number };
+
+export interface PackReport {
+  files: number;
+  downloaded: number;
+  skipped: number;
+  bytes: number;
+  overrides: number;
+}
+
+export interface ModpackInfo {
+  name: string;
+  summary: string;
+  game_version: string;
+  loader: string | null;
+  loader_version: string | null;
+  files: number;
+  bytes: number;
+}
+
+export interface ModpackReport {
+  instance: string;
+  name: string;
+  game_version: string;
+  loader: string | null;
+  version_id: string;
+  files: PackReport;
+}
+
 export interface CrashInfo {
   kind: string;
   summary: string;
@@ -182,10 +245,21 @@ export const api = {
     invoke<ModInfo[]>("set_mod_enabled", { name, file, enabled }),
   searchMods: (instance: string, query: string, limit: number, offset: number) =>
     invoke<ModSearchPage>("search_mods", { instance, query, limit, offset }),
+  searchProjects: (instance: string, kind: ProjectKind, query: string, limit: number, offset: number) =>
+    invoke<ModSearchPage>("search_projects", { instance, kind, query, limit, offset }),
+  installProjects: (instance: string, kind: ProjectKind, projects: string[]) =>
+    invoke<InstalledMod[]>("install_projects", { instance, kind, projects }),
+  listContent: (name: string, kind: ProjectKind) =>
+    invoke<ContentFile[]>("list_content", { name, kind }),
   installMods: (instance: string, projects: string[]) =>
     invoke<InstalledMod[]>("install_mods", { instance, projects }),
   checkModUpdates: (instance: string) => invoke<ModUpdate[]>("check_mod_updates", { instance }),
   updateMods: (instance: string, files: string[]) => invoke<InstalledMod[]>("update_mods", { instance, files }),
+  installModpack: (path: string, instanceName: string | null) =>
+    invoke<ModpackReport>("install_modpack", { path, instanceName }),
+  modpackInfo: (path: string) => invoke<ModpackInfo>("modpack_info", { path }),
+  javaOffers: () => invoke<JavaOffer[]>("java_offers"),
+  installJava: (component: string) => invoke<InstalledRuntime>("install_java", { component }),
   launchInstance: (name: string) => invoke<number>("launch_instance", { name }),
   stopGame: () => invoke<boolean>("stop_game"),
   runningInstance: () => invoke<string | null>("running_instance"),
@@ -206,6 +280,10 @@ export const events = {
   onGameLine: (handler: (line: string) => void) => listen<string>("game-line", (event) => handler(event.payload)),
   onModProgress: (handler: (event: ModProgress) => void) =>
     listen<ModProgress>("mod-progress", (event) => handler(event.payload)),
+  onPackProgress: (handler: (event: PackProgress) => void) =>
+    listen<PackProgress>("pack-progress", (event) => handler(event.payload)),
+  onJavaProgress: (handler: (event: RuntimeProgress) => void) =>
+    listen<RuntimeProgress>("java-progress", (event) => handler(event.payload)),
   onGameExit: (handler: (payload: GameExit) => void) =>
     listen<GameExit>("game-exit", (event) => handler(event.payload)),
 };

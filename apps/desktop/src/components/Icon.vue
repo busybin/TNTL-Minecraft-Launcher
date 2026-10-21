@@ -23,6 +23,7 @@ const icons: Record<string, string> = {
   alert: '<path d="M12 4.5l8.5 15h-17z"/><path d="M12 10v4"/><path d="M12 17h.01"/>',
   cube: '<path d="M12 3.2l8 4.4v9L12 21l-8-4.4v-9z"/><path d="M4.2 7.7l7.8 4.3 7.8-4.3"/><path d="M12 12v9"/>',
   folder: '<path d="M3.6 8.2a2.2 2.2 0 0 1 2.2-2.2h3.6l2 2.2h7a2.2 2.2 0 0 1 2.2 2.2v7.4a2.2 2.2 0 0 1-2.2 2.2H5.8a2.2 2.2 0 0 1-2.2-2.2z"/>',
+  package: '<rect x="3.5" y="4" width="17" height="5" rx="1.6"/><path d="M5 9v9.4A1.6 1.6 0 0 0 6.6 20h10.8a1.6 1.6 0 0 0 1.6-1.6V9"/><path d="M10 13h4"/>',
   spark: '<path d="M12 3.4l1.9 5.3 5.3 1.9-5.3 1.9-1.9 5.3-1.9-5.3L4.8 10.6l5.3-1.9z"/>',
   close: '<path d="M6.5 6.5l11 11"/><path d="M17.5 6.5l-11 11"/>',
   info: '<circle cx="12" cy="12" r="8.2"/><path d="M12 11v5"/><path d="M12 7.8h.01"/>',

@@ -13,6 +13,9 @@ pub const FABRIC_MAVEN: &str = "https://maven.fabricmc.net/";
 pub const QUILT_MAVEN: &str = "https://maven.quiltmc.org/repository/release/";
 /// Modrinth v2 API: project search, versions and files.
 pub const MODRINTH_API: &str = "https://api.modrinth.com/v2";
+/// Mojang's Java runtimes, the same ones the official launcher uses.
+pub const JAVA_RUNTIMES: &str =
+    "https://launchermeta.mojang.com/v1/products/java-runtime/2ec0cc96c44e5a76b9c8b7c39df7210883d12871/all.json";
 pub const LAUNCHER_NAME: &str = "mc-launcher";
 
 pub fn user_agent() -> String {

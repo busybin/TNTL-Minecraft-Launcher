@@ -169,7 +169,7 @@ pub fn atomic_write_json<T: serde::Serialize>(path: &Path, value: &T) -> Result<
 }
 
 /// Reject absolute paths, `..`, prefixes and drive letters.
-fn safe_relative(name: &str) -> Option<PathBuf> {
+pub fn safe_relative(name: &str) -> Option<PathBuf> {
     let path = Path::new(name);
     if path.is_absolute() {
         return None;

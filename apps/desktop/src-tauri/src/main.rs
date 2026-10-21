@@ -153,6 +153,63 @@ async fn install_version(
 }
 
 #[tauri::command]
+fn modpack_info(path: String) -> Result<mlc_app::ModpackInfo, String> {
+    mlc_app::modpack_info(std::path::Path::new(&path)).map_err(message)
+}
+
+#[tauri::command]
+async fn install_modpack(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    path: String,
+    instance_name: Option<String>,
+) -> Result<mlc_app::ModpackReport, String> {
+    let launcher = state_launcher(&state);
+    tauri::async_runtime::spawn_blocking(move || {
+        launcher
+            .install_modpack(
+                std::path::Path::new(&path),
+                instance_name.as_deref(),
+                &|event| {
+                    let _ = app.emit("install-progress", &event);
+                },
+                &|event| {
+                    let _ = app.emit("pack-progress", &event);
+                },
+            )
+            .map_err(message)
+    })
+    .await
+    .map_err(message)?
+}
+
+#[tauri::command]
+async fn java_offers(state: State<'_, AppState>) -> Result<Vec<mlc_app::RuntimeOffer>, String> {
+    let launcher = state_launcher(&state);
+    tauri::async_runtime::spawn_blocking(move || launcher.java_offers().map_err(message))
+        .await
+        .map_err(message)?
+}
+
+#[tauri::command]
+async fn install_java(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    component: String,
+) -> Result<mlc_app::InstalledRuntime, String> {
+    let launcher = state_launcher(&state);
+    tauri::async_runtime::spawn_blocking(move || {
+        launcher
+            .install_java_runtime(&component, &|event| {
+                let _ = app.emit("java-progress", &event);
+            })
+            .map_err(message)
+    })
+    .await
+    .map_err(message)?
+}
+
+#[tauri::command]
 fn create_instance(
     state: State<'_, AppState>,
     name: String,
@@ -257,6 +314,53 @@ async fn install_mods(
     tauri::async_runtime::spawn_blocking(move || {
         launcher
             .install_mods(&instance, &projects, &|event| {
+                let _ = app.emit("mod-progress", event);
+            })
+            .map_err(message)
+    })
+    .await
+    .map_err(message)?
+}
+
+#[tauri::command]
+fn list_content(state: State<'_, AppState>, name: String, kind: String) -> Result<Vec<mlc_app::ContentFile>, String> {
+    let kind = mlc_app::ProjectKind::from_key(&kind).ok_or_else(|| format!("unknown project kind {kind}"))?;
+    state_launcher(&state).content(&name, kind).map_err(message)
+}
+
+#[tauri::command]
+async fn search_projects(
+    state: State<'_, AppState>,
+    instance: String,
+    kind: String,
+    query: String,
+    limit: u32,
+    offset: u32,
+) -> Result<ModSearchPage, String> {
+    let launcher = state_launcher(&state);
+    let kind = mlc_app::ProjectKind::from_key(&kind).ok_or_else(|| format!("unknown project kind {kind}"))?;
+    tauri::async_runtime::spawn_blocking(move || {
+        launcher
+            .search_projects(&instance, kind, &query, limit, offset)
+            .map_err(message)
+    })
+    .await
+    .map_err(message)?
+}
+
+#[tauri::command]
+async fn install_projects(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    instance: String,
+    kind: String,
+    projects: Vec<String>,
+) -> Result<Vec<InstalledMod>, String> {
+    let launcher = state_launcher(&state);
+    let kind = mlc_app::ProjectKind::from_key(&kind).ok_or_else(|| format!("unknown project kind {kind}"))?;
+    tauri::async_runtime::spawn_blocking(move || {
+        launcher
+            .install_projects(&instance, kind, &projects, &|event| {
                 let _ = app.emit("mod-progress", event);
             })
             .map_err(message)
@@ -447,6 +551,10 @@ fn main() {
             list_versions,
             list_loaders,
             install_version,
+            modpack_info,
+            install_modpack,
+            java_offers,
+            install_java,
             create_instance,
             save_instance,
             load_instance,
@@ -457,6 +565,9 @@ fn main() {
             set_mod_enabled,
             search_mods,
             install_mods,
+            search_projects,
+            install_projects,
+            list_content,
             check_mod_updates,
             update_mods,
             launch_instance,

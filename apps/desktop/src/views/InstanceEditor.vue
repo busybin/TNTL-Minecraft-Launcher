@@ -9,6 +9,8 @@ import {
   type ModInfo,
   type ModProgress,
   type ModUpdate,
+  type ProjectKind,
+  type ContentFile,
   type UnlistenFn,
 } from "../api";
 import Icon from "../components/Icon.vue";
@@ -26,6 +28,9 @@ const jvmArgs = ref("");
 const gameArgs = ref("");
 const name = ref("");
 const mods = ref<ModInfo[]>([]);
+const resourcePacks = ref<ContentFile[]>([]);
+const shaders = ref<ContentFile[]>([]);
+const browseKind = ref<ProjectKind>("mod");
 const toggling = ref<string | null>(null);
 const browsing = ref(false);
 const updates = ref<ModUpdate[]>([]);
@@ -44,6 +49,7 @@ onMounted(async () => {
     const boot = await api.bootstrap();
     java.value = boot.java;
     mods.value = await api.listMods(props.name);
+    await reloadContent();
   } catch (cause) {
     error.value = String(cause);
   }
@@ -66,6 +72,25 @@ async function reloadMods() {
   } catch (cause) {
     error.value = String(cause);
   }
+}
+
+async function reloadContent() {
+  const name = config.value?.name ?? props.name;
+  try {
+    resourcePacks.value = await api.listContent(name, "resourcepack");
+    shaders.value = await api.listContent(name, "shader");
+  } catch (cause) {
+    error.value = String(cause);
+  }
+}
+
+function openBrowse(kind: ProjectKind) {
+  browseKind.value = kind;
+  browsing.value = true;
+}
+
+async function onBrowsed() {
+  await Promise.all([reloadMods(), reloadContent()]);
 }
 
 async function checkUpdates() {
@@ -258,6 +283,48 @@ async function save() {
           </ul>
         </div>
 
+        <div class="group">
+          <div class="group-head">
+            <h3>
+              {{ t("editor.resourcePacks") }}
+              <span v-if="resourcePacks.length" class="count">{{ resourcePacks.length }}</span>
+            </h3>
+            <button class="ghost small" @click="openBrowse('resourcepack')">
+              <Icon name="spark" :size="13" /> {{ t("editor.browseModrinth") }}
+            </button>
+          </div>
+          <p v-if="!resourcePacks.length" class="mods-empty">{{ t("editor.noResourcePacks") }}</p>
+          <ul v-else class="mods">
+            <li v-for="pack in resourcePacks" :key="pack.file">
+              <div class="mod-text">
+                <strong>{{ pack.file }}</strong>
+                <small class="mono">{{ formatBytes(pack.bytes) }}</small>
+              </div>
+            </li>
+          </ul>
+        </div>
+
+        <div class="group">
+          <div class="group-head">
+            <h3>
+              {{ t("editor.shaders") }}
+              <span v-if="shaders.length" class="count">{{ shaders.length }}</span>
+            </h3>
+            <button class="ghost small" @click="openBrowse('shader')">
+              <Icon name="spark" :size="13" /> {{ t("editor.browseModrinth") }}
+            </button>
+          </div>
+          <p v-if="!shaders.length" class="mods-empty">{{ t("editor.noShaders") }}</p>
+          <ul v-else class="mods">
+            <li v-for="shader in shaders" :key="shader.file">
+              <div class="mod-text">
+                <strong>{{ shader.file }}</strong>
+                <small class="mono">{{ formatBytes(shader.bytes) }}</small>
+              </div>
+            </li>
+          </ul>
+        </div>
+
         <p v-if="config.game_dir" class="hint">
           <Icon name="folder" :size="13" /><span class="mono">{{ config.game_dir }}</span>
         </p>
@@ -274,8 +341,9 @@ async function save() {
     <ModrinthDialog
       v-if="browsing"
       :instance="config?.name ?? name"
+      :kind="browseKind"
       @close="browsing = false"
-      @installed="reloadMods"
+      @installed="onBrowsed"
     />
   </div>
 </template>

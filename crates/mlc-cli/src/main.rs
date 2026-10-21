@@ -8,7 +8,7 @@ use mlc_modrinth::{Filter, InstallEvent as ModEvent, Modrinth};
 use mlc_resolve::{LaunchPlan, MissingKind, VerifyMode};
 use mlc_source::{InstallEvent, LoaderKind, endpoints};
 
-use mlc_app::{InstallRequest, Launcher, list_instances};
+use mlc_app::{InstallRequest, Launcher, PackEvent, ProjectKind, list_instances};
 
 #[derive(Parser)]
 #[command(name = "mlc", version, about = "Minecraft launcher core (Windows and Linux)")]
@@ -23,8 +23,15 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// List Java runtimes found on this machine.
-    Java,
+    /// List Java runtimes, or download one from Mojang.
+    Java {
+        /// List the runtimes Mojang publishes for this platform.
+        #[arg(long)]
+        offers: bool,
+        /// Download a runtime by component, e.g. `java-runtime-gamma`.
+        #[arg(long, value_name = "COMPONENT")]
+        install: Option<String>,
+    },
     /// List versions published by Mojang.
     Versions {
         #[arg(long)]
@@ -125,6 +132,8 @@ enum Command {
         /// Loader key, when no instance is given: `fabric`, `quilt`, `forge` or `neoforge`.
         #[arg(long)]
         loader: Option<String>,
+        #[arg(long, default_value = "mod", value_name = "KIND")]
+        kind: String,
         #[arg(long, default_value_t = 20)]
         limit: u32,
         #[arg(long, default_value_t = 0)]
@@ -137,6 +146,9 @@ enum Command {
         /// Project id or slug.
         project: String,
         instance: String,
+        /// `mod`, `resourcepack` or `shader`.
+        #[arg(long, default_value = "mod", value_name = "KIND")]
+        kind: String,
         #[arg(long)]
         json: bool,
     },
@@ -149,6 +161,16 @@ enum Command {
         /// Only update these files (defaults to every outdated mod).
         #[arg(long = "file", value_name = "FILE")]
         files: Vec<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Install a Modrinth modpack (`.mrpack`) as a new instance.
+    Modpack {
+        /// Path to the .mrpack file.
+        path: PathBuf,
+        /// Instance name; defaults to the pack name.
+        #[arg(long)]
+        name: Option<String>,
         #[arg(long)]
         json: bool,
     },
@@ -169,7 +191,7 @@ fn main() {
 fn run(cli: Cli) -> Result<i32> {
     let launcher = Launcher::from_root(cli.root);
     match cli.command {
-        Command::Java => cmd_java(),
+        Command::Java { offers, install } => cmd_java(&launcher, offers, install),
         Command::Versions { snapshots, limit } => cmd_versions(snapshots, limit),
         Command::Install {
             version,
@@ -212,6 +234,7 @@ fn run(cli: Cli) -> Result<i32> {
             instance,
             version,
             loader,
+            kind,
             limit,
             offset,
             json,
@@ -222,6 +245,7 @@ fn run(cli: Cli) -> Result<i32> {
                 instance: instance.as_deref(),
                 version: version.as_deref(),
                 loader: loader.as_deref(),
+                kind: &kind,
                 limit,
                 offset,
                 json,
@@ -230,20 +254,55 @@ fn run(cli: Cli) -> Result<i32> {
         Command::Add {
             project,
             instance,
+            kind,
             json,
-        } => cmd_add(&launcher, &project, &instance, json),
+        } => cmd_add(&launcher, &project, &instance, &kind, json),
         Command::Updates {
             instance,
             apply,
             files,
             json,
         } => cmd_updates(&launcher, &instance, apply, &files, json),
+        Command::Modpack { path, name, json } => cmd_modpack(&launcher, &path, name, json),
         Command::Doctor => cmd_doctor(&launcher),
     }
 }
 
-fn cmd_java() -> Result<i32> {
-    let installs = mlc_java::discover();
+fn cmd_java(launcher: &Launcher, offers: bool, install: Option<String>) -> Result<i32> {
+    if offers {
+        for offer in launcher.java_offers()? {
+            let released = offer.released.unwrap_or_default();
+            println!("{:<24} {:<12} {}", offer.component, offer.version, released);
+        }
+        return Ok(0);
+    }
+    if let Some(component) = install {
+        let runtime = launcher.install_java_runtime(&component, &|event: mlc_app::RuntimeEvent| match event {
+            mlc_app::RuntimeEvent::Manifest {
+                component,
+                version,
+                files,
+            } => println!("{component} {version}: {files} files"),
+            mlc_app::RuntimeEvent::Installed { path, bytes } => {
+                println!("  {path} ({:.1} MiB)", bytes as f64 / (1024.0 * 1024.0));
+            }
+            mlc_app::RuntimeEvent::Downloading { .. } | mlc_app::RuntimeEvent::Skipped { .. } => {}
+        })?;
+        if runtime.skipped {
+            println!("{} {} is already installed", runtime.component, runtime.version);
+        } else {
+            println!(
+                "installed {} {}: {} files, {:.1} MiB",
+                runtime.component,
+                runtime.version,
+                runtime.files,
+                runtime.bytes as f64 / (1024.0 * 1024.0)
+            );
+        }
+        println!("java: {}", runtime.java.display());
+        return Ok(0);
+    }
+    let installs = launcher.java_list();
     if installs.is_empty() {
         println!("no Java runtime found");
         return Ok(0);
@@ -509,15 +568,22 @@ struct SearchArgs<'a> {
     instance: Option<&'a str>,
     version: Option<&'a str>,
     loader: Option<&'a str>,
+    kind: &'a str,
     limit: u32,
     offset: u32,
     json: bool,
 }
 
 fn cmd_search(launcher: &Launcher, args: SearchArgs<'_>) -> Result<i32> {
+    let kind = ProjectKind::from_key(args.kind).with_context(|| {
+        format!(
+            "unknown project kind {}; expected mod, resourcepack or shader",
+            args.kind
+        )
+    })?;
     let (game, loader, hits, total) = match args.instance {
         Some(name) => {
-            let page = launcher.search_mods(name, args.query, args.limit, args.offset)?;
+            let page = launcher.search_projects(name, kind, args.query, args.limit, args.offset)?;
             (page.game_version, page.loader, page.hits, page.total_hits)
         }
         None => {
@@ -525,8 +591,13 @@ fn cmd_search(launcher: &Launcher, args: SearchArgs<'_>) -> Result<i32> {
                 .version
                 .context("pass --instance, or both --version and --loader")?;
             let loader = args.loader.context("pass --instance, or both --version and --loader")?;
+            let filter = if kind == ProjectKind::Mod {
+                Filter::new(game, loader)
+            } else {
+                Filter::any_loader(game)
+            };
             let http = mlc_source::Http::new()?;
-            let page = Modrinth::new(&http).search(args.query, &Filter::new(game, loader), args.limit, args.offset)?;
+            let page = Modrinth::new(&http).search(args.query, &filter, kind, args.limit, args.offset)?;
             (game.to_string(), loader.to_string(), page.hits, page.total_hits)
         }
     };
@@ -554,8 +625,10 @@ fn cmd_search(launcher: &Launcher, args: SearchArgs<'_>) -> Result<i32> {
     Ok(0)
 }
 
-fn cmd_add(launcher: &Launcher, project: &str, instance: &str, json: bool) -> Result<i32> {
-    let installed = launcher.install_mods(instance, &[project.to_string()], &|event| match event {
+fn cmd_add(launcher: &Launcher, project: &str, instance: &str, kind: &str, json: bool) -> Result<i32> {
+    let kind = ProjectKind::from_key(kind)
+        .with_context(|| format!("unknown project kind {kind}; expected mod, resourcepack or shader"))?;
+    let installed = launcher.install_projects(instance, kind, &[project.to_string()], &|event| match event {
         ModEvent::Resolving { project } => println!("resolving {project}"),
         ModEvent::Installed {
             title,
@@ -563,8 +636,10 @@ fn cmd_add(launcher: &Launcher, project: &str, instance: &str, json: bool) -> Re
             file,
             dependency,
             ..
-        } => println!("installed {title} {version} ({file}, {})", role(dependency)),
-        ModEvent::Skipped { title, dependency, .. } => println!("already installed {title} ({})", role(dependency)),
+        } => println!("installed {title} {version} ({file}, {})", role(dependency, kind)),
+        ModEvent::Skipped { title, dependency, .. } => {
+            println!("already installed {title} ({})", role(dependency, kind))
+        }
         ModEvent::Downloading { .. } => {}
     })?;
     if json {
@@ -610,9 +685,60 @@ fn cmd_updates(launcher: &Launcher, instance: &str, apply: bool, files: &[String
     Ok(0)
 }
 
-fn role(dependency: bool) -> &'static str {
-    if dependency { "dependency" } else { "mod" }
+fn cmd_modpack(launcher: &Launcher, path: &Path, name: Option<String>, json: bool) -> Result<i32> {
+    let last_stage = std::sync::Mutex::new(String::new());
+    let report = launcher.install_modpack(
+        path,
+        name.as_deref(),
+        &|event: InstallEvent| {
+            let mut stage = last_stage.lock().unwrap_or_else(|poison| poison.into_inner());
+            if *stage != event.stage {
+                println!("{}: {} files", event.stage, event.total);
+                *stage = event.stage.to_string();
+            }
+        },
+        &|event: PackEvent| match event {
+            PackEvent::Installed { path, bytes } => {
+                println!("downloaded {path} ({:.1} MiB)", bytes as f64 / (1024.0 * 1024.0));
+            }
+            PackEvent::Skipped { path } => println!("already present: {path}"),
+            PackEvent::Extracting { prefix, entries } => {
+                println!("copied {entries} file(s) from {prefix}/");
+            }
+            PackEvent::Downloading { .. } => {}
+        },
+    )?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&report)?);
+        return Ok(0);
+    }
+    println!(
+        "installed {} ({}{}) as instance {}",
+        report.name,
+        report.game_version,
+        report
+            .loader
+            .as_deref()
+            .map(|loader| format!(" + {loader}"))
+            .unwrap_or_default(),
+        report.instance
+    );
+    println!(
+        "{} pack file(s): {} downloaded, {} already valid, {:.1} MiB; {} override file(s)",
+        report.files.files,
+        report.files.downloaded,
+        report.files.skipped,
+        report.files.bytes as f64 / (1024.0 * 1024.0),
+        report.files.overrides
+    );
+    println!("launch it with: mlc launch {}", report.instance);
+    Ok(0)
 }
+
+fn role(dependency: bool, kind: ProjectKind) -> &'static str {
+    if dependency { "dependency" } else { kind.key() }
+}
+
 fn cmd_doctor(launcher: &Launcher) -> Result<i32> {
     println!("mc-launcher {}", env!("CARGO_PKG_VERSION"));
     println!("platform: {} {}", std::env::consts::OS, std::env::consts::ARCH);

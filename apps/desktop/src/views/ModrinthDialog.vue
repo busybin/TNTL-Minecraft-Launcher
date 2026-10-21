@@ -6,19 +6,23 @@ import {
   formatBytes,
   type ModProgress,
   type ModSearchHit,
+  type ProjectKind,
   type UnlistenFn,
 } from "../api";
 import Icon from "../components/Icon.vue";
 import { t } from "../i18n";
 
-const props = defineProps<{ instance: string }>();
+const props = defineProps<{ instance: string; kind?: ProjectKind }>();
 const emit = defineEmits<{ close: []; installed: [] }>();
+
+const KIND_KEYS: ProjectKind[] = ["mod", "resourcepack", "shader"];
 
 const query = ref("");
 const hits = ref<ModSearchHit[]>([]);
 const total = ref(0);
 const game = ref("");
 const loader = ref("");
+const kind = ref<ProjectKind>(props.kind ?? "mod");
 const searching = ref(false);
 const loadingMore = ref(false);
 const installing = ref<string | null>(null);
@@ -42,7 +46,7 @@ async function search(more: boolean) {
   }
   error.value = null;
   try {
-    const page = await api.searchMods(props.instance, query.value.trim(), 20, offset);
+    const page = await api.searchProjects(props.instance, kind.value, query.value.trim(), 20, offset);
     game.value = page.game_version;
     loader.value = page.loader;
     total.value = page.total_hits;
@@ -53,6 +57,14 @@ async function search(more: boolean) {
     searching.value = false;
     loadingMore.value = false;
   }
+}
+
+function pickKind(next: ProjectKind) {
+  if (kind.value === next) return;
+  kind.value = next;
+  hits.value = [];
+  total.value = 0;
+  void search(false);
 }
 
 function onProgress(event: ModProgress) {
@@ -83,7 +95,7 @@ async function install(hit: ModSearchHit) {
   error.value = null;
   status.value = t("modrinth.preparing", { name: hit.title });
   try {
-    const mods = await api.installMods(props.instance, [hit.project_id]);
+    const mods = await api.installProjects(props.instance, kind.value, [hit.project_id]);
     const fresh = mods.filter((mod) => !mod.skipped).length;
     status.value = fresh
       ? t("modrinth.installedCount", { count: fresh, name: hit.title })
@@ -113,11 +125,23 @@ function formatDownloads(value: number): string {
         <span class="chip"><Icon name="spark" :size="16" /></span>
         <div class="head-text">
           <h2>{{ t("modrinth.title") }}</h2>
-          <p v-if="game">{{ t("modrinth.summary", { game, loader, count: total }) }}</p>
+          <p v-if="game">{{ t("modrinth.summary", { game, loader: loader || t(`modrinth.kind.${kind}`), count: total }) }}</p>
           <p v-else>{{ t("modrinth.loading") }}</p>
         </div>
         <button class="icon" :title="t('action.close')" @click="$emit('close')"><Icon name="close" /></button>
       </header>
+
+      <div class="kinds">
+        <button
+          v-for="entry in KIND_KEYS"
+          :key="entry"
+          :class="{ active: kind === entry }"
+          :disabled="searching || installing !== null"
+          @click="pickKind(entry)"
+        >
+          {{ t(`modrinth.kind.${entry}`) }}
+        </button>
+      </div>
 
       <form class="search" @submit.prevent="search(false)">
         <span class="search-icon"><Icon name="search" :size="14" /></span>
@@ -235,6 +259,31 @@ header {
 
 header .icon {
   margin-left: auto;
+}
+
+.kinds {
+  display: flex;
+  gap: 6px;
+  padding: 4px;
+  border-radius: 11px;
+  background: rgba(6, 9, 13, 0.6);
+  border: 1px solid var(--border);
+}
+
+.kinds button {
+  flex: 1;
+  padding: 6px 10px;
+  font-size: 11.5px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--muted);
+}
+
+.kinds button.active {
+  color: var(--text);
+  background: rgba(92, 224, 140, 0.12);
+  border-color: rgba(92, 224, 140, 0.35);
 }
 
 .search {

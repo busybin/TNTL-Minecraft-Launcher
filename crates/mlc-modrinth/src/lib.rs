@@ -49,6 +49,69 @@ impl Filter {
             loader: loader.into(),
         }
     }
+
+    /// A filter for project kinds that have no loader, e.g. resource packs.
+    pub fn any_loader(game_version: impl Into<String>) -> Self {
+        Self {
+            game_version: game_version.into(),
+            loader: String::new(),
+        }
+    }
+
+    fn has_loader(&self) -> bool {
+        !self.loader.is_empty()
+    }
+}
+
+/// Kinds of Modrinth projects this launcher installs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ProjectKind {
+    Mod,
+    ResourcePack,
+    Shader,
+}
+
+impl ProjectKind {
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Mod => "mod",
+            Self::ResourcePack => "resourcepack",
+            Self::Shader => "shader",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<Self> {
+        match key.trim().to_ascii_lowercase().as_str() {
+            "mod" | "mods" => Some(Self::Mod),
+            "resourcepack" | "resourcepacks" | "resource_pack" => Some(Self::ResourcePack),
+            "shader" | "shaders" | "shaderpack" | "shaderpacks" => Some(Self::Shader),
+            _ => None,
+        }
+    }
+
+    /// Directory inside the game folder the files belong to.
+    pub fn dir(self) -> &'static str {
+        match self {
+            Self::Mod => "mods",
+            Self::ResourcePack => "resourcepacks",
+            Self::Shader => "shaderpacks",
+        }
+    }
+
+    /// Mods are jars; resource packs and shaders are zips.
+    fn accepts(self, filename: &str) -> bool {
+        match self {
+            Self::Mod => filename.ends_with(".jar"),
+            Self::ResourcePack | Self::Shader => filename.ends_with(".zip") || filename.ends_with(".jar"),
+        }
+    }
+}
+
+impl std::fmt::Display for ProjectKind {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(self.key())
+    }
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -231,9 +294,17 @@ impl<'a> Modrinth<'a> {
         Self { http }
     }
 
-    /// Search mods that run on the filter's game version and loader.
-    pub fn search(&self, query: &str, filter: &Filter, limit: u32, offset: u32) -> Result<SearchPage, ModrinthError> {
-        let url = search_url(query, filter, limit, offset);
+    /// Search projects of `kind` that run on the filter's game version and,
+    /// when the kind has one, its loader.
+    pub fn search(
+        &self,
+        query: &str,
+        filter: &Filter,
+        kind: ProjectKind,
+        limit: u32,
+        offset: u32,
+    ) -> Result<SearchPage, ModrinthError> {
+        let url = search_url(query, filter, kind, limit, offset);
         let body = self.http.get_bytes(&url, 8 * 1024 * 1024)?;
         serde_json::from_slice(&body).map_err(|source| decode_error(&url, source))
     }
@@ -245,13 +316,15 @@ impl<'a> Modrinth<'a> {
 
     /// Versions of `project` matching the filter, newest first.
     pub fn versions(&self, project: &str, filter: &Filter) -> Result<Vec<Version>, ModrinthError> {
-        let url = format!(
-            "{}/project/{}/version?loaders={}&game_versions={}",
+        let mut url = format!(
+            "{}/project/{}/version?game_versions={}",
             endpoints::MODRINTH_API,
             encode(project),
-            encode(&json_array([&filter.loader])),
             encode(&json_array([&filter.game_version])),
         );
+        if filter.has_loader() {
+            url.push_str(&format!("&loaders={}", encode(&json_array([&filter.loader]))));
+        }
         let mut versions: Vec<Version> = self.get_json(&url)?;
         versions.sort_by(|left, right| right.date_published.cmp(&left.date_published));
         Ok(versions)
@@ -321,7 +394,7 @@ impl<'a> Modrinth<'a> {
             path: mods_dir.to_path_buf(),
             source,
         })?;
-        validate_filename(&update.latest_file)?;
+        validate_filename(&update.latest_file, ProjectKind::Mod)?;
         let target_name = replacement_file(update);
         let dest = mods_dir.join(&target_name);
         let mut request = DownloadRequest::new(&update.url, &dest);
@@ -371,7 +444,8 @@ impl<'a> Modrinth<'a> {
         })
     }
 
-    /// Download each target and its required dependencies into `mods_dir`.
+    /// Download each target into `dir`. Mods also pull in their required
+    /// dependencies; resource packs and shaders have none.
     ///
     /// Targets may be project ids or slugs. Projects whose id already appears
     /// in `installed_ids` are skipped, so dependencies are not downloaded a
@@ -380,14 +454,15 @@ impl<'a> Modrinth<'a> {
     /// compatible build of the same project.
     pub fn install(
         &self,
-        mods_dir: &Path,
+        dir: &Path,
         targets: &[String],
         installed_ids: &[String],
         filter: &Filter,
+        kind: ProjectKind,
         progress: &mut dyn FnMut(InstallEvent),
     ) -> Result<Vec<InstalledMod>, ModrinthError> {
-        fs::create_dir_all(mods_dir).map_err(|source| ModrinthError::Io {
-            path: mods_dir.to_path_buf(),
+        fs::create_dir_all(dir).map_err(|source| ModrinthError::Io {
+            path: dir.to_path_buf(),
             source,
         })?;
         let mut queue: VecDeque<Target> = targets
@@ -406,10 +481,12 @@ impl<'a> Modrinth<'a> {
             if !seen.insert(project.id.clone()) {
                 continue;
             }
-            if !project.project_type.is_empty() && project.project_type != "mod" {
+            if !project.project_type.is_empty() && project.project_type != kind.key() {
                 return Err(ModrinthError::Invalid(format!(
-                    "{} is a {}, not a mod",
-                    project.title, project.project_type
+                    "{} is a {}, not a {}",
+                    project.title,
+                    project.project_type,
+                    kind.key()
                 )));
             }
             progress(InstallEvent::Resolving {
@@ -443,8 +520,8 @@ impl<'a> Modrinth<'a> {
                     version.version_number, project.title
                 ))
             })?;
-            validate_filename(&file.filename)?;
-            let dest = mods_dir.join(&file.filename);
+            validate_filename(&file.filename, kind)?;
+            let dest = dir.join(&file.filename);
             let mut request = DownloadRequest::new(&file.url, &dest);
             if let Some(sha1) = &file.hashes.sha1 {
                 request = request.with_sha1(sha1.clone());
@@ -490,11 +567,13 @@ impl<'a> Modrinth<'a> {
                 skipped,
             });
 
-            queue.extend(required_dependencies(&version).into_iter().map(|dependency| Target {
-                project: dependency.project,
-                version_id: dependency.version_id,
-                dependency: true,
-            }));
+            if kind == ProjectKind::Mod {
+                queue.extend(required_dependencies(&version).into_iter().map(|dependency| Target {
+                    project: dependency.project,
+                    version_id: dependency.version_id,
+                    dependency: true,
+                }));
+            }
         }
         Ok(installed)
     }
@@ -564,7 +643,7 @@ fn required_dependencies(version: &Version) -> Vec<Target> {
 
 fn is_compatible(version: &Version, filter: &Filter) -> bool {
     version.game_versions.iter().any(|game| game == &filter.game_version)
-        && version.loaders.iter().any(|loader| loader == &filter.loader)
+        && (!filter.has_loader() || version.loaders.iter().any(|loader| loader == &filter.loader))
 }
 
 /// Jar metadata ids and Modrinth slugs differ in separators and case, so
@@ -590,26 +669,36 @@ fn describe(filter: &Filter) -> String {
     format!("{} with {}", filter.game_version, filter.loader)
 }
 
-fn validate_filename(name: &str) -> Result<(), ModrinthError> {
+fn validate_filename(name: &str, kind: ProjectKind) -> Result<(), ModrinthError> {
     if name.is_empty()
         || name.contains('/')
         || name.contains('\\')
         || name == ".."
         || name.chars().any(char::is_control)
-        || !name.ends_with(".jar")
+        || !kind.accepts(name)
     {
-        return Err(ModrinthError::Invalid(format!("unsafe mod file name: {name}")));
+        return Err(ModrinthError::Invalid(format!(
+            "unsafe {} file name: {name}",
+            kind.key()
+        )));
     }
     Ok(())
 }
 
-fn search_url(query: &str, filter: &Filter, limit: u32, offset: u32) -> String {
-    let facets = [
-        vec!["project_type:mod".to_string()],
+fn search_url(query: &str, filter: &Filter, kind: ProjectKind, limit: u32, offset: u32) -> String {
+    let mut facets = vec![
+        vec![format!("project_type:{}", kind.key())],
         vec![format!("versions:{}", filter.game_version)],
-        vec![format!("categories:{}", filter.loader)],
-        vec!["client_side:required".to_string(), "client_side:optional".to_string()],
     ];
+    if filter.has_loader() {
+        facets.push(vec![format!("categories:{}", filter.loader)]);
+    }
+    if kind == ProjectKind::Mod {
+        facets.push(vec![
+            "client_side:required".to_string(),
+            "client_side:optional".to_string(),
+        ]);
+    }
     format!(
         "{}/search?query={}&limit={}&offset={}&index=relevance&facets={}",
         endpoints::MODRINTH_API,
@@ -666,7 +755,7 @@ mod tests {
 
     #[test]
     fn builds_search_facets() {
-        let url = search_url("jei", &Filter::new("1.20.1", "fabric"), 20, 0);
+        let url = search_url("jei", &Filter::new("1.20.1", "fabric"), ProjectKind::Mod, 20, 0);
         let facets = url.split("facets=").nth(1).unwrap();
         let decoded = facets
             .replace("%5B", "[")
@@ -704,10 +793,12 @@ mod tests {
 
     #[test]
     fn rejects_unsafe_file_names() {
-        assert!(validate_filename("sodium-0.5.jar").is_ok());
-        assert!(validate_filename("../evil.jar").is_err());
-        assert!(validate_filename("nested/evil.jar").is_err());
-        assert!(validate_filename("notes.txt").is_err());
+        assert!(validate_filename("sodium-0.5.jar", ProjectKind::Mod).is_ok());
+        assert!(validate_filename("../evil.jar", ProjectKind::Mod).is_err());
+        assert!(validate_filename("nested/evil.jar", ProjectKind::Mod).is_err());
+        assert!(validate_filename("notes.txt", ProjectKind::Mod).is_err());
+        assert!(validate_filename("notes.txt", ProjectKind::ResourcePack).is_err());
+        assert!(validate_filename("Better Grass.zip", ProjectKind::ResourcePack).is_ok());
     }
 
     #[test]

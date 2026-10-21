@@ -1,6 +1,15 @@
 <script setup lang="ts">
-import { ref } from "vue";
-import type { InstanceView, JavaView } from "../api";
+import { computed, onMounted, onUnmounted, ref } from "vue";
+import {
+  api,
+  events,
+  formatBytes,
+  type InstanceView,
+  type JavaOffer,
+  type JavaView,
+  type RuntimeProgress,
+  type UnlistenFn,
+} from "../api";
 import Icon from "../components/Icon.vue";
 import { LOCALES, locale, setLocale, t } from "../i18n";
 
@@ -10,7 +19,75 @@ const props = defineProps<{
   instances: InstanceView[];
 }>();
 
+const emit = defineEmits<{ refresh: [] }>();
+
 const copied = ref(false);
+
+const offers = ref<JavaOffer[]>([]);
+const offerError = ref<string | null>(null);
+const selectedOffer = ref<string | null>(null);
+const installingJava = ref(false);
+const javaStage = ref<RuntimeProgress | null>(null);
+const javaPercent = ref(0);
+const javaResult = ref<string | null>(null);
+const javaError = ref<string | null>(null);
+
+const unlisteners: UnlistenFn[] = [];
+
+const selectedOfferInfo = computed(() => offers.value.find((offer) => offer.component === selectedOffer.value) ?? null);
+
+async function loadOffers() {
+  try {
+    offers.value = await api.javaOffers();
+    const preferred =
+      offers.value.find((offer) => offer.component === "java-runtime-gamma") ?? offers.value[0] ?? null;
+    selectedOffer.value = preferred?.component ?? null;
+  } catch (cause) {
+    offerError.value = String(cause);
+  }
+}
+
+async function installJava() {
+  if (!selectedOffer.value) return;
+  installingJava.value = true;
+  javaError.value = null;
+  javaResult.value = null;
+  javaPercent.value = 0;
+  javaStage.value = null;
+  try {
+    const runtime = await api.installJava(selectedOffer.value);
+    javaResult.value = runtime.skipped
+      ? t("settings.javaAlready", { component: runtime.component, version: runtime.version })
+      : t("settings.javaInstalled", { component: runtime.component, version: runtime.version });
+    emit("refresh");
+  } catch (cause) {
+    javaError.value = String(cause);
+  } finally {
+    installingJava.value = false;
+  }
+}
+
+onMounted(async () => {
+  await loadOffers();
+  try {
+    unlisteners.push(
+      await events.onJavaProgress((event) => {
+        javaStage.value = event;
+        if (event.stage === "downloading" && event.total) {
+          javaPercent.value = Math.min(100, (event.done / event.total) * 100);
+        }
+        if (event.stage === "manifest") javaPercent.value = 0;
+        if (event.stage === "installed") javaPercent.value = 100;
+      }),
+    );
+  } catch (cause) {
+    javaError.value = String(cause);
+  }
+});
+
+onUnmounted(() => {
+  unlisteners.forEach((unlisten) => unlisten());
+});
 
 async function copyRoot() {
   try {
@@ -82,6 +159,44 @@ async function copyRoot() {
         </div>
       </div>
       <p v-else class="warn-note"><Icon name="alert" :size="15" />{{ t("settings.noJava") }}</p>
+
+      <div class="download">
+        <div class="download-head">
+          <strong>{{ t("settings.javaDownload") }}</strong>
+          <small>{{ t("settings.javaDownloadHint") }}</small>
+        </div>
+        <div class="download-row">
+          <select v-model="selectedOffer" :disabled="installingJava || !offers.length">
+            <option v-for="offer in offers" :key="offer.component" :value="offer.component">
+              {{ offer.component }} · {{ offer.version }}
+            </option>
+          </select>
+          <button class="primary" :disabled="installingJava || !selectedOffer" @click="installJava">
+            <Icon name="download" :size="15" />
+            {{ installingJava ? t("settings.javaInstalling") : t("settings.javaInstall") }}
+          </button>
+        </div>
+        <p v-if="offerError" class="error">{{ offerError }}</p>
+        <div v-if="installingJava" class="progress-block">
+          <div class="progress-head">
+            <span>
+              {{
+                javaStage?.stage === "manifest"
+                  ? t("settings.javaReading", { component: selectedOfferInfo?.component ?? "" })
+                  : t("settings.javaDownloading")
+              }}
+            </span>
+            <span class="mono">{{ Math.round(javaPercent) }}%</span>
+          </div>
+          <div class="bar"><div class="fill" :style="{ width: `${javaPercent}%` }" /></div>
+          <div class="progress-foot mono">
+            <span>{{ javaStage && "path" in javaStage ? javaStage.path : "" }}</span>
+            <span v-if="javaStage && 'bytes' in javaStage">{{ formatBytes(javaStage.bytes) }}</span>
+          </div>
+        </div>
+        <p v-if="javaResult" class="ok banner"><Icon name="check" :size="14" />{{ javaResult }}</p>
+        <p v-if="javaError" class="error">{{ javaError }}</p>
+      </div>
     </section>
 
     <section class="card panel">
@@ -216,6 +331,102 @@ code {
   font-size: 10.5px;
   color: var(--muted-2);
   margin-left: auto;
+}
+
+.download {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.02);
+  border: 1px solid var(--border);
+}
+
+.download-head {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.download-head strong {
+  font-size: 12.5px;
+}
+
+.download-head small {
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.download-row {
+  display: flex;
+  gap: 10px;
+}
+
+.download-row select {
+  flex: 1;
+  min-width: 0;
+}
+
+.progress-block {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 12px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: rgba(6, 9, 13, 0.5);
+}
+
+.progress-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.bar {
+  height: 6px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  overflow: hidden;
+}
+
+.fill {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, var(--teal), var(--accent));
+  box-shadow: 0 0 14px rgba(92, 224, 140, 0.5);
+  transition: width 160ms ease;
+}
+
+.progress-foot {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 10.5px;
+  color: var(--muted-2);
+  overflow: hidden;
+}
+
+.progress-foot span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.banner {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin: 0;
+  font-size: 12px;
+  color: var(--accent);
+  background: rgba(92, 224, 140, 0.1);
+  border: 1px solid rgba(92, 224, 140, 0.25);
+  border-radius: 12px;
+  padding: 9px 12px;
 }
 
 .warn-note {

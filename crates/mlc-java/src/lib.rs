@@ -81,7 +81,17 @@ pub fn discover() -> Vec<JavaInstall> {
         collect_from_dir(&dir, &mut candidates, 0);
     }
     collect_home_jdks(&mut candidates);
+    probe_all(candidates)
+}
 
+/// JVMs unpacked below `dir`; used for the launcher's own runtimes.
+pub fn discover_in(dir: &Path) -> Vec<JavaInstall> {
+    let mut candidates = Vec::new();
+    collect_from_dir(dir, &mut candidates, 0);
+    probe_all(candidates)
+}
+
+fn probe_all(candidates: Vec<PathBuf>) -> Vec<JavaInstall> {
     let mut seen = BTreeSet::new();
     let mut installs = Vec::new();
     for candidate in candidates {
