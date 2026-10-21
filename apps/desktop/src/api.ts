@@ -28,6 +28,13 @@ export interface JavaView {
   vendor: string | null;
 }
 
+export interface LoaderView {
+  version: string;
+  stable: boolean;
+}
+
+export type LoaderKind = "fabric" | "quilt";
+
 export interface Bootstrap {
   root: string;
   instances: InstanceView[];
@@ -84,8 +91,15 @@ export const api = {
   bootstrap: () => invoke<Bootstrap>("bootstrap"),
   listInstances: () => invoke<InstanceView[]>("list_instances"),
   listVersions: (snapshots: boolean) => invoke<VersionView[]>("list_versions", { snapshots }),
-  installVersion: (version: string, assets: boolean, instanceName: string | null) =>
-    invoke<void>("install_version", { version, assets, instanceName }),
+  listLoaders: (game: string, loader: LoaderKind) =>
+    invoke<LoaderView[]>("list_loaders", { game, loader }),
+  installVersion: (
+    version: string,
+    assets: boolean,
+    instanceName: string | null,
+    loader: LoaderKind | null,
+    loaderVersion: string | null,
+  ) => invoke<void>("install_version", { version, assets, instanceName, loader, loaderVersion }),
   createInstance: (name: string, versionId: string, username: string | null, maxMemoryMb: number | null) =>
     invoke<void>("create_instance", { name, versionId, username, maxMemoryMb }),
   loadInstance: (name: string) => invoke<InstanceConfig>("load_instance", { name }),
@@ -100,8 +114,10 @@ export const api = {
 export const events = {
   onInstallProgress: (handler: (event: InstallEvent) => void) =>
     listen<InstallEvent>("install-progress", (event) => handler(event.payload)),
-  onInstallStart: (handler: (payload: { version: string; instance: string | null }) => void) =>
-    listen<{ version: string; instance: string | null }>("install-start", (event) => handler(event.payload)),
+  onInstallStart: (handler: (payload: { version: string; loader: LoaderKind | null; instance: string | null }) => void) =>
+    listen<{ version: string; loader: LoaderKind | null; instance: string | null }>("install-start", (event) =>
+      handler(event.payload),
+    ),
   onInstallDone: (handler: (payload: InstallDone) => void) =>
     listen<InstallDone>("install-done", (event) => handler(event.payload)),
   onInstallFailed: (handler: (payload: string) => void) =>

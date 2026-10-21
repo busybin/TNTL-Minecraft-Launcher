@@ -15,7 +15,7 @@ use mlc_java::JavaInstall;
 use mlc_model::{Environment, VersionJson};
 use mlc_resolve::{InstanceOptions, LaunchPlan, ResolveInput, VerifyMode, plan as build_plan};
 use mlc_source::endpoints;
-use mlc_source::{InstallEvent, InstallOptions, InstallReport, Installer};
+use mlc_source::{InstallEvent, InstallOptions, InstallReport, Installer, LoaderKind, LoaderVersion};
 use mlc_store::RootLayout;
 use serde::{Deserialize, Serialize};
 
@@ -57,6 +57,45 @@ pub struct JavaView {
     pub major: u32,
     pub version: String,
     pub vendor: Option<String>,
+}
+
+/// What the install command needs to know. A loader install writes the
+/// loader's profile JSON first and then installs that version like any other,
+/// so the vanilla parent comes down through `inheritsFrom`.
+#[derive(Debug, Clone, Default)]
+pub struct InstallRequest {
+    /// Game version, e.g. `1.20.1`.
+    pub version: String,
+    pub loader: Option<LoaderKind>,
+    /// Loader build; the newest stable one when omitted.
+    pub loader_version: Option<String>,
+    pub assets: bool,
+    /// Register the result as an instance under this name.
+    pub instance: Option<String>,
+}
+
+impl InstallRequest {
+    pub fn new(version: impl Into<String>) -> Self {
+        Self {
+            version: version.into(),
+            assets: true,
+            ..Self::default()
+        }
+    }
+
+    pub fn with_loader(mut self, kind: LoaderKind, version: Option<String>) -> Self {
+        self.loader = Some(kind);
+        self.loader_version = version;
+        self
+    }
+
+    /// Default instance name: `1.20.1` for vanilla, `1.20.1-fabric` otherwise.
+    pub fn instance_name(&self) -> String {
+        match self.loader {
+            Some(kind) => sanitize_name(&format!("{}-{}", self.version, kind.key())),
+            None => sanitize_name(&self.version),
+        }
+    }
 }
 
 impl Launcher {
@@ -230,32 +269,78 @@ impl Launcher {
             .collect())
     }
 
-    /// Download a version and optionally register it as an instance.
+    /// Loader builds published for a game version, newest first.
+    pub fn loader_versions(&self, game: &str, kind: LoaderKind) -> Result<Vec<LoaderVersion>> {
+        let http = Http::new()?;
+        Ok(http.loader_versions(kind, game)?)
+    }
+
+    /// Download a version (and its loader, if asked) and optionally register it
+    /// as an instance.
     pub fn install(
         &self,
-        version: &str,
-        assets: bool,
-        instance_name: Option<&str>,
+        request: &InstallRequest,
         progress: &(dyn Fn(InstallEvent) + Send + Sync),
     ) -> Result<InstallReport> {
-        if let Some(name) = instance_name {
+        if let Some(name) = request.instance.as_deref() {
+            validate_name(name)?;
             let dir = self.instance_dir(name)?;
             if dir.join(mlc_instance::INSTANCE_FILE).exists() {
                 bail!("instance {name} already exists; pick another name");
             }
         }
+
         let http = Http::new()?;
+        let target = match request.loader {
+            Some(kind) => {
+                let (id, profile) =
+                    self.loader_profile(&http, &request.version, kind, request.loader_version.as_deref())?;
+                mlc_store::atomic_write(&self.layout().version_json(&id), &profile)?;
+                id
+            }
+            None => request.version.clone(),
+        };
+
         let options = InstallOptions {
-            assets,
+            assets: request.assets,
             ..InstallOptions::default()
         };
         let installer = Installer::new(&http, self.layout(), Environment::current());
-        let report = installer.install(version, &options, progress)?;
-        if let Some(name) = instance_name {
-            let instance = Instance::new(name, version);
+        let report = installer.install(&target, &options, progress)?;
+        if let Some(name) = request.instance.as_deref() {
+            let instance = Instance::new(name, &target);
             self.create_instance(&instance)?;
         }
         Ok(report)
+    }
+
+    /// Fetch a loader profile and check that it is safe to install.
+    fn loader_profile(
+        &self,
+        http: &Http,
+        game: &str,
+        kind: LoaderKind,
+        wanted: Option<&str>,
+    ) -> Result<(String, Vec<u8>)> {
+        let versions = http.loader_versions(kind, game)?;
+        let chosen = match wanted {
+            Some(wanted) => versions
+                .iter()
+                .find(|entry| entry.version == wanted)
+                .with_context(|| format!("{kind} {wanted} is not published for {game}"))?,
+            None => versions
+                .iter()
+                .find(|entry| entry.stable)
+                .or_else(|| versions.first())
+                .with_context(|| format!("no {kind} build is published for {game}"))?,
+        };
+        let profile = http.loader_profile(kind, game, &chosen.version)?;
+        let id = profile.json.id.clone();
+        validate_name(&id)?;
+        if profile.json.inherits_from.as_deref() != Some(game) {
+            bail!("{kind} profile {id} does not inherit from {game}");
+        }
+        Ok((id, profile.bytes))
     }
 
     pub fn java_list(&self) -> Vec<JavaView> {
@@ -349,5 +434,22 @@ mod tests {
     fn sanitizes_version_ids() {
         assert_eq!(sanitize_name("1.20.1"), "1.20.1");
         assert_eq!(sanitize_name("24w14a (test)"), "24w14a--test-");
+    }
+
+    #[test]
+    fn loader_instances_are_named_after_the_loader() {
+        assert_eq!(InstallRequest::new("1.20.1").instance_name(), "1.20.1");
+        assert_eq!(
+            InstallRequest::new("1.20.1")
+                .with_loader(LoaderKind::Fabric, None)
+                .instance_name(),
+            "1.20.1-fabric"
+        );
+        assert_eq!(
+            InstallRequest::new("1.20.1")
+                .with_loader(LoaderKind::Quilt, Some("0.24.0".to_string()))
+                .instance_name(),
+            "1.20.1-quilt"
+        );
     }
 }

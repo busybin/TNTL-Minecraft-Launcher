@@ -3,9 +3,9 @@
 A Minecraft launcher for **Windows and Linux**, built from scratch. Rust core,
 headless CLI and a Tauri 2 desktop shell.
 
-Status: the core installs vanilla versions from the official Mojang sources and
-launches them. Tested end to end on Linux with 1.20.1, through both the CLI and
-the desktop shell.
+Status: the core installs vanilla, Fabric and Quilt versions from the official
+upstreams and launches them. Tested end to end on Linux with 1.20.1, through
+both the CLI and the desktop shell.
 
 - Rust workspace in `crates/`; the CLI is `mlc-cli`, binary `mlc`; the shared
   service layer is `mlc-app`.
@@ -32,6 +32,8 @@ Or use the CLI:
 cargo run -p mlc-cli -- install 1.20.1     # download from Mojang and create an instance
 cargo run -p mlc-cli -- verify 1.20.1      # every file is present and hashed
 cargo run -p mlc-cli -- launch 1.20.1
+cargo run -p mlc-cli -- loaders 1.20.1     # Fabric builds published for 1.20.1
+cargo run -p mlc-cli -- install 1.20.1 --loader fabric   # instance 1.20.1-fabric
 ```
 
 The data directory defaults to the platform data dir (`~/.local/share/mc-launcher`

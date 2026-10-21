@@ -31,6 +31,8 @@ pub enum SourceError {
     UnknownVersion(String),
     #[error("download failed after {attempts} attempts: {url}")]
     Retries { attempts: u32, url: String },
+    #[error("{0}")]
+    Loader(String),
     #[error(transparent)]
     Store(#[from] StoreError),
 }

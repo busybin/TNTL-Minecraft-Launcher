@@ -84,23 +84,52 @@ async fn list_versions(state: State<'_, AppState>, snapshots: bool) -> Result<Ve
 }
 
 #[tauri::command]
+async fn list_loaders(
+    state: State<'_, AppState>,
+    game: String,
+    loader: String,
+) -> Result<Vec<mlc_source::LoaderVersion>, String> {
+    let launcher = state_launcher(&state);
+    let kind = mlc_source::LoaderKind::from_key(&loader).ok_or_else(|| format!("unknown loader {loader}"))?;
+    tauri::async_runtime::spawn_blocking(move || launcher.loader_versions(&game, kind).map_err(message))
+        .await
+        .map_err(message)?
+}
+
+#[tauri::command]
 async fn install_version(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
     version: String,
     assets: bool,
     instance_name: Option<String>,
+    loader: Option<String>,
+    loader_version: Option<String>,
 ) -> Result<(), String> {
     let launcher = state_launcher(&state);
+    let mut request = mlc_app::InstallRequest::new(&version);
+    request.assets = assets;
+    request.instance = instance_name.clone();
+    if let Some(loader) = loader.as_deref() {
+        let kind = mlc_source::LoaderKind::from_key(loader).ok_or_else(|| format!("unknown loader {loader}"))?;
+        request.loader = Some(kind);
+        request.loader_version = loader_version;
+    } else if loader_version.is_some() {
+        return Err("a loader version was given without a loader".to_string());
+    }
     tauri::async_runtime::spawn_blocking(move || {
         let _ = app.emit(
             "install-start",
-            serde_json::json!({ "version": version, "instance": instance_name }),
+            serde_json::json!({
+                "version": &request.version,
+                "loader": request.loader.map(|kind| kind.key()),
+                "instance": &request.instance,
+            }),
         );
         let progress = |event: InstallEvent| {
             let _ = app.emit("install-progress", &event);
         };
-        let result = launcher.install(&version, assets, instance_name.as_deref(), &progress);
+        let result = launcher.install(&request, &progress);
         match result {
             Ok(report) => {
                 let _ = app.emit(
@@ -318,6 +347,7 @@ fn main() {
             bootstrap,
             list_instances,
             list_versions,
+            list_loaders,
             install_version,
             create_instance,
             save_instance,

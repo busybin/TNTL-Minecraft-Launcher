@@ -4,6 +4,13 @@ pub const VERSION_MANIFEST: &str = "https://piston-meta.mojang.com/mc/game/versi
 pub const LEGACY_VERSION_MANIFEST: &str = "https://launchermeta.mojang.com/mc/game/version_manifest.json";
 pub const LIBRARIES: &str = "https://libraries.minecraft.net/";
 pub const RESOURCES: &str = "https://resources.download.minecraft.net/";
+
+/// Fabric and Quilt loader metadata (official project services).
+pub const FABRIC_META: &str = "https://meta.fabricmc.net/v2";
+pub const QUILT_META: &str = "https://meta.quiltmc.org/v3";
+/// Fallback maven repositories advertised by the loader profiles.
+pub const FABRIC_MAVEN: &str = "https://maven.fabricmc.net/";
+pub const QUILT_MAVEN: &str = "https://maven.quiltmc.org/repository/release/";
 pub const LAUNCHER_NAME: &str = "mc-launcher";
 
 pub fn user_agent() -> String {

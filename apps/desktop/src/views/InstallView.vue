@@ -1,6 +1,15 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from "vue";
-import { api, events, formatBytes, type InstallEvent, type UnlistenFn, type VersionView } from "../api";
+import { computed, onMounted, onUnmounted, ref, watch } from "vue";
+import {
+  api,
+  events,
+  formatBytes,
+  type InstallEvent,
+  type LoaderKind,
+  type LoaderView,
+  type UnlistenFn,
+  type VersionView,
+} from "../api";
 import Icon from "../components/Icon.vue";
 
 const props = defineProps<{ installed: string[] }>();
@@ -21,6 +30,12 @@ const progress = ref(0);
 const result = ref<string | null>(null);
 const installError = ref<string | null>(null);
 
+const loaderKind = ref<"vanilla" | LoaderKind>("vanilla");
+const loaderVersions = ref<LoaderView[]>([]);
+const loaderVersion = ref<string | null>(null);
+const loaderLoading = ref(false);
+const loaderError = ref<string | null>(null);
+
 const unlisteners: UnlistenFn[] = [];
 
 const filtered = computed(() => {
@@ -32,6 +47,47 @@ const filtered = computed(() => {
 const installedSet = computed(() => new Set(props.installed));
 
 const picked = computed(() => versions.value.find((version) => version.id === selected.value) ?? null);
+
+const loaderLabel = computed(() => (loaderKind.value === "vanilla" ? "Vanilla" : loaderKind.value === "fabric" ? "Fabric" : "Quilt"));
+
+const stableLoaders = computed(() => loaderVersions.value.filter((entry) => entry.stable));
+const betaLoaders = computed(() => loaderVersions.value.filter((entry) => !entry.stable));
+
+/** Vanilla keeps the plain version id, loaders get a `-fabric` suffix. */
+function suggestedName(game: string) {
+  return loaderKind.value === "vanilla" ? game : `${game}-${loaderKind.value}`;
+}
+
+let lastName = "";
+
+async function loadLoaders() {
+  loaderVersions.value = [];
+  loaderVersion.value = null;
+  loaderError.value = null;
+  const game = selected.value;
+  const kind = loaderKind.value;
+  if (!game || kind === "vanilla") return;
+  loaderLoading.value = true;
+  try {
+    const list = await api.listLoaders(game, kind);
+    if (game !== selected.value || kind !== loaderKind.value) return;
+    loaderVersions.value = list;
+    loaderVersion.value = (list.find((entry) => entry.stable) ?? list[0])?.version ?? null;
+    if (!list.length) loaderError.value = `${loaderLabel.value} has no build for ${game}.`;
+  } catch (cause) {
+    loaderError.value = String(cause);
+  } finally {
+    loaderLoading.value = false;
+  }
+}
+
+watch([selected, loaderKind], () => {
+  const game = selected.value;
+  const next = game ? suggestedName(game) : "";
+  if (!instanceName.value || instanceName.value === lastName) instanceName.value = next;
+  lastName = next;
+  void loadLoaders();
+});
 
 const stageLabel = computed(() => {
   switch (stage.value?.stage) {
@@ -62,7 +118,8 @@ async function load() {
 
 function pick(version: VersionView) {
   selected.value = version.id;
-  instanceName.value = version.id;
+  instanceName.value = suggestedName(version.id);
+  lastName = instanceName.value;
   result.value = null;
   installError.value = null;
   stage.value = null;
@@ -71,12 +128,22 @@ function pick(version: VersionView) {
 
 async function start() {
   if (!selected.value) return;
+  if (loaderKind.value !== "vanilla" && !loaderVersion.value) {
+    installError.value = `Pick a ${loaderLabel.value} build first.`;
+    return;
+  }
   installing.value = true;
   installError.value = null;
   result.value = null;
   progress.value = 0;
   try {
-    await api.installVersion(selected.value, withAssets.value, instanceName.value.trim() || null);
+    await api.installVersion(
+      selected.value,
+      withAssets.value,
+      instanceName.value.trim() || null,
+      loaderKind.value === "vanilla" ? null : loaderKind.value,
+      loaderKind.value === "vanilla" ? null : loaderVersion.value,
+    );
   } catch (cause) {
     installError.value = String(cause);
     installing.value = false;
@@ -93,7 +160,9 @@ onMounted(async () => {
         result.value = null;
         installError.value = null;
         installing.value = true;
-        if (!instanceName.value) instanceName.value = payload.instance ?? payload.version;
+        if (!instanceName.value)
+          instanceName.value =
+            payload.instance ?? (payload.loader ? `${payload.version}-${payload.loader}` : payload.version);
       }),
     () =>
       events.onInstallProgress((event) => {
@@ -190,6 +259,46 @@ onUnmounted(() => unlisteners.forEach((unlisten) => unlisten()));
             <Icon name="check" :size="11" />installed
           </span>
         </div>
+
+        <div class="field">
+          <span>Mod loader</span>
+          <div class="segmented">
+            <button
+              :class="{ active: loaderKind === 'vanilla' }"
+              :disabled="installing"
+              @click="loaderKind = 'vanilla'"
+            >
+              Vanilla
+            </button>
+            <button :class="{ active: loaderKind === 'fabric' }" :disabled="installing" @click="loaderKind = 'fabric'">
+              Fabric
+            </button>
+            <button :class="{ active: loaderKind === 'quilt' }" :disabled="installing" @click="loaderKind = 'quilt'">
+              Quilt
+            </button>
+          </div>
+        </div>
+
+        <label v-if="loaderKind !== 'vanilla'" class="field">
+          <span>{{ loaderLabel }} build</span>
+          <select v-model="loaderVersion" :disabled="installing || loaderLoading">
+            <option v-if="loaderLoading || !loaderVersions.length" :value="null">
+              {{ loaderLoading ? "Loading builds…" : "No builds" }}
+            </option>
+            <optgroup v-if="stableLoaders.length" label="Stable">
+              <option v-for="entry in stableLoaders" :key="entry.version" :value="entry.version">
+                {{ entry.version }}
+              </option>
+            </optgroup>
+            <optgroup v-if="betaLoaders.length" label="Beta">
+              <option v-for="entry in betaLoaders" :key="entry.version" :value="entry.version">
+                {{ entry.version }}
+              </option>
+            </optgroup>
+          </select>
+        </label>
+
+        <p v-if="loaderError" class="error">{{ loaderError }}</p>
 
         <label class="field">
           <span>Instance name</span>

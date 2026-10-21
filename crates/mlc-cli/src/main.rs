@@ -1,15 +1,15 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
 use mlc_instance::Instance;
 use mlc_launch::{CrashKind, LaunchOptions};
 use mlc_model::VersionJson;
 use mlc_resolve::{LaunchPlan, MissingKind, VerifyMode};
-use mlc_source::{InstallEvent, endpoints};
+use mlc_source::{InstallEvent, LoaderKind, endpoints};
 
-use mlc_app::{Launcher, list_instances};
+use mlc_app::{InstallRequest, Launcher, list_instances};
 
 #[derive(Parser)]
 #[command(name = "mlc", version, about = "Minecraft launcher core (Windows and Linux)")]
@@ -33,18 +33,32 @@ enum Command {
         #[arg(long, default_value_t = 25)]
         limit: usize,
     },
-    /// Install a vanilla version from the official sources.
+    /// Install a vanilla version, or a version with a mod loader on top.
     Install {
         version: String,
+        /// Mod loader to install: `fabric` or `quilt`.
+        #[arg(long, value_name = "LOADER")]
+        loader: Option<String>,
+        /// Loader build; defaults to the newest stable one.
+        #[arg(long)]
+        loader_version: Option<String>,
         /// Skip the asset objects (the game will miss sounds and languages).
         #[arg(long)]
         no_assets: bool,
         /// Do not create an instance after installing.
         #[arg(long)]
         no_instance: bool,
-        /// Instance name (defaults to the version id).
+        /// Instance name (defaults to the version id, or `<version>-<loader>`).
         #[arg(long)]
         name: Option<String>,
+    },
+    /// List loader builds published for a game version.
+    Loaders {
+        version: String,
+        #[arg(long, default_value = "fabric", value_name = "LOADER")]
+        loader: String,
+        #[arg(long, default_value_t = 15)]
+        limit: usize,
     },
     /// Register an existing .minecraft directory as an instance.
     Import {
@@ -101,10 +115,21 @@ fn run(cli: Cli) -> Result<i32> {
         Command::Versions { snapshots, limit } => cmd_versions(snapshots, limit),
         Command::Install {
             version,
+            loader,
+            loader_version,
             no_assets,
             no_instance,
             name,
-        } => cmd_install(&launcher, &version, no_assets, no_instance, name),
+        } => cmd_install(
+            &launcher,
+            &version,
+            loader.as_deref(),
+            loader_version,
+            no_assets,
+            no_instance,
+            name,
+        ),
+        Command::Loaders { version, loader, limit } => cmd_loaders(&version, &loader, limit),
         Command::Import { path, name, version } => cmd_import(&launcher, &path, name, version),
         Command::List => cmd_list(&launcher),
         Command::Plan { instance, json } => cmd_plan(&launcher, &instance, json),
@@ -162,12 +187,31 @@ fn cmd_versions(snapshots: bool, limit: usize) -> Result<i32> {
 fn cmd_install(
     launcher: &Launcher,
     version: &str,
+    loader: Option<&str>,
+    loader_version: Option<String>,
     no_assets: bool,
     no_instance: bool,
     name: Option<String>,
 ) -> Result<i32> {
+    let mut request = InstallRequest::new(version);
+    request.assets = !no_assets;
+    if let Some(loader) = loader {
+        let kind = LoaderKind::from_key(loader)
+            .with_context(|| format!("unknown loader {loader}; expected fabric or quilt"))?;
+        request.loader = Some(kind);
+        request.loader_version = loader_version;
+    } else if loader_version.is_some() {
+        bail!("--loader-version needs --loader");
+    }
+    let instance_name = if no_instance {
+        None
+    } else {
+        Some(name.unwrap_or_else(|| request.instance_name()))
+    };
+    request.instance = instance_name.clone();
+
     let last_stage = std::sync::Mutex::new(String::new());
-    let report = launcher.install(version, !no_assets, None, &|event: InstallEvent| {
+    let report = launcher.install(&request, &|event: InstallEvent| {
         let mut stage = last_stage.lock().unwrap_or_else(|poison| poison.into_inner());
         if *stage != event.stage {
             println!("{}: {} files", event.stage, event.total);
@@ -181,12 +225,25 @@ fn cmd_install(
         report.skipped,
         report.bytes as f64 / (1024.0 * 1024.0)
     );
-    if !no_instance {
-        let instance_name = name.unwrap_or_else(|| sanitize_name(version));
-        let instance = Instance::new(&instance_name, version);
-        let dir = launcher.create_instance(&instance)?;
-        println!("instance {} created at {}", instance.name, dir.display());
-        println!("launch it with: mlc launch {}", instance.name);
+    if let Some(instance_name) = instance_name {
+        println!("instance {instance_name} created");
+        println!("launch it with: mlc launch {instance_name}");
+    }
+    Ok(0)
+}
+
+fn cmd_loaders(version: &str, loader: &str, limit: usize) -> Result<i32> {
+    let kind =
+        LoaderKind::from_key(loader).with_context(|| format!("unknown loader {loader}; expected fabric or quilt"))?;
+    let http = mlc_source::Http::new()?;
+    let versions = http.loader_versions(kind, version)?;
+    if versions.is_empty() {
+        println!("no {kind} build is published for {version}");
+        return Ok(0);
+    }
+    for entry in versions.iter().take(limit) {
+        let tag = if entry.stable { "stable" } else { "beta" };
+        println!("{:<20} {tag}", entry.version);
     }
     Ok(0)
 }
@@ -351,6 +408,8 @@ fn cmd_doctor(launcher: &Launcher) -> Result<i32> {
     println!("  manifest {}", endpoints::VERSION_MANIFEST);
     println!("  libraries {}", endpoints::LIBRARIES);
     println!("  resources {}", endpoints::RESOURCES);
+    println!("  fabric {}", endpoints::FABRIC_META);
+    println!("  quilt {}", endpoints::QUILT_META);
     Ok(0)
 }
 

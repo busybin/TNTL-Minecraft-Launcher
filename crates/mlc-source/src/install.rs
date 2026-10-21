@@ -77,15 +77,22 @@ impl<'a> Installer<'a> {
         let manifest = self.http.version_manifest()?;
         progress(InstallEvent::new("manifest", 1, 1));
 
-        // Version chain, target first.
+        // Version chain, target first. A version JSON that already exists on
+        // disk wins: loader profiles are written by us and never appear in the
+        // Mojang manifest.
         let mut chain = Vec::new();
         let mut current = Some(id.to_string());
         while let Some(version_id) = current {
             if chain.iter().any(|json: &VersionJson| json.id == version_id) {
                 break;
             }
-            let summary = self.http.find_version(&manifest, &version_id)?;
-            let json = self.fetch_and_store_version(&summary)?;
+            let json = match self.load_local_version(&version_id) {
+                Some(json) => json,
+                None => {
+                    let summary = self.http.find_version(&manifest, &version_id)?;
+                    self.fetch_and_store_version(&summary)?
+                }
+            };
             current = json.inherits_from.clone();
             chain.push(json);
         }
@@ -204,6 +211,14 @@ impl<'a> Installer<'a> {
         })
     }
 
+    /// Read a version JSON that is already installed (vanilla or a loader
+    /// profile we wrote). Malformed files fall back to the manifest.
+    fn load_local_version(&self, id: &str) -> Option<VersionJson> {
+        let bytes = std::fs::read(self.roots.version_json(id)).ok()?;
+        let json: VersionJson = serde_json::from_slice(&bytes).ok()?;
+        if json.id == id { Some(json) } else { None }
+    }
+
     fn fetch_and_store_version(&self, summary: &mlc_model::VersionSummary) -> Result<VersionJson, SourceError> {
         let body = self.http.get_bytes(&summary.url, 16 * 1024 * 1024)?;
         if let Some(expected) = &summary.sha1 {
@@ -230,55 +245,9 @@ impl<'a> Installer<'a> {
         queue: &mut Vec<DownloadRequest>,
         seen: &mut HashSet<std::path::PathBuf>,
     ) {
-        if !allowed(library.rules.as_deref().unwrap_or_default(), &self.env) {
-            return;
-        }
-        let Some(name) = MavenName::parse(&library.name) else {
-            return;
-        };
-        if let Some(artifact) = library
-            .downloads
-            .as_ref()
-            .and_then(|downloads| downloads.artifact.as_ref())
-        {
-            let relative = artifact.path.clone().unwrap_or_else(|| name.path());
-            let dest = self.roots.library(&relative);
-            if seen.insert(dest.clone()) && !artifact.url.is_empty() {
-                let mut request = DownloadRequest::new(artifact.url.clone(), dest);
-                if let Some(sha1) = &artifact.sha1 {
-                    request = request.with_sha1(sha1.clone());
-                }
-                if let Some(size) = artifact.size {
-                    request = request.with_size(size);
-                }
+        for request in library_requests(&self.env, &self.roots, library) {
+            if seen.insert(request.dest.clone()) {
                 queue.push(request);
-            }
-        }
-
-        let os = self.env.os_name();
-        let bits = self.env.arch.native_bits();
-        if let Some(classifier) = classifier_for(os, bits, library) {
-            let artifact = library
-                .downloads
-                .as_ref()
-                .and_then(|downloads| downloads.classifiers.as_ref())
-                .and_then(|classifiers| classifiers.get(&classifier));
-            if let Some(artifact) = artifact {
-                let relative = artifact
-                    .path
-                    .clone()
-                    .unwrap_or_else(|| name.with_classifier(&classifier).path());
-                let dest = self.roots.library(&relative);
-                if seen.insert(dest.clone()) && !artifact.url.is_empty() {
-                    let mut request = DownloadRequest::new(artifact.url.clone(), dest);
-                    if let Some(sha1) = &artifact.sha1 {
-                        request = request.with_sha1(sha1.clone());
-                    }
-                    if let Some(size) = artifact.size {
-                        request = request.with_size(size);
-                    }
-                    queue.push(request);
-                }
             }
         }
     }
@@ -376,5 +345,165 @@ impl<'a> Installer<'a> {
             skipped.load(Ordering::Relaxed),
             bytes_done,
         ))
+    }
+}
+
+/// Everything one library contributes to an install: its main artifact and,
+/// when the library declares a native for this OS, the classifier jar.
+///
+/// Mojang's JSON carries a `downloads` block with absolute URLs. Loader
+/// profiles (Fabric, Quilt, Forge) instead ship `name` + `url` and expect the
+/// launcher to build `url/group/path/artifact-version.jar`.
+fn library_requests(env: &Environment, roots: &RootLayout, library: &Library) -> Vec<DownloadRequest> {
+    if !allowed(library.rules.as_deref().unwrap_or_default(), env) {
+        return Vec::new();
+    }
+    let Some(name) = MavenName::parse(&library.name) else {
+        return Vec::new();
+    };
+    let artifact = library
+        .downloads
+        .as_ref()
+        .and_then(|downloads| downloads.artifact.as_ref());
+    let base = artifact
+        .map(|artifact| artifact.url.clone())
+        .filter(|url| !url.is_empty());
+    let relative = artifact
+        .and_then(|artifact| artifact.path.clone())
+        .unwrap_or_else(|| name.path());
+
+    let mut requests = Vec::new();
+    let url = base.unwrap_or_else(|| join_maven(library.url.as_deref().unwrap_or(endpoints::LIBRARIES), &relative));
+    let request = artifact_request(
+        url,
+        &relative,
+        artifact
+            .and_then(|artifact| artifact.sha1.clone())
+            .or_else(|| library.sha1.clone()),
+        artifact.and_then(|artifact| artifact.size).or(library.size),
+        roots,
+    );
+    requests.push(request);
+
+    let os = env.os_name();
+    let bits = env.arch.native_bits();
+    if let Some(classifier) = classifier_for(os, bits, library) {
+        let native = library
+            .downloads
+            .as_ref()
+            .and_then(|downloads| downloads.classifiers.as_ref())
+            .and_then(|classifiers| classifiers.get(&classifier));
+        let relative = native
+            .and_then(|artifact| artifact.path.clone())
+            .unwrap_or_else(|| name.with_classifier(&classifier).path());
+        let base = native
+            .map(|artifact| artifact.url.clone())
+            .filter(|url| !url.is_empty());
+        let url = base.unwrap_or_else(|| join_maven(library.url.as_deref().unwrap_or(endpoints::LIBRARIES), &relative));
+        requests.push(artifact_request(
+            url,
+            &relative,
+            native
+                .and_then(|artifact| artifact.sha1.clone())
+                .or_else(|| library.sha1.clone()),
+            native.and_then(|artifact| artifact.size),
+            roots,
+        ));
+    }
+    requests
+}
+
+fn join_maven(base: &str, relative: &str) -> String {
+    let base = base.trim();
+    let base = base.strip_suffix('/').unwrap_or(base);
+    format!("{base}/{relative}")
+}
+
+fn artifact_request(
+    url: String,
+    relative: &str,
+    sha1: Option<String>,
+    size: Option<u64>,
+    roots: &RootLayout,
+) -> DownloadRequest {
+    let mut request = DownloadRequest::new(url, roots.library(relative));
+    if let Some(sha1) = sha1 {
+        request = request.with_sha1(sha1);
+    }
+    if let Some(size) = size {
+        request = request.with_size(size);
+    }
+    request
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn library(json: &str) -> Library {
+        serde_json::from_str(json).unwrap()
+    }
+
+    #[test]
+    fn mojang_library_uses_its_download_url() {
+        let roots = RootLayout::new("/tmp/mlc-test");
+        let library = library(
+            r#"{"name":"com.example:thing:1.0","downloads":{"artifact":{
+                 "path":"com/example/thing/1.0/thing-1.0.jar",
+                 "url":"https://libraries.minecraft.net/com/example/thing/1.0/thing-1.0.jar",
+                 "sha1":"aa","size":7}}}"#,
+        );
+        let requests = library_requests(&Environment::current(), &roots, &library);
+        assert_eq!(requests.len(), 1);
+        assert_eq!(
+            requests[0].url,
+            "https://libraries.minecraft.net/com/example/thing/1.0/thing-1.0.jar"
+        );
+        assert_eq!(requests[0].dest, roots.library("com/example/thing/1.0/thing-1.0.jar"));
+        assert_eq!(requests[0].sha1.as_deref(), Some("aa"));
+        assert_eq!(requests[0].size, Some(7));
+    }
+
+    #[test]
+    fn loader_library_builds_a_maven_url_from_its_base() {
+        let roots = RootLayout::new("/tmp/mlc-test");
+        // Shape used by Fabric/Quilt profiles: no downloads block, base url,
+        // and hash metadata at the library level.
+        let library = library(
+            r#"{"name":"org.ow2.asm:asm:9.7.1","url":"https://maven.fabricmc.net/",
+                "sha1":"f0ed","size":126093}"#,
+        );
+        let requests = library_requests(&Environment::current(), &roots, &library);
+        assert_eq!(requests.len(), 1);
+        assert_eq!(
+            requests[0].url,
+            "https://maven.fabricmc.net/org/ow2/asm/asm/9.7.1/asm-9.7.1.jar"
+        );
+        assert_eq!(requests[0].dest, roots.library("org/ow2/asm/asm/9.7.1/asm-9.7.1.jar"));
+        assert_eq!(requests[0].sha1.as_deref(), Some("f0ed"));
+        assert_eq!(requests[0].size, Some(126093));
+    }
+
+    #[test]
+    fn legacy_library_without_url_falls_back_to_mojang() {
+        let roots = RootLayout::new("/tmp/mlc-test");
+        let library = library(r#"{"name":"net.sf.jopt-simple:jopt-simple:4.5"}"#);
+        let requests = library_requests(&Environment::current(), &roots, &library);
+        assert_eq!(requests.len(), 1);
+        assert_eq!(
+            requests[0].url,
+            "https://libraries.minecraft.net/net/sf/jopt-simple/jopt-simple/4.5/jopt-simple-4.5.jar"
+        );
+    }
+
+    #[test]
+    fn rule_excluded_library_is_not_queued() {
+        let roots = RootLayout::new("/tmp/mlc-test");
+        let library =
+            library(r#"{"name":"com.example:thing:1.0","rules":[{"action":"allow","os":{"name":"windows"}}]}"#);
+        let requests = library_requests(&Environment::current(), &roots, &library);
+        if Environment::current().os_name() != "windows" {
+            assert!(requests.is_empty());
+        }
     }
 }
