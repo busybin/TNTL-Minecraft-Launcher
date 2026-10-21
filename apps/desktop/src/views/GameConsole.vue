@@ -1,11 +1,13 @@
 <script setup lang="ts">
 import { nextTick, ref, watch } from "vue";
-import { formatDuration, type GameExit } from "../api";
+import { api, formatDuration, type GameExit } from "../api";
 import Icon from "../components/Icon.vue";
 import { t } from "../i18n";
 
 const props = defineProps<{
   title: string;
+  /** Instance the log belongs to, used for saving it to disk. */
+  instance?: string | null;
   lines: string[];
   exit: GameExit | null;
   loading: boolean;
@@ -32,6 +34,36 @@ function onScroll() {
   follow.value = element.scrollHeight - element.scrollTop - element.clientHeight < 40;
 }
 
+const status = ref<string | null>(null);
+
+function flash(message: string) {
+  status.value = message;
+  window.setTimeout(() => {
+    if (status.value === message) status.value = null;
+  }, 2600);
+}
+
+async function copyLog() {
+  try {
+    await navigator.clipboard.writeText(props.lines.join("\n"));
+    flash(t("console.copied"));
+  } catch (cause) {
+    flash(String(cause));
+  }
+}
+
+async function saveLog() {
+  if (!props.instance) return;
+  const target = await api.pickSaveFile(t("console.export"), `${props.instance}.log`, ["log"]);
+  if (!target) return;
+  try {
+    await api.exportLog(props.instance, target);
+    flash(t("console.exported", { file: target.split(/[\\/]/).pop() ?? target }));
+  } catch (cause) {
+    flash(String(cause));
+  }
+}
+
 function lineClass(line: string): string {
   if (/fatal|exception|error|caused by|\bat .*\.java:\d+/i.test(line)) return "err";
   if (/warn/i.test(line)) return "warn";
@@ -52,6 +84,13 @@ function lineClass(line: string): string {
           </div>
         </div>
         <div class="buttons">
+          <span v-if="status" class="saved">{{ status }}</span>
+          <button class="ghost small" :disabled="loading || !lines.length" @click="copyLog">
+            <Icon name="copy" :size="13" />{{ t("console.copy") }}
+          </button>
+          <button class="ghost small" :disabled="!instance" @click="saveLog">
+            <Icon name="download" :size="13" />{{ t("console.export") }}
+          </button>
           <button v-if="running" class="danger" @click="$emit('stop')">
             <Icon name="stop" :size="13" />{{ t("console.stopGame") }}
           </button>
@@ -88,10 +127,20 @@ function lineClass(line: string): string {
 </template>
 
 <style scoped>
+.saved {
+  font-size: 11px;
+  color: var(--accent);
+}
+
+.small {
+  font-size: 11px;
+  padding: 5px 9px;
+}
+
 .overlay {
   position: fixed;
   inset: 0;
-  background: rgba(4, 6, 9, 0.66);
+  background: var(--overlay);
   backdrop-filter: blur(6px);
   display: grid;
   place-items: center;
@@ -102,7 +151,7 @@ function lineClass(line: string): string {
 .console {
   width: min(980px, 100%);
   height: min(640px, 100%);
-  background: rgba(9, 13, 18, 0.97);
+  background: var(--console-bg);
   border: 1px solid var(--border-strong);
   border-radius: 18px;
   display: flex;
@@ -119,7 +168,7 @@ header {
   padding: 14px 18px;
   gap: 12px;
   border-bottom: 1px solid var(--border);
-  background: rgba(255, 255, 255, 0.015);
+  background: var(--surface-1);
 }
 
 .head-left {
@@ -178,19 +227,19 @@ header strong {
   margin: 0;
   white-space: pre-wrap;
   word-break: break-all;
-  color: #b9c4d4;
+  color: var(--log-text);
 }
 
 .line.err {
-  color: #ff9a96;
+  color: var(--log-err);
 }
 
 .line.warn {
-  color: #ffd38a;
+  color: var(--log-warn);
 }
 
 .line.ok {
-  color: #8fe6ad;
+  color: var(--log-ok);
 }
 
 .note {
@@ -204,7 +253,7 @@ footer {
   gap: 10px;
   align-items: center;
   flex-wrap: wrap;
-  background: rgba(255, 255, 255, 0.015);
+  background: var(--surface-1);
 }
 
 .follow {

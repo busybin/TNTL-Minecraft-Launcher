@@ -208,7 +208,7 @@ function formatDownloads(value: number): string {
   display: grid;
   place-items: center;
   padding: 28px;
-  background: rgba(3, 6, 9, 0.7);
+  background: var(--overlay);
   backdrop-filter: blur(3px);
 }
 
@@ -221,7 +221,7 @@ function formatDownloads(value: number): string {
   padding: 18px 20px 14px;
   border: 1px solid var(--border);
   border-radius: 16px;
-  background: linear-gradient(180deg, rgba(17, 23, 30, 0.99), rgba(10, 14, 19, 0.99));
+  background: linear-gradient(180deg, var(--dialog-a), var(--dialog-b));
   box-shadow: 0 30px 70px rgba(0, 0, 0, 0.55);
 }
 
@@ -266,7 +266,7 @@ header .icon {
   gap: 6px;
   padding: 4px;
   border-radius: 11px;
-  background: rgba(6, 9, 13, 0.6);
+  background: var(--field);
   border: 1px solid var(--border);
 }
 
@@ -293,7 +293,7 @@ header .icon {
   padding: 6px 6px 6px 12px;
   border: 1px solid var(--border);
   border-radius: 12px;
-  background: rgba(8, 12, 17, 0.6);
+  background: var(--row-bg);
 }
 
 .search-icon {
@@ -335,7 +335,7 @@ header .icon {
   padding: 10px;
   border: 1px solid var(--border);
   border-radius: 12px;
-  background: rgba(8, 12, 17, 0.55);
+  background: var(--row-bg);
 }
 
 .results img,
@@ -345,7 +345,7 @@ header .icon {
   height: 40px;
   border-radius: 9px;
   object-fit: cover;
-  background: rgba(255, 255, 255, 0.05);
+  background: var(--surface-4);
 }
 
 .fallback {

@@ -96,7 +96,7 @@ const terrain = computed(() => {
 .cover {
   position: relative;
   overflow: hidden;
-  background: #0b0f15;
+  background: var(--bg-soft);
   width: 100%;
   height: 100%;
 }

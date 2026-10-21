@@ -59,6 +59,17 @@ fn state_launcher(state: &State<'_, AppState>) -> Launcher {
     Launcher::from_root(Some(state.launcher.root.clone()))
 }
 
+/// The game rewrites instance files on exit, so edits wait until it is gone.
+fn ensure_stopped(state: &State<'_, AppState>, name: &str) -> Result<(), String> {
+    let running = state.game.lock().unwrap_or_else(|poison| poison.into_inner());
+    match running.as_ref() {
+        Some(game) if game.name == name => Err(format!(
+            "instance {name} is running; close the game before editing it"
+        )),
+        _ => Ok(()),
+    }
+}
+
 #[tauri::command]
 fn bootstrap(state: State<'_, AppState>) -> Result<Bootstrap, String> {
     let launcher = state_launcher(&state);
@@ -231,6 +242,7 @@ fn create_instance(
 
 #[tauri::command]
 fn save_instance(state: State<'_, AppState>, instance: Instance) -> Result<(), String> {
+    ensure_stopped(&state, &instance.name)?;
     state_launcher(&state).save_instance(&instance).map_err(message)?;
     Ok(())
 }
@@ -247,6 +259,7 @@ fn delete_instance(state: State<'_, AppState>, name: String) -> Result<(), Strin
 
 #[tauri::command]
 fn rename_instance(state: State<'_, AppState>, name: String, new_name: String) -> Result<String, String> {
+    ensure_stopped(&state, &name)?;
     let launcher = state_launcher(&state);
     launcher
         .rename_instance(&name, &new_name)
@@ -266,6 +279,7 @@ fn set_mod_enabled(
     file: String,
     enabled: bool,
 ) -> Result<Vec<mlc_instance::mods::ModInfo>, String> {
+    ensure_stopped(&state, &name)?;
     state_launcher(&state)
         .set_mod_enabled(&name, &file, enabled)
         .map_err(message)
@@ -310,6 +324,7 @@ async fn install_mods(
     instance: String,
     projects: Vec<String>,
 ) -> Result<Vec<InstalledMod>, String> {
+    ensure_stopped(&state, &instance)?;
     let launcher = state_launcher(&state);
     tauri::async_runtime::spawn_blocking(move || {
         launcher
@@ -340,6 +355,7 @@ fn set_content_enabled(
     file: String,
     enabled: bool,
 ) -> Result<mlc_app::ContentListing, String> {
+    ensure_stopped(&state, &name)?;
     let kind = mlc_app::ProjectKind::from_key(&kind).ok_or_else(|| format!("unknown project kind {kind}"))?;
     state_launcher(&state)
         .set_content_enabled(&name, kind, &file, enabled)
@@ -374,6 +390,7 @@ async fn install_projects(
     kind: String,
     projects: Vec<String>,
 ) -> Result<Vec<InstalledMod>, String> {
+    ensure_stopped(&state, &instance)?;
     let launcher = state_launcher(&state);
     let kind = mlc_app::ProjectKind::from_key(&kind).ok_or_else(|| format!("unknown project kind {kind}"))?;
     tauri::async_runtime::spawn_blocking(move || {
@@ -408,6 +425,7 @@ async fn update_content(
     kind: String,
     files: Vec<String>,
 ) -> Result<Vec<InstalledMod>, String> {
+    ensure_stopped(&state, &instance)?;
     let launcher = state_launcher(&state);
     let kind = mlc_app::ProjectKind::from_key(&kind).ok_or_else(|| format!("unknown project kind {kind}"))?;
     tauri::async_runtime::spawn_blocking(move || {
@@ -436,6 +454,7 @@ async fn update_pack(
     instance: String,
     version_id: String,
 ) -> Result<mlc_app::PackUpdateReport, String> {
+    ensure_stopped(&state, &instance)?;
     let launcher = state_launcher(&state);
     tauri::async_runtime::spawn_blocking(move || {
         launcher
@@ -480,11 +499,18 @@ fn launch_instance(app: tauri::AppHandle, state: State<'_, AppState>, name: Stri
         .map_err(message)?
         .join("logs")
         .join(format!("{}.log", timestamp()));
+    let settings = launcher.settings();
     let mut options = LaunchOptions::new(&log_path);
-    let sink_app = app.clone();
-    options.line_sink = Some(std::sync::Arc::new(move |line: &str| {
-        let _ = sink_app.emit("game-line", line.to_string());
-    }));
+    if settings.quit_on_launch {
+        // Nothing reads the pipes once this process is gone, so hand the log
+        // file straight to the game.
+        options.detach_output = true;
+    } else {
+        let sink_app = app.clone();
+        options.line_sink = Some(std::sync::Arc::new(move |line: &str| {
+            let _ = sink_app.emit("game-line", line.to_string());
+        }));
+    }
     let process = start_game(&plan, &options).map_err(message)?;
     let pid = process.id();
     let handle = process.handle();
@@ -493,6 +519,11 @@ fn launch_instance(app: tauri::AppHandle, state: State<'_, AppState>, name: Stri
         handle,
     });
     drop(running);
+
+    if settings.quit_on_launch {
+        app.exit(0);
+        return Ok(pid);
+    }
 
     let exit_app = app.clone();
     std::thread::spawn(move || {
@@ -582,6 +613,7 @@ fn list_world_backups(state: State<'_, AppState>, name: String) -> Result<Vec<ml
 
 #[tauri::command]
 async fn backup_world(state: State<'_, AppState>, name: String, world: String) -> Result<String, String> {
+    ensure_stopped(&state, &name)?;
     let launcher = state_launcher(&state);
     tauri::async_runtime::spawn_blocking(move || {
         launcher
@@ -595,6 +627,7 @@ async fn backup_world(state: State<'_, AppState>, name: String, world: String) -
 
 #[tauri::command]
 async fn delete_world(state: State<'_, AppState>, name: String, world: String) -> Result<(), String> {
+    ensure_stopped(&state, &name)?;
     let launcher = state_launcher(&state);
     tauri::async_runtime::spawn_blocking(move || launcher.delete_world(&name, &world).map_err(message))
         .await
@@ -607,6 +640,7 @@ async fn import_world(
     name: String,
     path: String,
 ) -> Result<mlc_instance::worlds::WorldInfo, String> {
+    ensure_stopped(&state, &name)?;
     let launcher = state_launcher(&state);
     tauri::async_runtime::spawn_blocking(move || {
         launcher
@@ -623,6 +657,7 @@ async fn add_local_mod(
     name: String,
     path: String,
 ) -> Result<Vec<mlc_instance::mods::ModInfo>, String> {
+    ensure_stopped(&state, &name)?;
     let launcher = state_launcher(&state);
     tauri::async_runtime::spawn_blocking(move || {
         launcher
@@ -640,6 +675,7 @@ async fn add_local_content(
     kind: String,
     path: String,
 ) -> Result<mlc_app::ContentListing, String> {
+    ensure_stopped(&state, &name)?;
     let kind = mlc_app::ProjectKind::from_key(&kind).ok_or_else(|| format!("unknown content kind {kind}"))?;
     let launcher = state_launcher(&state);
     tauri::async_runtime::spawn_blocking(move || {
@@ -653,6 +689,7 @@ async fn add_local_content(
 
 #[tauri::command]
 async fn duplicate_instance(state: State<'_, AppState>, name: String, new_name: String) -> Result<String, String> {
+    ensure_stopped(&state, &name)?;
     let launcher = state_launcher(&state);
     tauri::async_runtime::spawn_blocking(move || {
         launcher
@@ -710,6 +747,99 @@ async fn set_instance_icon(state: State<'_, AppState>, name: String, path: Strin
 #[tauri::command]
 fn clear_instance_icon(state: State<'_, AppState>, name: String) -> Result<(), String> {
     state_launcher(&state).clear_instance_icon(&name).map_err(message)
+}
+
+/// Datapacks of one world, enabled ones first.
+#[tauri::command]
+fn list_datapacks(
+    state: State<'_, AppState>,
+    name: String,
+    world: String,
+) -> Result<Vec<mlc_app::DatapackInfo>, String> {
+    state_launcher(&state).datapacks(&name, &world).map_err(message)
+}
+
+#[tauri::command]
+fn set_datapack_enabled(
+    state: State<'_, AppState>,
+    name: String,
+    world: String,
+    file: String,
+    enabled: bool,
+) -> Result<Vec<mlc_app::DatapackInfo>, String> {
+    ensure_stopped(&state, &name)?;
+    state_launcher(&state)
+        .set_datapack_enabled(&name, &world, &file, enabled)
+        .map_err(message)
+}
+
+#[tauri::command]
+async fn add_datapack(
+    state: State<'_, AppState>,
+    name: String,
+    world: String,
+    path: String,
+) -> Result<Vec<mlc_app::DatapackInfo>, String> {
+    ensure_stopped(&state, &name)?;
+    let launcher = state_launcher(&state);
+    tauri::async_runtime::spawn_blocking(move || {
+        launcher
+            .add_datapack(&name, &world, std::path::Path::new(&path))
+            .map_err(message)
+    })
+    .await
+    .map_err(message)?
+}
+
+#[tauri::command]
+async fn delete_datapack(
+    state: State<'_, AppState>,
+    name: String,
+    world: String,
+    file: String,
+) -> Result<Vec<mlc_app::DatapackInfo>, String> {
+    ensure_stopped(&state, &name)?;
+    let launcher = state_launcher(&state);
+    tauri::async_runtime::spawn_blocking(move || {
+        launcher.delete_datapack(&name, &world, &file).map_err(message)
+    })
+    .await
+    .map_err(message)?
+}
+
+/// Background image bytes; empty when none is configured.
+#[tauri::command]
+fn background_image(state: State<'_, AppState>) -> Result<tauri::ipc::Response, String> {
+    const MAX_BACKGROUND: u64 = 24 * 1024 * 1024;
+    let settings = state_launcher(&state).settings();
+    let Some(path) = settings.background else {
+        return Ok(tauri::ipc::Response::new(Vec::new()));
+    };
+    let path = PathBuf::from(path);
+    let extension = path
+        .extension()
+        .and_then(|value| value.to_str())
+        .map(|value| value.to_ascii_lowercase())
+        .unwrap_or_default();
+    if !matches!(extension.as_str(), "png" | "jpg" | "jpeg" | "webp" | "gif") {
+        return Err(format!("{} is not a PNG, JPEG, WebP or GIF image", path.display()));
+    }
+    let size = std::fs::metadata(&path).map_err(message)?.len();
+    if size > MAX_BACKGROUND {
+        return Err(format!("{} is larger than 24 MiB", path.display()));
+    }
+    let bytes = std::fs::read(&path).map_err(message)?;
+    Ok(tauri::ipc::Response::new(bytes))
+}
+
+/// Copy the newest log of an instance to `path`.
+#[tauri::command]
+fn export_log(state: State<'_, AppState>, name: String, path: String) -> Result<(), String> {
+    let launcher = state_launcher(&state);
+    let dir = launcher.instance_dir(&name).map_err(message)?;
+    let log = mlc_app::newest_log(&dir).ok_or_else(|| format!("{name} has no log yet"))?;
+    std::fs::copy(&log, &path).map_err(message)?;
+    Ok(())
 }
 
 /// Icon bytes; empty when the instance has no custom icon.
@@ -807,6 +937,7 @@ fn save_servers(
     name: String,
     servers: Vec<mlc_instance::servers::ServerEntry>,
 ) -> Result<Vec<mlc_instance::servers::ServerEntry>, String> {
+    ensure_stopped(&state, &name)?;
     state_launcher(&state).save_servers(&name, &servers).map_err(message)
 }
 
@@ -820,6 +951,7 @@ async fn disk_usage(state: State<'_, AppState>, name: String) -> Result<mlc_app:
 
 #[tauri::command]
 async fn cleanup_instance(state: State<'_, AppState>, name: String) -> Result<mlc_app::CleanupReport, String> {
+    ensure_stopped(&state, &name)?;
     let launcher = state_launcher(&state);
     tauri::async_runtime::spawn_blocking(move || launcher.cleanup(&name).map_err(message))
         .await
@@ -948,6 +1080,12 @@ fn main() {
             check_pack_update,
             update_pack,
             list_worlds,
+            list_datapacks,
+            set_datapack_enabled,
+            add_datapack,
+            delete_datapack,
+            background_image,
+            export_log,
             list_world_backups,
             backup_world,
             delete_world,

@@ -244,7 +244,7 @@ onUnmounted(() => {
   display: grid;
   place-items: center;
   padding: 28px;
-  background: rgba(3, 6, 9, 0.68);
+  background: var(--overlay);
   backdrop-filter: blur(2px);
 }
 
@@ -256,7 +256,7 @@ onUnmounted(() => {
   padding: 18px 20px 16px;
   border: 1px solid var(--border);
   border-radius: 16px;
-  background: linear-gradient(180deg, rgba(17, 23, 30, 0.98), rgba(10, 14, 19, 0.98));
+  background: linear-gradient(180deg, var(--dialog-a), var(--dialog-b));
   box-shadow: 0 30px 70px rgba(0, 0, 0, 0.55);
 }
 
@@ -327,7 +327,7 @@ header .icon {
   padding: 12px;
   border-radius: 12px;
   border: 1px solid var(--border);
-  background: rgba(6, 9, 13, 0.5);
+  background: var(--field-soft);
 }
 
 .summary-head {
@@ -356,7 +356,7 @@ header .icon {
   padding: 12px;
   border-radius: 12px;
   border: 1px solid var(--border);
-  background: rgba(6, 9, 13, 0.5);
+  background: var(--field-soft);
 }
 
 .progress-head {
@@ -370,7 +370,7 @@ header .icon {
 .bar {
   height: 6px;
   border-radius: 999px;
-  background: rgba(255, 255, 255, 0.08);
+  background: var(--surface-5);
   overflow: hidden;
 }
 

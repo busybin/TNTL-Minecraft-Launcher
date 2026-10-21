@@ -43,6 +43,9 @@ pub struct LaunchOptions {
     pub clean_natives: bool,
     /// Receives every output line as it is written, for live consoles.
     pub line_sink: Option<LineSink>,
+    /// Give the game its own handles to the log file instead of pumping the
+    /// pipes here. Needed when the caller exits while the game keeps running.
+    pub detach_output: bool,
 }
 
 impl std::fmt::Debug for LaunchOptions {
@@ -53,6 +56,7 @@ impl std::fmt::Debug for LaunchOptions {
             .field("echo", &self.echo)
             .field("clean_natives", &self.clean_natives)
             .field("line_sink", &self.line_sink.is_some())
+            .field("detach_output", &self.detach_output)
             .finish()
     }
 }
@@ -64,6 +68,7 @@ impl LaunchOptions {
             echo: false,
             clean_natives: true,
             line_sink: None,
+            detach_output: false,
         }
     }
 }
@@ -198,32 +203,42 @@ pub fn launch(plan: &LaunchPlan, options: &LaunchOptions) -> Result<GameProcess,
             source,
         })?;
     }
-    let log = Arc::new(Mutex::new(
-        OpenOptions::new()
-            .create(true)
-            .truncate(true)
-            .write(true)
-            .open(&options.log_path)
-            .map_err(|source| LaunchError::Io {
-                path: options.log_path.clone(),
-                source,
-            })?,
-    ));
-
-    let mut child = Command::new(&plan.java)
+    let file = OpenOptions::new()
+        .create(true)
+        .truncate(true)
+        .write(true)
+        .open(&options.log_path)
+        .map_err(|source| LaunchError::Io {
+            path: options.log_path.clone(),
+            source,
+        })?;
+    let mut command = Command::new(&plan.java);
+    command
         .args(&plan.jvm_args)
         .arg(&plan.main_class)
         .args(&plan.game_args)
         .current_dir(&plan.working_dir)
         .envs(&plan.env)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|source| LaunchError::Spawn {
-            path: plan.java.clone(),
+        .stdin(Stdio::null());
+    if options.detach_output {
+        let out = file.try_clone().map_err(|source| LaunchError::Io {
+            path: options.log_path.clone(),
             source,
         })?;
+        let err = file.try_clone().map_err(|source| LaunchError::Io {
+            path: options.log_path.clone(),
+            source,
+        })?;
+        command.stdout(Stdio::from(out)).stderr(Stdio::from(err));
+    } else {
+        command.stdout(Stdio::piped()).stderr(Stdio::piped());
+    }
+    let log = Arc::new(Mutex::new(file));
+
+    let mut child = command.spawn().map_err(|source| LaunchError::Spawn {
+        path: plan.java.clone(),
+        source,
+    })?;
 
     let mut pumps = Vec::new();
     if let Some(stdout) = child.stdout.take() {

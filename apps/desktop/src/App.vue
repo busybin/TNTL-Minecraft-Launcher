@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from "vue";
+import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
   api,
@@ -7,6 +7,7 @@ import {
   type Bootstrap,
   type GameExit,
   type InstanceView,
+  imageUrl,
   type LauncherSettings,
   type UnlistenFn,
 } from "./api";
@@ -18,6 +19,7 @@ import GameConsole from "./views/GameConsole.vue";
 import InstanceEditor from "./views/InstanceEditor.vue";
 import ImportDialog from "./views/ImportDialog.vue";
 import ModpackDialog from "./views/ModpackDialog.vue";
+import OnboardingDialog from "./views/OnboardingDialog.vue";
 import { t } from "./i18n";
 
 type Page = "instances" | "install" | "settings";
@@ -32,6 +34,7 @@ const toast = ref<string | null>(null);
 
 const consoleOpen = ref(false);
 const consoleTitle = ref("");
+const consoleInstance = ref<string | null>(null);
 const consoleLines = ref<string[]>([]);
 const consoleExit = ref<GameExit | null>(null);
 const logLoading = ref(false);
@@ -46,7 +49,17 @@ const editorModpack = computed(
 const importOpen = ref(false);
 const modpackOpen = ref(false);
 const modpackPath = ref<string | null>(null);
-const settings = ref<LauncherSettings>({ concurrency: 8, hide_on_launch: true });
+const settings = ref<LauncherSettings>({
+  concurrency: 8,
+  hide_on_launch: true,
+  quit_on_launch: false,
+  theme: "dark",
+  background: null,
+  onboarded: true,
+});
+const backgroundUrl = ref<string | null>(null);
+const onboardingOpen = ref(false);
+let themeMedia: MediaQueryList | null = null;
 
 const archiveOpen = ref(false);
 const archivePath = ref<string | null>(null);
@@ -108,6 +121,7 @@ async function launch(name: string) {
   consoleLines.value = [];
   consoleExit.value = null;
   consoleTitle.value = name;
+  consoleInstance.value = name;
   try {
     await api.launchInstance(name);
     running.value = name;
@@ -132,6 +146,7 @@ async function stop() {
 
 async function showLog(name: string) {
   consoleTitle.value = t("app.lastLog", { name });
+  consoleInstance.value = name;
   consoleExit.value = null;
   logLoading.value = true;
   consoleOpen.value = true;
@@ -218,6 +233,52 @@ async function onSettings(next: LauncherSettings) {
   settings.value = next;
 }
 
+function applyTheme(theme: string) {
+  const resolved =
+    theme === "system"
+      ? window.matchMedia("(prefers-color-scheme: light)").matches
+        ? "light"
+        : "dark"
+      : theme;
+  document.documentElement.dataset.theme = resolved === "light" ? "light" : "dark";
+}
+
+function followSystemTheme() {
+  themeMedia?.removeEventListener("change", onSystemTheme);
+  themeMedia = null;
+  if (settings.value.theme !== "system") return;
+  themeMedia = window.matchMedia("(prefers-color-scheme: light)");
+  themeMedia.addEventListener("change", onSystemTheme);
+}
+
+function onSystemTheme() {
+  applyTheme("system");
+}
+
+async function loadBackground(path: string | null) {
+  if (backgroundUrl.value) {
+    URL.revokeObjectURL(backgroundUrl.value);
+    backgroundUrl.value = null;
+  }
+  if (!path) return;
+  try {
+    const bytes = await api.backgroundImage();
+    if (bytes.byteLength) backgroundUrl.value = imageUrl(bytes, path);
+  } catch {
+    // A missing background file is not worth an error banner.
+  }
+}
+
+watch(
+  settings,
+  (next) => {
+    applyTheme(next.theme);
+    followSystemTheme();
+    void loadBackground(next.background);
+  },
+  { deep: true },
+);
+
 function openModpack() {
   modpackPath.value = null;
   modpackOpen.value = true;
@@ -260,6 +321,10 @@ onMounted(async () => {
   } catch (cause) {
     error.value = String(cause);
   }
+  applyTheme(settings.value.theme);
+  followSystemTheme();
+  await loadBackground(settings.value.background);
+  onboardingOpen.value = !settings.value.onboarded;
   for (const listen of [
     () => events.onGameLine((line) => pushLine(line)),
     () =>
@@ -285,10 +350,14 @@ onMounted(async () => {
 
 onUnmounted(() => {
   unlisteners.forEach((unlisten) => unlisten());
+  themeMedia?.removeEventListener("change", onSystemTheme);
+  if (backgroundUrl.value) URL.revokeObjectURL(backgroundUrl.value);
 });
 </script>
 
 <template>
+  <div v-if="backgroundUrl" class="wallpaper" :style="{ backgroundImage: `url(${backgroundUrl})` }" />
+
   <div class="shell">
     <aside class="rail">
       <div class="logo" title="MC Launcher">
@@ -376,6 +445,7 @@ onUnmounted(() => {
     <GameConsole
       v-if="consoleOpen"
       :title="consoleTitle"
+      :instance="consoleInstance"
       :lines="consoleLines"
       :exit="consoleExit"
       :loading="logLoading"
@@ -411,11 +481,21 @@ onUnmounted(() => {
       </section>
     </div>
 
+    <OnboardingDialog
+      v-if="onboardingOpen"
+      :settings="settings"
+      @close="onboardingOpen = false"
+      @settings="onSettings"
+      @install="page = 'install'"
+      @import-mc="importOpen = true"
+    />
+
     <InstanceEditor
       v-if="editorOpen && editorInstance"
       :key="`${editorInstance}-${editorKey}`"
       :name="editorInstance"
       :modpack="editorModpack"
+      :running="running === editorInstance"
       @close="editorOpen = false"
       @saved="onSaved"
       @duplicated="onDuplicated"
@@ -428,6 +508,22 @@ onUnmounted(() => {
 </template>
 
 <style scoped>
+.wallpaper {
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  background-size: cover;
+  background-position: center;
+  background-repeat: no-repeat;
+}
+
+.wallpaper::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: var(--wall-scrim);
+}
+
 .shell {
   display: grid;
   grid-template-columns: 88px 1fr;
@@ -443,7 +539,7 @@ onUnmounted(() => {
   gap: 18px;
   padding: 18px 0 16px;
   border-right: 1px solid var(--border);
-  background: rgba(9, 13, 18, 0.72);
+  background: var(--rail-bg);
   backdrop-filter: blur(16px);
 }
 
@@ -481,7 +577,7 @@ nav {
 
 .nav-item:hover:not(:disabled) {
   color: var(--text);
-  background: rgba(255, 255, 255, 0.045);
+  background: var(--surface-3);
   border-color: transparent;
 }
 
@@ -550,7 +646,7 @@ h1 {
   max-width: 330px;
   font-size: 11px;
   color: var(--muted-2);
-  background: rgba(255, 255, 255, 0.03);
+  background: var(--surface-2);
   border: 1px solid var(--border);
   padding: 6px 10px;
   border-radius: 999px;
@@ -589,7 +685,7 @@ h1 {
   left: 50%;
   bottom: 26px;
   transform: translateX(-50%);
-  background: rgba(22, 30, 40, 0.96);
+  background: var(--toast-bg);
   border: 1px solid var(--border-strong);
   color: var(--text);
   padding: 10px 18px;
@@ -632,7 +728,7 @@ h1 {
   display: grid;
   place-items: center;
   padding: 36px;
-  background: rgba(4, 6, 9, 0.66);
+  background: var(--overlay);
   backdrop-filter: blur(6px);
 }
 
@@ -644,7 +740,7 @@ h1 {
   padding: 20px;
   border-radius: 18px;
   border: 1px solid var(--border-strong);
-  background: linear-gradient(180deg, rgba(24, 32, 42, 0.98), rgba(15, 21, 29, 0.98));
+  background: linear-gradient(180deg, var(--dialog-a), var(--dialog-b));
   box-shadow: 0 30px 80px rgba(0, 0, 0, 0.6);
 }
 

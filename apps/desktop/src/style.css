@@ -5,8 +5,8 @@
   --panel: #121821;
   --panel-2: #171f29;
   --panel-3: #1e2835;
-  --border: rgba(255, 255, 255, 0.07);
-  --border-strong: rgba(255, 255, 255, 0.14);
+  --border: var(--surface-5);
+  --border-strong: var(--surface-6);
   --text: #e9eef6;
   --muted: #8b95a7;
   --muted-2: #626d80;
@@ -26,6 +26,94 @@
   font-size: 14px;
   font-synthesis: none;
   -webkit-font-smoothing: antialiased;
+
+  /* Layers that differ between the dark and the light theme. */
+  --surface-1: rgba(255, 255, 255, 0.02);
+  --surface-2: rgba(255, 255, 255, 0.03);
+  --surface-3: rgba(255, 255, 255, 0.04);
+  --surface-4: rgba(255, 255, 255, 0.05);
+  --surface-5: rgba(255, 255, 255, 0.08);
+  --surface-6: rgba(255, 255, 255, 0.14);
+  --field-soft: rgba(6, 9, 13, 0.5);
+  --field: rgba(6, 9, 13, 0.6);
+  --field-strong: rgba(6, 9, 13, 0.72);
+  --field-focus: rgba(6, 9, 13, 0.92);
+  --overlay: rgba(4, 6, 9, 0.66);
+  --card-a: rgba(24, 32, 42, 0.9);
+  --card-b: rgba(16, 22, 30, 0.9);
+  --dialog-a: rgba(24, 32, 42, 0.98);
+  --dialog-b: rgba(15, 21, 29, 0.98);
+  --console-bg: rgba(9, 13, 18, 0.97);
+  --rail-bg: rgba(9, 13, 18, 0.72);
+  --toast-bg: rgba(22, 30, 40, 0.96);
+  --backdrop:
+    radial-gradient(760px 460px at 8% -12%, rgba(92, 224, 140, 0.16), transparent 62%),
+    radial-gradient(680px 480px at 102% -6%, rgba(53, 214, 196, 0.12), transparent 58%),
+    radial-gradient(900px 620px at 62% 118%, rgba(120, 92, 255, 0.1), transparent 62%);
+  --error-bg: rgba(64, 20, 22, 0.65);
+  --error-text: #ffc0bd;
+  --ok-banner-bg: rgba(24, 42, 30, 0.7);
+  --ok-banner-text: #b8f5cd;
+  --knob: #cbd5e1;
+  --row-bg: rgba(8, 12, 17, 0.55);
+  --log-text: #b9c4d4;
+  --log-ok: #8fe6ad;
+  --log-warn: #ffd38a;
+  --log-err: #ff9a96;
+  --wall-scrim: rgba(7, 10, 14, 0.78);
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+  --bg: #eef1f6;
+  --bg-soft: #f4f6fa;
+  --panel: #ffffff;
+  --panel-2: #f3f6fa;
+  --panel-3: #e8edf4;
+  --text: #131a24;
+  --muted: #59667a;
+  --muted-2: #7b8798;
+  --accent: #128a45;
+  --accent-soft: rgba(18, 138, 69, 0.12);
+  --accent-ink: #f7fff9;
+  --teal: #0d8578;
+  --danger: #c62828;
+  --danger-soft: rgba(198, 40, 40, 0.1);
+  --warning: #8a5a00;
+  --shadow: 0 14px 34px rgba(20, 30, 46, 0.12);
+  --surface-1: rgba(18, 30, 48, 0.025);
+  --surface-2: rgba(18, 30, 48, 0.04);
+  --surface-3: rgba(18, 30, 48, 0.05);
+  --surface-4: rgba(18, 30, 48, 0.07);
+  --surface-5: rgba(18, 30, 48, 0.1);
+  --surface-6: rgba(18, 30, 48, 0.18);
+  --field-soft: rgba(18, 30, 48, 0.03);
+  --field: rgba(18, 30, 48, 0.04);
+  --field-strong: #ffffff;
+  --field-focus: #ffffff;
+  --overlay: rgba(18, 26, 38, 0.38);
+  --card-a: rgba(255, 255, 255, 0.97);
+  --card-b: rgba(246, 249, 253, 0.97);
+  --dialog-a: #ffffff;
+  --dialog-b: #f7f9fc;
+  --console-bg: #ffffff;
+  --rail-bg: rgba(255, 255, 255, 0.82);
+  --toast-bg: rgba(255, 255, 255, 0.98);
+  --backdrop:
+    radial-gradient(760px 460px at 8% -12%, rgba(18, 138, 69, 0.1), transparent 62%),
+    radial-gradient(680px 480px at 102% -6%, rgba(13, 133, 120, 0.08), transparent 58%),
+    radial-gradient(900px 620px at 62% 118%, rgba(90, 70, 220, 0.07), transparent 62%);
+  --error-bg: rgba(198, 40, 40, 0.08);
+  --error-text: #a31d1d;
+  --ok-banner-bg: rgba(18, 138, 69, 0.08);
+  --ok-banner-text: #0f6b35;
+  --knob: #ffffff;
+  --row-bg: rgba(18, 30, 48, 0.04);
+  --log-text: #334155;
+  --log-ok: #0f6b35;
+  --log-warn: #8a5a00;
+  --log-err: #b3261e;
+  --wall-scrim: rgba(238, 241, 246, 0.72);
 }
 
 * {
@@ -51,10 +139,7 @@ body::before {
   position: fixed;
   inset: 0;
   pointer-events: none;
-  background:
-    radial-gradient(760px 460px at 8% -12%, rgba(92, 224, 140, 0.16), transparent 62%),
-    radial-gradient(680px 480px at 102% -6%, rgba(53, 214, 196, 0.12), transparent 58%),
-    radial-gradient(900px 620px at 62% 118%, rgba(120, 92, 255, 0.1), transparent 62%);
+  background: var(--backdrop);
 }
 
 button {
@@ -115,7 +200,7 @@ button.ghost {
 
 button.ghost:hover:not(:disabled) {
   color: var(--text);
-  background: rgba(255, 255, 255, 0.04);
+  background: var(--surface-3);
 }
 
 button.icon {
@@ -124,7 +209,7 @@ button.icon {
   padding: 0;
   justify-content: center;
   border-radius: 10px;
-  background: rgba(255, 255, 255, 0.03);
+  background: var(--surface-2);
 }
 
 button.icon svg {
@@ -148,7 +233,7 @@ select,
 textarea {
   font: inherit;
   color: var(--text);
-  background: rgba(6, 9, 13, 0.72);
+  background: var(--field-strong);
   border: 1px solid var(--border);
   border-radius: 10px;
   padding: 9px 12px;
@@ -165,7 +250,7 @@ input:focus,
 select:focus,
 textarea:focus {
   border-color: rgba(92, 224, 140, 0.55);
-  background: rgba(6, 9, 13, 0.92);
+  background: var(--field-focus);
 }
 
 code,
@@ -185,7 +270,7 @@ code,
   border-radius: 999px;
   border: 1px solid var(--border);
   color: var(--muted);
-  background: rgba(255, 255, 255, 0.03);
+  background: var(--surface-2);
 }
 
 .badge.ok {
@@ -207,7 +292,7 @@ code,
 }
 
 .card {
-  background: linear-gradient(180deg, rgba(24, 32, 42, 0.9), rgba(16, 22, 30, 0.9));
+  background: linear-gradient(180deg, var(--card-a), var(--card-b));
   border: 1px solid var(--border);
   border-radius: var(--radius);
   box-shadow: var(--shadow);
@@ -216,7 +301,7 @@ code,
 .scroll {
   overflow-y: auto;
   scrollbar-width: thin;
-  scrollbar-color: rgba(255, 255, 255, 0.14) transparent;
+  scrollbar-color: var(--surface-6) transparent;
 }
 
 .scroll::-webkit-scrollbar {
@@ -225,21 +310,21 @@ code,
 }
 
 .scroll::-webkit-scrollbar-thumb {
-  background: rgba(255, 255, 255, 0.12);
+  background: var(--surface-6);
   border: 3px solid transparent;
   background-clip: content-box;
   border-radius: 999px;
 }
 
 .scroll::-webkit-scrollbar-thumb:hover {
-  background: rgba(255, 255, 255, 0.2);
+  background: var(--surface-6);
   background-clip: content-box;
 }
 
 .error {
-  background: rgba(64, 20, 22, 0.65);
+  background: var(--error-bg);
   border: 1px solid rgba(255, 111, 111, 0.32);
-  color: #ffc0bd;
+  color: var(--error-text);
   padding: 10px 14px;
   border-radius: 12px;
   font-size: 12.5px;

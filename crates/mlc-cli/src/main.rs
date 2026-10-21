@@ -141,6 +141,27 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// List a world's datapacks, or switch, add and remove them.
+    Datapacks {
+        instance: String,
+        /// World directory under `saves/`; defaults to the most recent one.
+        #[arg(long)]
+        world: Option<String>,
+        /// Switch this datapack on.
+        #[arg(long)]
+        enable: Option<String>,
+        /// Switch this datapack off (it is moved out of the world).
+        #[arg(long)]
+        disable: Option<String>,
+        /// Delete this datapack.
+        #[arg(long)]
+        delete: Option<String>,
+        /// Copy this zip into the world.
+        #[arg(long, value_name = "FILE")]
+        add: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
     /// Install a local jar or zip into an instance.
     AddFile {
         instance: String,
@@ -380,6 +401,15 @@ fn run(cli: Cli) -> Result<i32> {
             yes,
             json,
         } => cmd_worlds(&launcher, &instance, backup, import, delete, backups, yes, json),
+        Command::Datapacks {
+            instance,
+            world,
+            enable,
+            disable,
+            delete,
+            add,
+            json,
+        } => cmd_datapacks(&launcher, &instance, world, enable, disable, delete, add, json),
         Command::AddFile { instance, path, kind } => cmd_add_file(&launcher, &instance, &path, &kind),
         Command::Duplicate { instance, name } => cmd_duplicate(&launcher, &instance, &name),
         Command::Export {
@@ -1081,6 +1111,60 @@ fn cmd_worlds(
             mode,
             human_bytes(world.size),
             played
+        );
+    }
+    Ok(0)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn cmd_datapacks(
+    launcher: &Launcher,
+    instance: &str,
+    world: Option<String>,
+    enable: Option<String>,
+    disable: Option<String>,
+    delete: Option<String>,
+    add: Option<PathBuf>,
+    json: bool,
+) -> Result<i32> {
+    let world = match world {
+        Some(world) => world,
+        None => match launcher.worlds(instance)?.into_iter().next() {
+            Some(world) => world.dir,
+            None => bail!("{instance} has no worlds; pass --world"),
+        },
+    };
+    let mut packs = launcher.datapacks(instance, &world)?;
+    if let Some(file) = add {
+        packs = launcher.add_datapack(instance, &world, &file)?;
+        println!("added {} to {world}", file.display());
+    }
+    if let Some(file) = disable {
+        packs = launcher.set_datapack_enabled(instance, &world, &file, false)?;
+        println!("disabled {file} in {world}");
+    }
+    if let Some(file) = enable {
+        packs = launcher.set_datapack_enabled(instance, &world, &file, true)?;
+        println!("enabled {file} in {world}");
+    }
+    if let Some(file) = delete {
+        packs = launcher.delete_datapack(instance, &world, &file)?;
+        println!("deleted {file} from {world}");
+    }
+    if json {
+        println!("{}", serde_json::to_string_pretty(&packs)?);
+        return Ok(0);
+    }
+    if packs.is_empty() {
+        println!("no datapacks in {world}");
+        return Ok(0);
+    }
+    for pack in packs {
+        println!(
+            "{} {:>10}  {}",
+            if pack.enabled { "on " } else { "off" },
+            human_bytes(pack.bytes),
+            pack.name
         );
     }
     Ok(0)

@@ -86,7 +86,7 @@ async function run() {
   display: grid;
   place-items: center;
   padding: 28px;
-  background: rgba(3, 6, 9, 0.68);
+  background: var(--overlay);
   backdrop-filter: blur(2px);
 }
 
@@ -98,7 +98,7 @@ async function run() {
   padding: 18px 20px 16px;
   border: 1px solid var(--border);
   border-radius: 16px;
-  background: linear-gradient(180deg, rgba(17, 23, 30, 0.98), rgba(10, 14, 19, 0.98));
+  background: linear-gradient(180deg, var(--dialog-a), var(--dialog-b));
   box-shadow: 0 30px 70px rgba(0, 0, 0, 0.55);
 }
 

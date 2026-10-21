@@ -212,6 +212,20 @@ export interface LauncherSettings {
   /** Parallel downloads, 1-32. */
   concurrency: number;
   hide_on_launch: boolean;
+  quit_on_launch: boolean;
+  /** `dark`, `light` or `system`. */
+  theme: string;
+  /** Path of the background image, or null. */
+  background: string | null;
+  onboarded: boolean;
+}
+
+/** Mirrors `mlc_instance::datapacks::DatapackInfo`. */
+export interface DatapackInfo {
+  name: string;
+  bytes: number;
+  enabled: boolean;
+  folder: boolean;
 }
 
 export interface CrashReport {
@@ -388,6 +402,16 @@ export const api = {
   cleanupInstance: (name: string) => invoke<CleanupReport>("cleanup_instance", { name }),
   openPath: (path: string) => invoke<void>("open_path", { path }),
   listWorlds: (name: string) => invoke<WorldInfo[]>("list_worlds", { name }),
+  listDatapacks: (name: string, world: string) =>
+    invoke<DatapackInfo[]>("list_datapacks", { name, world }),
+  setDatapackEnabled: (name: string, world: string, file: string, enabled: boolean) =>
+    invoke<DatapackInfo[]>("set_datapack_enabled", { name, world, file, enabled }),
+  addDatapack: (name: string, world: string, path: string) =>
+    invoke<DatapackInfo[]>("add_datapack", { name, world, path }),
+  deleteDatapack: (name: string, world: string, file: string) =>
+    invoke<DatapackInfo[]>("delete_datapack", { name, world, file }),
+  backgroundImage: () => invoke<ArrayBuffer>("background_image"),
+  exportLog: (name: string, path: string) => invoke<void>("export_log", { name, path }),
   listWorldBackups: (name: string) => invoke<WorldBackup[]>("list_world_backups", { name }),
   backupWorld: (name: string, world: string) => invoke<string>("backup_world", { name, world }),
   deleteWorld: (name: string, world: string) => invoke<void>("delete_world", { name, world }),

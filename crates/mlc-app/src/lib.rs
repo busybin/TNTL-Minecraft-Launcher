@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use mlc_instance::Instance;
+pub use mlc_instance::datapacks::DatapackInfo;
 use mlc_instance::worlds::WorldInfo;
 use mlc_java::JavaInstall;
 use mlc_model::{Environment, MavenName, VersionJson};
@@ -49,6 +50,14 @@ pub struct LauncherSettings {
     pub concurrency: usize,
     /// Hide the launcher window while the game runs.
     pub hide_on_launch: bool,
+    /// Quit the launcher once the game has started.
+    pub quit_on_launch: bool,
+    /// `dark`, `light` or `system`.
+    pub theme: String,
+    /// Background image drawn behind the interface, if any.
+    pub background: Option<String>,
+    /// Cleared after the first-run guide has been shown.
+    pub onboarded: bool,
 }
 
 impl Default for LauncherSettings {
@@ -56,6 +65,10 @@ impl Default for LauncherSettings {
         Self {
             concurrency: 8,
             hide_on_launch: true,
+            quit_on_launch: false,
+            theme: "dark".to_string(),
+            background: None,
+            onboarded: false,
         }
     }
 }
@@ -1424,7 +1437,9 @@ impl Launcher {
     pub fn delete_world(&self, name: &str, world: &str) -> Result<()> {
         let instance = self.load_instance(name)?;
         let game_dir = instance.game_dir(&self.instance_dir(name)?);
-        Ok(mlc_instance::worlds::delete(&game_dir, world)?)
+        mlc_instance::worlds::delete(&game_dir, world)?;
+        mlc_instance::datapacks::remove_world(&game_dir, world)?;
+        Ok(())
     }
 
     /// Import a world zip; also restores one of this instance's backups.
@@ -1432,6 +1447,42 @@ impl Launcher {
         let instance = self.load_instance(name)?;
         let game_dir = instance.game_dir(&self.instance_dir(name)?);
         Ok(mlc_instance::worlds::import(&game_dir, archive)?)
+    }
+
+    /// Datapacks of one world, the enabled ones first.
+    pub fn datapacks(&self, name: &str, world: &str) -> Result<Vec<DatapackInfo>> {
+        let instance = self.load_instance(name)?;
+        let game_dir = instance.game_dir(&self.instance_dir(name)?);
+        Ok(mlc_instance::datapacks::list(&game_dir, world)?)
+    }
+
+    /// Switch one world datapack on or off. The game must not be running.
+    pub fn set_datapack_enabled(
+        &self,
+        name: &str,
+        world: &str,
+        file: &str,
+        enabled: bool,
+    ) -> Result<Vec<DatapackInfo>> {
+        let instance = self.load_instance(name)?;
+        let game_dir = instance.game_dir(&self.instance_dir(name)?);
+        mlc_instance::datapacks::set_enabled(&game_dir, world, file, enabled)?;
+        Ok(mlc_instance::datapacks::list(&game_dir, world)?)
+    }
+
+    /// Copy a datapack zip into a world.
+    pub fn add_datapack(&self, name: &str, world: &str, path: &Path) -> Result<Vec<DatapackInfo>> {
+        let instance = self.load_instance(name)?;
+        let game_dir = instance.game_dir(&self.instance_dir(name)?);
+        mlc_instance::datapacks::add(&game_dir, world, path)?;
+        Ok(mlc_instance::datapacks::list(&game_dir, world)?)
+    }
+
+    pub fn delete_datapack(&self, name: &str, world: &str, file: &str) -> Result<Vec<DatapackInfo>> {
+        let instance = self.load_instance(name)?;
+        let game_dir = instance.game_dir(&self.instance_dir(name)?);
+        mlc_instance::datapacks::delete(&game_dir, world, file)?;
+        Ok(mlc_instance::datapacks::list(&game_dir, world)?)
     }
 
     /// Copy a jar into `mods/` and return the new list.
@@ -1897,6 +1948,12 @@ impl LauncherSettings {
     /// Clamp values that came from a hand-edited file.
     pub fn normalized(mut self) -> Self {
         self.concurrency = self.concurrency.clamp(1, 32);
+        if !matches!(self.theme.as_str(), "dark" | "light" | "system") {
+            self.theme = "dark".to_string();
+        }
+        if self.background.as_deref().is_some_and(str::is_empty) {
+            self.background = None;
+        }
         self
     }
 }
@@ -1909,10 +1966,12 @@ mod tests {
     fn settings_clamp_values() {
         let settings = LauncherSettings {
             concurrency: 0,
-            hide_on_launch: true,
+            theme: "sepia".to_string(),
+            ..LauncherSettings::default()
         }
         .normalized();
         assert_eq!(settings.concurrency, 1);
+        assert_eq!(settings.theme, "dark");
     }
 
     #[test]

@@ -280,7 +280,7 @@ onBeforeUnmount(() => {
   padding: 8px 12px;
   border: 1px solid var(--border);
   border-radius: 10px;
-  background: rgba(255, 255, 255, 0.03);
+  background: var(--surface-2);
   color: var(--muted);
 }
 
@@ -340,7 +340,7 @@ onBeforeUnmount(() => {
   text-align: center;
   background:
     radial-gradient(420px 240px at 50% 0%, rgba(92, 224, 140, 0.1), transparent 70%),
-    linear-gradient(180deg, rgba(24, 32, 42, 0.9), rgba(16, 22, 30, 0.9));
+    linear-gradient(180deg, var(--card-a), var(--card-b));
 }
 
 .empty-art {
@@ -408,7 +408,7 @@ onBeforeUnmount(() => {
   height: 208px;
   border-radius: 18px;
   overflow: hidden;
-  box-shadow: 0 20px 40px rgba(0, 0, 0, 0.45), 0 0 0 1px rgba(255, 255, 255, 0.06);
+  box-shadow: 0 20px 40px rgba(0, 0, 0, 0.45), 0 0 0 1px var(--surface-4);
 }
 
 .hero-body {
@@ -452,7 +452,7 @@ onBeforeUnmount(() => {
 .badge.version {
   color: var(--text);
   border-color: var(--border-strong);
-  background: rgba(255, 255, 255, 0.06);
+  background: var(--surface-4);
   letter-spacing: 0.01em;
 }
 
@@ -502,7 +502,7 @@ onBeforeUnmount(() => {
 .count {
   font-size: 11px;
   color: var(--muted);
-  background: rgba(255, 255, 255, 0.05);
+  background: var(--surface-4);
   padding: 3px 8px;
   border-radius: 999px;
 }
@@ -520,7 +520,7 @@ onBeforeUnmount(() => {
 }
 
 .tile {
-  background: linear-gradient(180deg, rgba(24, 32, 42, 0.92), rgba(15, 21, 29, 0.92));
+  background: linear-gradient(180deg, var(--dialog-a), var(--dialog-b));
   border: 1px solid var(--border);
   border-radius: var(--radius);
   overflow: hidden;
@@ -570,7 +570,7 @@ onBeforeUnmount(() => {
 
 .play-btn.stop {
   background: var(--danger);
-  color: #2a0606;
+  color: var(--accent-ink);
   box-shadow: 0 12px 26px rgba(255, 111, 111, 0.3);
 }
 

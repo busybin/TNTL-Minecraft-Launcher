@@ -25,6 +25,7 @@ const props = defineProps<{
 const emit = defineEmits<{ refresh: []; settings: [LauncherSettings] }>();
 
 const local = ref<LauncherSettings>({ ...props.settings });
+const THEMES = ["dark", "light", "system"] as const;
 const savingSettings = ref(false);
 const settingsStatus = ref<string | null>(null);
 const storageInstance = ref<string | null>(props.instances[0]?.name ?? null);
@@ -44,8 +45,8 @@ async function saveSettings() {
   settingsStatus.value = null;
   try {
     const saved = await api.saveLauncherSettings({
+      ...local.value,
       concurrency: Math.min(32, Math.max(1, Math.round(Number(local.value.concurrency) || 8))),
-      hide_on_launch: local.value.hide_on_launch,
     });
     local.value = saved;
     emit("settings", saved);
@@ -55,6 +56,35 @@ async function saveSettings() {
   } finally {
     savingSettings.value = false;
   }
+}
+
+const backgroundBusy = ref(false);
+
+const backgroundName = computed(() => {
+  const path = local.value.background;
+  if (!path) return t("settings.noBackground");
+  return path.split(/[\\/]/).pop() ?? path;
+});
+
+async function applyTheme(theme: string) {
+  local.value.theme = theme;
+  await saveSettings();
+}
+
+async function chooseBackground() {
+  const path = await api.pickFile(t("settings.background"), ["png", "jpg", "jpeg", "webp", "gif"]);
+  if (!path) return;
+  backgroundBusy.value = true;
+  local.value.background = path;
+  await saveSettings();
+  backgroundBusy.value = false;
+}
+
+async function clearBackground() {
+  backgroundBusy.value = true;
+  local.value.background = null;
+  await saveSettings();
+  backgroundBusy.value = false;
 }
 
 async function loadUsage() {
@@ -197,6 +227,49 @@ async function copyRoot() {
 
     <section class="card panel">
       <header>
+        <span class="chip"><Icon name="image" :size="16" /></span>
+        <div>
+          <h2>{{ t("settings.appearance") }}</h2>
+          <p>{{ t("settings.appearanceHint") }}</p>
+        </div>
+      </header>
+
+      <div class="setting-row">
+        <div class="setting-label">
+          <strong>{{ t("settings.theme") }}</strong>
+          <small>{{ t("settings.themeHint") }}</small>
+        </div>
+        <div class="segmented compact">
+          <button
+            v-for="entry in THEMES"
+            :key="entry"
+            :class="{ active: local.theme === entry }"
+            @click="applyTheme(entry)"
+          >
+            {{ t(`settings.theme${entry[0].toUpperCase()}${entry.slice(1)}`) }}
+          </button>
+        </div>
+      </div>
+
+      <div class="setting-row">
+        <div class="setting-label">
+          <strong>{{ t("settings.background") }}</strong>
+          <small class="mono background-name" :title="local.background ?? ''">{{ backgroundName }}</small>
+        </div>
+        <div class="row-actions">
+          <button class="ghost small" :disabled="backgroundBusy" @click="chooseBackground">
+            <Icon name="image" :size="13" /> {{ t("settings.chooseBackground") }}
+          </button>
+          <button v-if="local.background" class="ghost small" :disabled="backgroundBusy" @click="clearBackground">
+            <Icon name="trash" :size="13" /> {{ t("settings.clearBackground") }}
+          </button>
+        </div>
+      </div>
+      <p class="hint">{{ t("settings.backgroundHint") }}</p>
+    </section>
+
+    <section class="card panel">
+      <header>
         <span class="chip"><Icon name="settings" :size="16" /></span>
         <div>
           <h2>{{ t("settings.launcher") }}</h2>
@@ -223,6 +296,20 @@ async function copyRoot() {
           @click="local.hide_on_launch = !local.hide_on_launch"
         >
           {{ local.hide_on_launch ? t("editor.enabled") : t("editor.disabled") }}
+        </button>
+      </div>
+
+      <div class="setting-row">
+        <div class="setting-label">
+          <strong>{{ t("settings.quitOnLaunch") }}</strong>
+          <small>{{ t("settings.quitOnLaunchHint") }}</small>
+        </div>
+        <button
+          class="toggle-btn"
+          :class="{ on: local.quit_on_launch }"
+          @click="local.quit_on_launch = !local.quit_on_launch"
+        >
+          {{ local.quit_on_launch ? t("editor.enabled") : t("editor.disabled") }}
         </button>
       </div>
 
@@ -426,7 +513,7 @@ header p {
   gap: 10px;
   padding: 10px 12px;
   border-radius: 12px;
-  background: rgba(6, 9, 13, 0.6);
+  background: var(--field);
   border: 1px solid var(--border);
 }
 
@@ -450,7 +537,7 @@ header p {
 }
 
 code {
-  background: rgba(255, 255, 255, 0.05);
+  background: var(--surface-4);
   padding: 1px 5px;
   border-radius: 5px;
   font-size: 11px;
@@ -468,7 +555,7 @@ code {
   gap: 12px;
   padding: 10px 12px;
   border-radius: 12px;
-  background: rgba(255, 255, 255, 0.02);
+  background: var(--surface-1);
   border: 1px solid var(--border);
 }
 
@@ -494,7 +581,7 @@ code {
   gap: 10px;
   padding: 14px;
   border-radius: 12px;
-  background: rgba(255, 255, 255, 0.02);
+  background: var(--surface-1);
   border: 1px solid var(--border);
 }
 
@@ -530,7 +617,7 @@ code {
   padding: 12px;
   border-radius: 12px;
   border: 1px solid var(--border);
-  background: rgba(6, 9, 13, 0.5);
+  background: var(--field-soft);
 }
 
 .progress-head {
@@ -544,7 +631,7 @@ code {
 .bar {
   height: 6px;
   border-radius: 999px;
-  background: rgba(255, 255, 255, 0.08);
+  background: var(--surface-5);
   overflow: hidden;
 }
 
@@ -602,7 +689,7 @@ code {
   gap: 6px;
   padding: 4px;
   border-radius: 11px;
-  background: rgba(6, 9, 13, 0.6);
+  background: var(--field);
   border: 1px solid var(--border);
 }
 
@@ -634,7 +721,7 @@ code {
   gap: 4px;
   padding: 12px;
   border-radius: 12px;
-  background: rgba(255, 255, 255, 0.02);
+  background: var(--surface-1);
   border: 1px solid var(--border);
 }
 
@@ -655,7 +742,7 @@ code {
   gap: 14px;
   padding: 10px 12px;
   border-radius: 12px;
-  background: rgba(255, 255, 255, 0.02);
+  background: var(--surface-1);
   border: 1px solid var(--border);
 }
 
@@ -687,13 +774,37 @@ code {
   border-radius: 999px;
   font-size: 11px;
   color: var(--muted);
-  background: rgba(255, 255, 255, 0.04);
+  background: var(--surface-3);
 }
 
 .toggle-btn.on {
   color: var(--accent);
   border-color: rgba(92, 224, 140, 0.4);
   background: rgba(92, 224, 140, 0.12);
+}
+
+.segmented.compact {
+  flex: none;
+  padding: 3px;
+}
+
+.segmented.compact button {
+  flex: none;
+  padding: 5px 10px;
+  font-size: 11.5px;
+}
+
+.row-actions {
+  display: flex;
+  gap: 6px;
+  flex: none;
+}
+
+.background-name {
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .setting-actions {

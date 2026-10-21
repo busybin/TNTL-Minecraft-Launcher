@@ -405,7 +405,7 @@ onUnmounted(() => unlisteners.forEach((unlisten) => unlisten()));
   gap: 8px;
   flex: 1;
   max-width: 320px;
-  background: rgba(6, 9, 13, 0.72);
+  background: var(--field-strong);
   border: 1px solid var(--border);
   border-radius: 10px;
   padding: 0 12px;
@@ -432,7 +432,7 @@ onUnmounted(() => unlisteners.forEach((unlisten) => unlisten()));
   display: inline-flex;
   padding: 3px;
   gap: 2px;
-  background: rgba(255, 255, 255, 0.04);
+  background: var(--surface-3);
   border: 1px solid var(--border);
   border-radius: 10px;
 }
@@ -447,7 +447,7 @@ onUnmounted(() => unlisteners.forEach((unlisten) => unlisten()));
 }
 
 .segmented button:hover:not(:disabled) {
-  background: rgba(255, 255, 255, 0.05);
+  background: var(--surface-4);
 }
 
 .segmented button.active {
@@ -460,7 +460,7 @@ onUnmounted(() => unlisteners.forEach((unlisten) => unlisten()));
   margin-left: auto;
   font-size: 11.5px;
   color: var(--muted);
-  background: rgba(255, 255, 255, 0.05);
+  background: var(--surface-4);
   padding: 4px 10px;
   border-radius: 999px;
 }
@@ -470,7 +470,7 @@ onUnmounted(() => unlisteners.forEach((unlisten) => unlisten()));
   min-height: 0;
   border: 1px solid var(--border);
   border-radius: var(--radius);
-  background: rgba(12, 17, 23, 0.62);
+  background: var(--row-bg);
   overflow-y: auto;
 }
 
@@ -486,7 +486,7 @@ onUnmounted(() => unlisteners.forEach((unlisten) => unlisten()));
   background: transparent;
   text-align: left;
   color: var(--text);
-  border-bottom: 1px solid rgba(255, 255, 255, 0.04);
+  border-bottom: 1px solid var(--surface-3);
 }
 
 .row:last-child {
@@ -494,7 +494,7 @@ onUnmounted(() => unlisteners.forEach((unlisten) => unlisten()));
 }
 
 .row:hover:not(:disabled) {
-  background: rgba(255, 255, 255, 0.035);
+  background: var(--surface-3);
 }
 
 .row.selected {
@@ -567,7 +567,7 @@ onUnmounted(() => unlisteners.forEach((unlisten) => unlisten()));
 .sk-date {
   height: 12px;
   border-radius: 6px;
-  background: linear-gradient(90deg, rgba(255, 255, 255, 0.05), rgba(255, 255, 255, 0.12), rgba(255, 255, 255, 0.05));
+  background: linear-gradient(90deg, var(--surface-4), var(--surface-6), var(--surface-4));
   background-size: 200% 100%;
   animation: shimmer 1.2s linear infinite;
 }
@@ -660,7 +660,7 @@ onUnmounted(() => unlisteners.forEach((unlisten) => unlisten()));
   padding: 10px;
   border-radius: 12px;
   border: 1px solid var(--border);
-  background: rgba(255, 255, 255, 0.02);
+  background: var(--surface-1);
 }
 
 .switch input {
@@ -674,7 +674,7 @@ onUnmounted(() => unlisteners.forEach((unlisten) => unlisten()));
   width: 34px;
   height: 20px;
   border-radius: 999px;
-  background: rgba(255, 255, 255, 0.12);
+  background: var(--surface-6);
   transition: background 140ms ease;
   flex: none;
 }
@@ -686,7 +686,7 @@ onUnmounted(() => unlisteners.forEach((unlisten) => unlisten()));
   width: 14px;
   height: 14px;
   border-radius: 50%;
-  background: #cbd5e1;
+  background: var(--knob);
   transition: transform 140ms ease, background 140ms ease;
 }
 
@@ -730,7 +730,7 @@ onUnmounted(() => unlisteners.forEach((unlisten) => unlisten()));
   padding: 12px;
   border-radius: 12px;
   border: 1px solid var(--border);
-  background: rgba(6, 9, 13, 0.5);
+  background: var(--field-soft);
 }
 
 .progress-head {
@@ -744,7 +744,7 @@ onUnmounted(() => unlisteners.forEach((unlisten) => unlisten()));
 .bar {
   height: 6px;
   border-radius: 999px;
-  background: rgba(255, 255, 255, 0.08);
+  background: var(--surface-5);
   overflow: hidden;
 }
 
@@ -800,9 +800,9 @@ onUnmounted(() => unlisteners.forEach((unlisten) => unlisten()));
   display: flex;
   align-items: flex-start;
   gap: 8px;
-  background: rgba(24, 42, 30, 0.7);
+  background: var(--ok-banner-bg);
   border: 1px solid rgba(92, 224, 140, 0.28);
-  color: #b8f5cd;
+  color: var(--ok-banner-text);
   border-radius: 12px;
   padding: 10px 12px;
   font-size: 11.5px;

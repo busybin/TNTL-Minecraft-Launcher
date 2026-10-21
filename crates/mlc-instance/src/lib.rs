@@ -13,6 +13,7 @@ use thiserror::Error;
 pub mod archive;
 pub mod content;
 pub mod crashes;
+pub mod datapacks;
 pub mod mods;
 pub mod nbt;
 pub mod screenshots;

@@ -7,6 +7,7 @@ import {
   imageUrl,
   type ContentFile,
   type CrashReport,
+  type DatapackInfo,
   type InstanceConfig,
   type JavaView,
   type ModInfo,
@@ -27,7 +28,7 @@ import UpdateList from "../components/UpdateList.vue";
 import ModrinthDialog from "./ModrinthDialog.vue";
 import { t } from "../i18n";
 
-const props = defineProps<{ name: string; modpack?: string | null }>();
+const props = defineProps<{ name: string; modpack?: string | null; running?: boolean }>();
 const emit = defineEmits<{ close: []; saved: []; duplicated: [name: string] }>();
 
 const config = ref<InstanceConfig | null>(null);
@@ -44,6 +45,10 @@ const resourcePacks = ref<ContentFile[]>([]);
 const shaders = ref<ContentFile[]>([]);
 const shaderToggle = ref(false);
 const worlds = ref<WorldInfo[]>([]);
+const datapacks = ref<DatapackInfo[]>([]);
+const datapackWorld = ref<string | null>(null);
+const datapackBusy = ref<string | null>(null);
+const datapackStatus = ref<string | null>(null);
 const worldBackups = ref<WorldBackup[]>([]);
 const worldBusy = ref<string | null>(null);
 const worldStatus = ref<string | null>(null);
@@ -364,9 +369,87 @@ async function reloadWorlds() {
   try {
     worlds.value = await api.listWorlds(instance);
     worldBackups.value = await api.listWorldBackups(instance);
+    if (!datapackWorld.value || !worlds.value.some((world) => world.dir === datapackWorld.value)) {
+      datapackWorld.value = worlds.value[0]?.dir ?? null;
+    }
+    await reloadDatapacks();
   } catch (cause) {
     error.value = String(cause);
   }
+}
+
+async function reloadDatapacks() {
+  const instance = config.value?.name ?? props.name;
+  const world = datapackWorld.value;
+  if (!world) {
+    datapacks.value = [];
+    return;
+  }
+  try {
+    datapacks.value = await api.listDatapacks(instance, world);
+  } catch (cause) {
+    error.value = String(cause);
+  }
+}
+
+async function toggleDatapack(pack: DatapackInfo) {
+  if (!datapackWorld.value) return;
+  datapackBusy.value = pack.name;
+  datapackStatus.value = null;
+  try {
+    datapacks.value = await api.setDatapackEnabled(
+      config.value?.name ?? props.name,
+      datapackWorld.value,
+      pack.name,
+      !pack.enabled,
+    );
+  } catch (cause) {
+    error.value = String(cause);
+  } finally {
+    datapackBusy.value = null;
+  }
+}
+
+async function addDatapack() {
+  if (!datapackWorld.value) return;
+  const path = await api.pickFile(t("editor.addDatapack"), ["zip"]);
+  if (!path) return;
+  datapackBusy.value = "add";
+  datapackStatus.value = null;
+  try {
+    datapacks.value = await api.addDatapack(config.value?.name ?? props.name, datapackWorld.value, path);
+    datapackStatus.value = t("editor.datapackAdded", { file: path.split(/[\\/]/).pop() ?? path });
+  } catch (cause) {
+    error.value = String(cause);
+  } finally {
+    datapackBusy.value = null;
+  }
+}
+
+async function deleteDatapack(pack: DatapackInfo) {
+  if (!datapackWorld.value) return;
+  if (!window.confirm(t("editor.datapackDeleteConfirm", { file: pack.name }))) return;
+  datapackBusy.value = pack.name;
+  datapackStatus.value = null;
+  try {
+    datapacks.value = await api.deleteDatapack(
+      config.value?.name ?? props.name,
+      datapackWorld.value,
+      pack.name,
+    );
+  } catch (cause) {
+    error.value = String(cause);
+  } finally {
+    datapackBusy.value = null;
+  }
+}
+
+function openDatapacks() {
+  const gameDir = config.value?.game_dir;
+  if (!gameDir || !datapackWorld.value) return;
+  api
+    .openPath(`${gameDir}/saves/${datapackWorld.value}`)
+    .catch((cause) => (error.value = String(cause)));
 }
 
 function worldPlayed(world: WorldInfo): string {
@@ -545,6 +628,7 @@ async function applyUpdates(kind: ProjectKind, files: string[]) {
 }
 
 async function toggleMod(mod: ModInfo) {
+  if (props.running) return;
   toggling.value = mod.file;
   error.value = null;
   try {
@@ -557,6 +641,7 @@ async function toggleMod(mod: ModInfo) {
 }
 
 async function toggleContent(kind: "resourcepack" | "shader", file: ContentFile) {
+  if (props.running) return;
   togglingContent.value = file.file;
   error.value = null;
   try {
@@ -621,7 +706,7 @@ function positiveInt(value: unknown, min: number, max: number): number | null {
 }
 
 async function save() {
-  if (!config.value) return;
+  if (!config.value || props.running) return;
   saving.value = true;
   error.value = null;
   try {
@@ -666,6 +751,7 @@ async function save() {
       </header>
 
       <p v-if="error" class="error">{{ error }}</p>
+      <p v-if="running" class="warn-note"><Icon name="alert" :size="15" />{{ t("editor.runningLocked") }}</p>
 
       <div v-if="config" class="body scroll">
         <div v-if="modpack" class="group">
@@ -873,6 +959,58 @@ async function save() {
               </li>
             </ul>
           </template>
+        </div>
+
+        <div class="group">
+          <div class="group-head">
+            <h3>{{ t("editor.datapacks") }} <span v-if="datapacks.length" class="count">{{ datapacks.length }}</span></h3>
+            <button class="ghost small" :disabled="datapackBusy !== null || running || !datapackWorld" @click="addDatapack">
+              <Icon name="plus" :size="13" />
+              {{ datapackBusy === "add" ? t("editor.working") : t("editor.addDatapack") }}
+            </button>
+            <button class="ghost small" :disabled="!datapackWorld" @click="openDatapacks">
+              <Icon name="folder" :size="13" /> {{ t("editor.openFolder") }}
+            </button>
+          </div>
+          <p class="hint">{{ t("editor.datapacksHint") }}</p>
+          <p v-if="!worlds.length" class="mods-empty">{{ t("editor.noWorldDatapacks") }}</p>
+          <template v-else>
+            <label class="field-row">
+              <span class="hint">{{ t("editor.datapackWorld") }}</span>
+              <select v-model="datapackWorld" @change="reloadDatapacks">
+                <option v-for="world in worlds" :key="world.dir" :value="world.dir">{{ world.name }}</option>
+              </select>
+            </label>
+            <p v-if="!datapacks.length" class="mods-empty">{{ t("editor.noDatapacks") }}</p>
+            <ul v-else class="mods">
+              <li v-for="pack in datapacks" :key="pack.name" :class="{ off: !pack.enabled }">
+                <div class="mod-text">
+                  <strong>{{ pack.name }}</strong>
+                  <small class="mono">
+                    {{ formatBytes(pack.bytes) }}
+                    <template v-if="pack.folder"> · {{ t("editor.folderPack") }}</template>
+                  </small>
+                </div>
+                <button
+                  class="toggle"
+                  :class="{ on: pack.enabled }"
+                  :disabled="datapackBusy !== null || running"
+                  @click="toggleDatapack(pack)"
+                >
+                  {{ pack.enabled ? t("editor.enabled") : t("editor.disabled") }}
+                </button>
+                <button
+                  class="icon danger"
+                  :title="t('action.delete')"
+                  :disabled="datapackBusy !== null || running"
+                  @click="deleteDatapack(pack)"
+                >
+                  <Icon name="trash" :size="14" />
+                </button>
+              </li>
+            </ul>
+          </template>
+          <p v-if="datapackStatus" class="hint">{{ datapackStatus }}</p>
         </div>
 
         <div class="group">
@@ -1102,7 +1240,7 @@ async function save() {
           {{ exporting ? t("editor.working") : t("editor.export") }}
         </button>
         <button class="ghost" @click="$emit('close')">{{ t("action.cancel") }}</button>
-        <button class="primary" :disabled="saving || !config" @click="save">
+        <button class="primary" :disabled="saving || !config || running" @click="save">
           {{ saving ? t("editor.saving") : t("editor.save") }}
         </button>
       </footer>
@@ -1122,7 +1260,7 @@ async function save() {
 .overlay {
   position: fixed;
   inset: 0;
-  background: rgba(4, 6, 9, 0.66);
+  background: var(--overlay);
   backdrop-filter: blur(6px);
   display: grid;
   place-items: center;
@@ -1135,7 +1273,7 @@ async function save() {
   max-height: 100%;
   display: flex;
   flex-direction: column;
-  background: linear-gradient(180deg, rgba(24, 32, 42, 0.98), rgba(15, 21, 29, 0.98));
+  background: linear-gradient(180deg, var(--dialog-a), var(--dialog-b));
   border: 1px solid var(--border-strong);
   border-radius: 18px;
   box-shadow: 0 30px 80px rgba(0, 0, 0, 0.6);
@@ -1226,6 +1364,19 @@ textarea {
   font-family: var(--mono);
   font-size: 12px;
   resize: vertical;
+}
+
+.warn-note {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 18px;
+  font-size: 12px;
+  color: var(--warning);
+  background: rgba(255, 200, 87, 0.08);
+  border: 1px solid rgba(255, 200, 87, 0.22);
+  border-radius: 12px;
+  padding: 10px 12px;
 }
 
 .hint {
@@ -1323,7 +1474,7 @@ textarea {
   padding: 8px 10px;
   border: 1px solid var(--border);
   border-radius: 10px;
-  background: rgba(8, 12, 17, 0.55);
+  background: var(--row-bg);
 }
 
 .mods li.off {
@@ -1354,7 +1505,7 @@ textarea {
   margin-left: auto;
   flex: none;
   border: 1px solid var(--border);
-  background: rgba(255, 255, 255, 0.04);
+  background: var(--surface-3);
   color: var(--muted);
   border-radius: 999px;
   font-size: 11px;
@@ -1373,7 +1524,7 @@ footer {
   gap: 8px;
   padding: 14px 18px;
   border-top: 1px solid var(--border);
-  background: rgba(255, 255, 255, 0.015);
+  background: var(--surface-1);
 }
 
 footer .ghost:first-child {
@@ -1431,7 +1582,7 @@ footer .ghost:first-child {
   display: grid;
   place-items: center;
   color: var(--muted);
-  background: rgba(255, 255, 255, 0.04);
+  background: var(--surface-3);
   border: 1px solid var(--border);
 }
 
