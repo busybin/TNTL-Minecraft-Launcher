@@ -52,6 +52,54 @@ export interface Bootstrap {
   java: JavaView[];
 }
 
+export interface ModSearchHit {
+  project_id: string;
+  slug: string;
+  title: string;
+  description: string;
+  author: string;
+  categories: string[];
+  downloads: number;
+  icon_url: string | null;
+  client_side: string;
+  server_side: string;
+  installed: boolean;
+}
+
+export interface ModSearchPage {
+  game_version: string;
+  loader: string;
+  hits: ModSearchHit[];
+  total_hits: number;
+  offset: number;
+  limit: number;
+}
+
+export interface InstalledMod {
+  project_id: string;
+  slug: string;
+  title: string;
+  version: string;
+  file: string;
+  bytes: number;
+  dependency: boolean;
+  skipped: boolean;
+}
+
+export type ModProgress =
+  | { stage: "resolving"; project: string }
+  | { stage: "downloading"; project: string; file: string; done: number; total: number | null }
+  | {
+      stage: "installed";
+      project: string;
+      title: string;
+      file: string;
+      version: string;
+      bytes: number;
+      dependency: boolean;
+    }
+  | { stage: "skipped"; project: string; title: string; dependency: boolean };
+
 /** Mirrors `mlc_instance::Instance`. */
 export interface InstanceConfig {
   name: string;
@@ -121,6 +169,10 @@ export const api = {
   listMods: (name: string) => invoke<ModInfo[]>("list_mods", { name }),
   setModEnabled: (name: string, file: string, enabled: boolean) =>
     invoke<ModInfo[]>("set_mod_enabled", { name, file, enabled }),
+  searchMods: (instance: string, query: string, limit: number, offset: number) =>
+    invoke<ModSearchPage>("search_mods", { instance, query, limit, offset }),
+  installMods: (instance: string, projects: string[]) =>
+    invoke<InstalledMod[]>("install_mods", { instance, projects }),
   launchInstance: (name: string) => invoke<number>("launch_instance", { name }),
   stopGame: () => invoke<boolean>("stop_game"),
   runningInstance: () => invoke<string | null>("running_instance"),
@@ -139,6 +191,8 @@ export const events = {
   onInstallFailed: (handler: (payload: string) => void) =>
     listen<string>("install-failed", (event) => handler(event.payload)),
   onGameLine: (handler: (line: string) => void) => listen<string>("game-line", (event) => handler(event.payload)),
+  onModProgress: (handler: (event: ModProgress) => void) =>
+    listen<ModProgress>("mod-progress", (event) => handler(event.payload)),
   onGameExit: (handler: (payload: GameExit) => void) =>
     listen<GameExit>("game-exit", (event) => handler(event.payload)),
 };

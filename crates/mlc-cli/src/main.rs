@@ -4,6 +4,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
 use mlc_launch::{CrashKind, LaunchOptions};
+use mlc_modrinth::{Filter, InstallEvent as ModEvent, Modrinth};
 use mlc_resolve::{LaunchPlan, MissingKind, VerifyMode};
 use mlc_source::{InstallEvent, LoaderKind, endpoints};
 
@@ -112,6 +113,33 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// Search Modrinth for mods that fit an instance.
+    Search {
+        query: String,
+        /// Instance whose game version and loader filter the results.
+        #[arg(long)]
+        instance: Option<String>,
+        /// Game version, when no instance is given.
+        #[arg(long)]
+        version: Option<String>,
+        /// Loader key, when no instance is given: `fabric`, `quilt`, `forge` or `neoforge`.
+        #[arg(long)]
+        loader: Option<String>,
+        #[arg(long, default_value_t = 20)]
+        limit: u32,
+        #[arg(long, default_value_t = 0)]
+        offset: u32,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Install a Modrinth project and its required dependencies into an instance.
+    Add {
+        /// Project id or slug.
+        project: String,
+        instance: String,
+        #[arg(long)]
+        json: bool,
+    },
     /// Show environment and installation information.
     Doctor,
 }
@@ -168,6 +196,31 @@ fn run(cli: Cli) -> Result<i32> {
             enable,
             json,
         } => cmd_mods(&launcher, &instance, disable, enable, json),
+        Command::Search {
+            query,
+            instance,
+            version,
+            loader,
+            limit,
+            offset,
+            json,
+        } => cmd_search(
+            &launcher,
+            SearchArgs {
+                query: &query,
+                instance: instance.as_deref(),
+                version: version.as_deref(),
+                loader: loader.as_deref(),
+                limit,
+                offset,
+                json,
+            },
+        ),
+        Command::Add {
+            project,
+            instance,
+            json,
+        } => cmd_add(&launcher, &project, &instance, json),
         Command::Doctor => cmd_doctor(&launcher),
     }
 }
@@ -433,6 +486,79 @@ fn cmd_mods(
         println!("{state:<4} {:<28} {:<12} {}", entry.name, entry.version, entry.file);
     }
     Ok(0)
+}
+
+struct SearchArgs<'a> {
+    query: &'a str,
+    instance: Option<&'a str>,
+    version: Option<&'a str>,
+    loader: Option<&'a str>,
+    limit: u32,
+    offset: u32,
+    json: bool,
+}
+
+fn cmd_search(launcher: &Launcher, args: SearchArgs<'_>) -> Result<i32> {
+    let (game, loader, hits, total) = match args.instance {
+        Some(name) => {
+            let page = launcher.search_mods(name, args.query, args.limit, args.offset)?;
+            (page.game_version, page.loader, page.hits, page.total_hits)
+        }
+        None => {
+            let game = args
+                .version
+                .context("pass --instance, or both --version and --loader")?;
+            let loader = args.loader.context("pass --instance, or both --version and --loader")?;
+            let http = mlc_source::Http::new()?;
+            let page = Modrinth::new(&http).search(args.query, &Filter::new(game, loader), args.limit, args.offset)?;
+            (game.to_string(), loader.to_string(), page.hits, page.total_hits)
+        }
+    };
+    if args.json {
+        let body = serde_json::json!({
+            "game_version": game,
+            "loader": loader,
+            "total_hits": total,
+            "hits": hits,
+        });
+        println!("{}", serde_json::to_string_pretty(&body)?);
+        return Ok(0);
+    }
+    if hits.is_empty() {
+        println!("no mods found for {game} with {loader}");
+        return Ok(0);
+    }
+    println!("{total} results ({game} with {loader})");
+    for hit in hits {
+        println!("{:<28} {:>10}  {}", hit.slug, hit.downloads, hit.title);
+        if !hit.description.is_empty() {
+            println!("  {}", hit.description);
+        }
+    }
+    Ok(0)
+}
+
+fn cmd_add(launcher: &Launcher, project: &str, instance: &str, json: bool) -> Result<i32> {
+    let installed = launcher.install_mods(instance, &[project.to_string()], &|event| match event {
+        ModEvent::Resolving { project } => println!("resolving {project}"),
+        ModEvent::Installed {
+            title,
+            version,
+            file,
+            dependency,
+            ..
+        } => println!("installed {title} {version} ({file}, {})", role(dependency)),
+        ModEvent::Skipped { title, dependency, .. } => println!("already installed {title} ({})", role(dependency)),
+        ModEvent::Downloading { .. } => {}
+    })?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&installed)?);
+    }
+    Ok(0)
+}
+
+fn role(dependency: bool) -> &'static str {
+    if dependency { "dependency" } else { "mod" }
 }
 
 fn cmd_doctor(launcher: &Launcher) -> Result<i32> {

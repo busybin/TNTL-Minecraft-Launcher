@@ -11,6 +11,8 @@ pub const QUILT_META: &str = "https://meta.quiltmc.org/v3";
 /// Fallback maven repositories advertised by the loader profiles.
 pub const FABRIC_MAVEN: &str = "https://maven.fabricmc.net/";
 pub const QUILT_MAVEN: &str = "https://maven.quiltmc.org/repository/release/";
+/// Modrinth v2 API: project search, versions and files.
+pub const MODRINTH_API: &str = "https://api.modrinth.com/v2";
 pub const LAUNCHER_NAME: &str = "mc-launcher";
 
 pub fn user_agent() -> String {

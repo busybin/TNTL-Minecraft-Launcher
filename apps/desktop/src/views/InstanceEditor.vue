@@ -2,6 +2,7 @@
 import { onMounted, ref } from "vue";
 import { api, formatBytes, type InstanceConfig, type JavaView, type ModInfo } from "../api";
 import Icon from "../components/Icon.vue";
+import ModrinthDialog from "./ModrinthDialog.vue";
 
 const props = defineProps<{ name: string }>();
 const emit = defineEmits<{ close: []; saved: [] }>();
@@ -15,6 +16,7 @@ const gameArgs = ref("");
 const name = ref("");
 const mods = ref<ModInfo[]>([]);
 const toggling = ref<string | null>(null);
+const browsing = ref(false);
 
 onMounted(async () => {
   try {
@@ -29,6 +31,14 @@ onMounted(async () => {
     error.value = String(cause);
   }
 });
+
+async function reloadMods() {
+  try {
+    mods.value = await api.listMods(config.value?.name ?? props.name);
+  } catch (cause) {
+    error.value = String(cause);
+  }
+}
 
 async function toggleMod(mod: ModInfo) {
   toggling.value = mod.file;
@@ -134,9 +144,14 @@ async function save() {
         </div>
 
         <div class="group">
-          <h3>Mods <span v-if="mods.length" class="count">{{ mods.length }}</span></h3>
+          <div class="group-head">
+            <h3>Mods <span v-if="mods.length" class="count">{{ mods.length }}</span></h3>
+            <button class="ghost small" :disabled="!config" @click="browsing = true">
+              <Icon name="spark" :size="13" /> Browse Modrinth
+            </button>
+          </div>
           <p v-if="!mods.length" class="mods-empty">
-            No mods yet. Drop jars into the <span class="mono">mods</span> directory and reopen this dialog.
+            No mods yet. Drop jars into the <span class="mono">mods</span> directory, or install them from Modrinth.
           </p>
           <ul v-else class="mods">
             <li v-for="mod in mods" :key="mod.file" :class="{ off: !mod.enabled }">
@@ -168,6 +183,13 @@ async function save() {
         </button>
       </footer>
     </section>
+
+    <ModrinthDialog
+      v-if="browsing"
+      :instance="config?.name ?? name"
+      @close="browsing = false"
+      @installed="reloadMods"
+    />
   </div>
 </template>
 
@@ -295,6 +317,18 @@ textarea {
   margin-left: 6px;
   font-size: 10.5px;
   color: var(--muted-2);
+}
+
+.group-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.group-head .ghost {
+  margin-left: auto;
+  padding: 4px 10px;
+  font-size: 11px;
 }
 
 .mods-empty {

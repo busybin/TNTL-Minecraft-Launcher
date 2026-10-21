@@ -1,0 +1,381 @@
+<script setup lang="ts">
+import { onBeforeUnmount, onMounted, ref } from "vue";
+import {
+  api,
+  events,
+  formatBytes,
+  type ModProgress,
+  type ModSearchHit,
+  type UnlistenFn,
+} from "../api";
+import Icon from "../components/Icon.vue";
+
+const props = defineProps<{ instance: string }>();
+const emit = defineEmits<{ close: []; installed: [] }>();
+
+const query = ref("");
+const hits = ref<ModSearchHit[]>([]);
+const total = ref(0);
+const game = ref("");
+const loader = ref("");
+const searching = ref(false);
+const loadingMore = ref(false);
+const installing = ref<string | null>(null);
+const status = ref<string | null>(null);
+const error = ref<string | null>(null);
+let unlisten: UnlistenFn | null = null;
+
+onMounted(async () => {
+  unlisten = await events.onModProgress(onProgress);
+  await search(false);
+});
+
+onBeforeUnmount(() => unlisten?.());
+
+async function search(more: boolean) {
+  const offset = more ? hits.value.length : 0;
+  if (more) {
+    loadingMore.value = true;
+  } else {
+    searching.value = true;
+  }
+  error.value = null;
+  try {
+    const page = await api.searchMods(props.instance, query.value.trim(), 20, offset);
+    game.value = page.game_version;
+    loader.value = page.loader;
+    total.value = page.total_hits;
+    hits.value = more ? [...hits.value, ...page.hits] : page.hits;
+  } catch (cause) {
+    error.value = String(cause);
+  } finally {
+    searching.value = false;
+    loadingMore.value = false;
+  }
+}
+
+function onProgress(event: ModProgress) {
+  switch (event.stage) {
+    case "resolving":
+      status.value = `Resolving ${event.project}…`;
+      break;
+    case "downloading": {
+      const size = event.total
+        ? `${formatBytes(event.done)} / ${formatBytes(event.total)}`
+        : formatBytes(event.done);
+      status.value = `${event.project} · ${size}`;
+      break;
+    }
+    case "installed":
+      status.value = `Installed ${event.title} ${event.version}${event.dependency ? " (dependency)" : ""}`;
+      break;
+    case "skipped":
+      status.value = `Already installed: ${event.title}`;
+      break;
+  }
+}
+
+async function install(hit: ModSearchHit) {
+  installing.value = hit.slug;
+  error.value = null;
+  status.value = `Preparing ${hit.title}…`;
+  try {
+    const mods = await api.installMods(props.instance, [hit.project_id]);
+    const fresh = mods.filter((mod) => !mod.skipped).length;
+    status.value = fresh
+      ? `Installed ${fresh} file${fresh === 1 ? "" : "s"} for ${hit.title}`
+      : `${hit.title} is already installed`;
+    const entry = hits.value.find((item) => item.project_id === hit.project_id);
+    if (entry) entry.installed = true;
+    emit("installed");
+  } catch (cause) {
+    error.value = String(cause);
+  } finally {
+    installing.value = null;
+  }
+}
+
+function formatDownloads(value: number): string {
+  if (value >= 1_000_000) return `${(value / 1_000_000).toFixed(1)}M`;
+  if (value >= 1_000) return `${(value / 1_000).toFixed(1)}K`;
+  return String(value);
+}
+</script>
+
+<template>
+  <Teleport to="body">
+    <div class="overlay" @click.self="$emit('close')">
+      <section class="dialog">
+      <header>
+        <span class="chip"><Icon name="spark" :size="16" /></span>
+        <div class="head-text">
+          <h2>Modrinth</h2>
+          <p v-if="game">{{ game }} · {{ loader }} · {{ total }} mods</p>
+          <p v-else>Loading the catalogue</p>
+        </div>
+        <button class="icon" title="Close" @click="$emit('close')"><Icon name="close" /></button>
+      </header>
+
+      <form class="search" @submit.prevent="search(false)">
+        <span class="search-icon"><Icon name="search" :size="14" /></span>
+        <input
+          v-model="query"
+          spellcheck="false"
+          placeholder="Search mods, e.g. sodium or jei"
+          :disabled="searching || installing !== null"
+        />
+        <button class="ghost" type="submit" :disabled="searching || installing !== null">
+          {{ searching ? "Searching…" : "Search" }}
+        </button>
+      </form>
+
+      <p v-if="error" class="error">{{ error }}</p>
+
+      <div class="results">
+        <p v-if="searching && !hits.length" class="empty">Searching Modrinth…</p>
+        <p v-else-if="!hits.length" class="empty">No mods match this search.</p>
+        <ul v-else>
+          <li v-for="hit in hits" :key="hit.project_id">
+            <img v-if="hit.icon_url" :src="hit.icon_url" alt="" loading="lazy" />
+            <span v-else class="fallback"><Icon name="cube" :size="18" /></span>
+            <div class="text">
+              <div class="title-line">
+                <strong>{{ hit.title }}</strong>
+                <small>by {{ hit.author }} · {{ formatDownloads(hit.downloads) }} downloads</small>
+              </div>
+              <p>{{ hit.description }}</p>
+            </div>
+            <button
+              class="primary small"
+              :disabled="installing !== null || hit.installed"
+              @click="install(hit)"
+            >
+              {{ hit.installed ? "Installed" : installing === hit.slug ? "Installing…" : "Install" }}
+            </button>
+          </li>
+        </ul>
+        <button
+          v-if="hits.length < total"
+          class="ghost more"
+          :disabled="loadingMore || installing !== null"
+          @click="search(true)"
+        >
+          {{ loadingMore ? "Loading…" : "Load more" }}
+        </button>
+      </div>
+
+      <footer>
+        <span v-if="status" class="status">{{ status }}</span>
+        <button class="ghost" @click="$emit('close')">Close</button>
+      </footer>
+      </section>
+    </div>
+  </Teleport>
+</template>
+
+<style scoped>
+.overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 30;
+  display: grid;
+  place-items: center;
+  padding: 28px;
+  background: rgba(3, 6, 9, 0.7);
+  backdrop-filter: blur(3px);
+}
+
+.dialog {
+  width: min(760px, 100%);
+  max-height: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 18px 20px 14px;
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  background: linear-gradient(180deg, rgba(17, 23, 30, 0.99), rgba(10, 14, 19, 0.99));
+  box-shadow: 0 30px 70px rgba(0, 0, 0, 0.55);
+}
+
+header {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.chip {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+  color: var(--accent);
+  background: rgba(92, 224, 140, 0.12);
+  border: 1px solid rgba(92, 224, 140, 0.24);
+}
+
+.head-text {
+  min-width: 0;
+}
+
+.head-text h2 {
+  margin: 0;
+  font-size: 16px;
+}
+
+.head-text p {
+  margin: 2px 0 0;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+header .icon {
+  margin-left: auto;
+}
+
+.search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 6px 6px 12px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: rgba(8, 12, 17, 0.6);
+}
+
+.search-icon {
+  display: grid;
+  place-items: center;
+  color: var(--muted-2);
+}
+
+.search input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  padding: 6px 0;
+}
+
+.results {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  overflow-y: auto;
+}
+
+.results ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.results li {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: rgba(8, 12, 17, 0.55);
+}
+
+.results img,
+.fallback {
+  flex: none;
+  width: 40px;
+  height: 40px;
+  border-radius: 9px;
+  object-fit: cover;
+  background: rgba(255, 255, 255, 0.05);
+}
+
+.fallback {
+  display: grid;
+  place-items: center;
+  color: var(--muted-2);
+}
+
+.text {
+  min-width: 0;
+  flex: 1;
+}
+
+.title-line {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+
+.title-line strong {
+  font-size: 13px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.title-line small {
+  font-size: 10.5px;
+  color: var(--muted-2);
+  white-space: nowrap;
+}
+
+.text p {
+  margin: 3px 0 0;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--muted);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.primary.small {
+  flex: none;
+  padding: 6px 14px;
+  font-size: 11.5px;
+}
+
+.empty {
+  margin: 0;
+  padding: 28px 0;
+  text-align: center;
+  font-size: 12px;
+  color: var(--muted-2);
+}
+
+.more {
+  align-self: center;
+  margin: 4px 0 2px;
+}
+
+footer {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+}
+
+.status {
+  flex: 1;
+  min-width: 0;
+  font-size: 11.5px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+footer .ghost {
+  margin-left: auto;
+}
+</style>

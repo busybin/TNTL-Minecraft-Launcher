@@ -12,7 +12,9 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 use mlc_instance::Instance;
 use mlc_java::JavaInstall;
-use mlc_model::{Environment, VersionJson};
+use mlc_model::{Environment, MavenName, VersionJson};
+use mlc_modrinth::{Filter, Modrinth, SearchHit};
+pub use mlc_modrinth::{InstallEvent as ModInstallEvent, InstalledMod};
 use mlc_resolve::{InstanceOptions, LaunchPlan, ResolveInput, VerifyMode, plan as build_plan};
 use mlc_source::endpoints;
 use mlc_source::{InstallEvent, InstallOptions, InstallReport, Installer, LoaderKind, LoaderVersion};
@@ -57,6 +59,25 @@ pub struct JavaView {
     pub major: u32,
     pub version: String,
     pub vendor: Option<String>,
+}
+
+/// Game version and mod loader an instance is built on.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VersionEnvironment {
+    pub game_version: String,
+    /// `fabric`, `quilt`, `forge`, `neoforge`, or `None` for vanilla.
+    pub loader: Option<String>,
+}
+
+/// One page of Modrinth search results, scoped to an instance.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ModSearchPage {
+    pub game_version: String,
+    pub loader: String,
+    pub hits: Vec<SearchHit>,
+    pub total_hits: u32,
+    pub offset: u32,
+    pub limit: u32,
 }
 
 /// What the install command needs to know. A loader install writes the
@@ -445,6 +466,76 @@ impl Launcher {
         Ok(mlc_instance::mods::scan(&dir)?)
     }
 
+    /// Game version and mod loader of an instance, derived from its version chain.
+    pub fn environment(&self, name: &str) -> Result<VersionEnvironment> {
+        let instance = self.load_instance(name)?;
+        let layout = instance.layout(&self.root);
+        let chain = self.load_chain(&layout, &instance.version_id)?;
+        Ok(environment_from_chain(&instance.version_id, &chain))
+    }
+
+    /// Search Modrinth for mods that fit the instance.
+    pub fn search_mods(&self, name: &str, query: &str, limit: u32, offset: u32) -> Result<ModSearchPage> {
+        let environment = self.environment(name)?;
+        let loader = environment
+            .loader
+            .clone()
+            .with_context(|| format!("instance {name} has no mod loader; install Fabric or Quilt first"))?;
+        let http = Http::new()?;
+        let mut page =
+            Modrinth::new(&http).search(query, &Filter::new(&environment.game_version, &loader), limit, offset)?;
+        let installed = self.installed_mod_ids(name)?;
+        for hit in &mut page.hits {
+            hit.installed = mlc_modrinth::matches_project(&hit.slug, &installed)
+                || mlc_modrinth::matches_project(&hit.project_id, &installed);
+        }
+        Ok(ModSearchPage {
+            game_version: environment.game_version,
+            loader,
+            hits: page.hits,
+            total_hits: page.total_hits,
+            offset: page.offset,
+            limit: page.limit,
+        })
+    }
+
+    /// Metadata ids of the mods already in the instance's `mods` directory.
+    fn installed_mod_ids(&self, name: &str) -> Result<Vec<String>> {
+        let instance = self.load_instance(name)?;
+        let dir = mlc_instance::mods::mods_dir(&instance.game_dir(&self.instance_dir(name)?));
+        Ok(mlc_instance::mods::scan(&dir)?
+            .into_iter()
+            .map(|module| module.id)
+            .collect())
+    }
+
+    /// Install projects (and their required dependencies) into the instance's
+    /// `mods` directory.
+    pub fn install_mods(
+        &self,
+        name: &str,
+        projects: &[String],
+        progress: &(dyn Fn(mlc_modrinth::InstallEvent) + Send + Sync),
+    ) -> Result<Vec<InstalledMod>> {
+        let instance = self.load_instance(name)?;
+        let environment = self.environment(name)?;
+        let loader = environment
+            .loader
+            .clone()
+            .with_context(|| format!("instance {name} has no mod loader; install Fabric or Quilt first"))?;
+        let mods_dir = mlc_instance::mods::mods_dir(&instance.game_dir(&self.instance_dir(name)?));
+        let installed = self.installed_mod_ids(name)?;
+        let http = Http::new()?;
+        let mods = Modrinth::new(&http).install(
+            &mods_dir,
+            projects,
+            &installed,
+            &Filter::new(&environment.game_version, loader),
+            &mut |event| progress(event),
+        )?;
+        Ok(mods)
+    }
+
     pub fn java_list(&self) -> Vec<JavaView> {
         mlc_java::discover()
             .into_iter()
@@ -456,6 +547,31 @@ impl Launcher {
             })
             .collect()
     }
+}
+
+/// Derive the game version and loader from a resolved version chain (child
+/// first, vanilla last).
+pub fn environment_from_chain(version_id: &str, chain: &[VersionJson]) -> VersionEnvironment {
+    let game_version = chain
+        .last()
+        .map(|version| version.id.clone())
+        .filter(|id| !id.is_empty())
+        .unwrap_or_else(|| version_id.to_string());
+    let loader = chain
+        .iter()
+        .flat_map(|version| version.libraries.iter())
+        .find_map(|library| {
+            let name = MavenName::parse(&library.name)?;
+            match (name.group.as_str(), name.artifact.as_str()) {
+                ("net.fabricmc", "fabric-loader") => Some("fabric"),
+                ("org.quiltmc", "quilt-loader") => Some("quilt"),
+                ("net.minecraftforge", "forge") => Some("forge"),
+                ("net.neoforged", "neoforge") => Some("neoforge"),
+                _ => None,
+            }
+            .map(str::to_string)
+        });
+    VersionEnvironment { game_version, loader }
 }
 
 /// Instance names become directory names, so they must stay boring.
@@ -536,6 +652,31 @@ mod tests {
     fn sanitizes_version_ids() {
         assert_eq!(sanitize_name("1.20.1"), "1.20.1");
         assert_eq!(sanitize_name("24w14a (test)"), "24w14a--test-");
+    }
+
+    fn version_with_library(id: &str, name: &str) -> VersionJson {
+        VersionJson {
+            id: id.to_string(),
+            libraries: vec![mlc_model::Library {
+                name: name.to_string(),
+                ..mlc_model::Library::default()
+            }],
+            ..VersionJson::default()
+        }
+    }
+
+    #[test]
+    fn detects_game_version_and_loader_from_the_chain() {
+        let vanilla = version_with_library("1.20.1", "com.mojang:authlib:4.0.43");
+        let fabric = version_with_library("fabric-loader-0.19.5-1.20.1", "net.fabricmc:fabric-loader:0.19.5");
+        let environment = environment_from_chain("fabric-loader-0.19.5-1.20.1", &[fabric, vanilla]);
+        assert_eq!(environment.game_version, "1.20.1");
+        assert_eq!(environment.loader.as_deref(), Some("fabric"));
+
+        let vanilla = version_with_library("1.20.1", "com.mojang:authlib:4.0.43");
+        let environment = environment_from_chain("1.20.1", &[vanilla]);
+        assert_eq!(environment.game_version, "1.20.1");
+        assert_eq!(environment.loader, None);
     }
 
     #[test]

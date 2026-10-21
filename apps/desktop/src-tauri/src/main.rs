@@ -6,7 +6,7 @@
 use std::path::PathBuf;
 use std::sync::Mutex;
 
-use mlc_app::{InstanceView, JavaView, Launcher, VersionView};
+use mlc_app::{InstanceView, InstalledMod, JavaView, Launcher, ModSearchPage, VersionView};
 use mlc_instance::Instance;
 use mlc_launch::{GameHandle, GameProcess, LaunchOptions};
 use mlc_resolve::{MissingKind, VerifyMode};
@@ -229,6 +229,43 @@ fn import_instance(
 }
 
 #[tauri::command]
+async fn search_mods(
+    state: State<'_, AppState>,
+    instance: String,
+    query: String,
+    limit: u32,
+    offset: u32,
+) -> Result<ModSearchPage, String> {
+    let launcher = state_launcher(&state);
+    tauri::async_runtime::spawn_blocking(move || {
+        launcher
+            .search_mods(&instance, &query, limit, offset)
+            .map_err(message)
+    })
+    .await
+    .map_err(message)?
+}
+
+#[tauri::command]
+async fn install_mods(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    instance: String,
+    projects: Vec<String>,
+) -> Result<Vec<InstalledMod>, String> {
+    let launcher = state_launcher(&state);
+    tauri::async_runtime::spawn_blocking(move || {
+        launcher
+            .install_mods(&instance, &projects, &|event| {
+                let _ = app.emit("mod-progress", event);
+            })
+            .map_err(message)
+    })
+    .await
+    .map_err(message)?
+}
+
+#[tauri::command]
 fn launch_instance(app: tauri::AppHandle, state: State<'_, AppState>, name: String) -> Result<u32, String> {
     let mut running = state.game.lock().unwrap_or_else(|poison| poison.into_inner());
     if let Some(game) = running.as_ref() {
@@ -392,6 +429,8 @@ fn main() {
             import_instance,
             list_mods,
             set_mod_enabled,
+            search_mods,
+            install_mods,
             launch_instance,
             stop_game,
             running_instance,

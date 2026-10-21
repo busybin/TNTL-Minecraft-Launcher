@@ -11,6 +11,7 @@ mlc-instance = { path = "../mlc-instance" }
 mlc-java = { path = "../mlc-java" }
 mlc-launch = { path = "../mlc-launch" }
 mlc-model = { path = "../mlc-model" }
+mlc-modrinth = { path = "../mlc-modrinth" }
 mlc-resolve = { path = "../mlc-resolve" }
 mlc-source = { path = "../mlc-source" }
 mlc-store = { path = "../mlc-store" }

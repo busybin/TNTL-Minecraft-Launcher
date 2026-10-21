@@ -779,6 +779,7 @@ dependencies = [
  "mlc-java",
  "mlc-launch",
  "mlc-model",
+ "mlc-modrinth",
  "mlc-resolve",
  "mlc-source",
  "mlc-store",
@@ -807,6 +808,7 @@ dependencies = [
  "mlc-java",
  "mlc-launch",
  "mlc-model",
+ "mlc-modrinth",
  "mlc-resolve",
  "mlc-source",
  "mlc-store",
@@ -854,6 +856,16 @@ dependencies = [
  "regex",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "mlc-modrinth"
+version = "0.0.0"
+dependencies = [
+ "mlc-source",
+ "serde",
+ "serde_json",
+ "thiserror",
 ]
 
 [[package]]
