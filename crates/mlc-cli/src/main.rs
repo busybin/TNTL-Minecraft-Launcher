@@ -247,6 +247,75 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// Write an instance directory as a portable `.zip` archive.
+    Archive {
+        instance: String,
+        /// Output file; defaults to `<instance>.zip`.
+        #[arg(long, short)]
+        output: Option<PathBuf>,
+    },
+    /// Register a `.zip` instance archive as a new instance.
+    ImportArchive {
+        archive: PathBuf,
+        /// Instance name; defaults to the archive's name.
+        #[arg(long)]
+        name: Option<String>,
+    },
+    /// List or edit the multiplayer server list.
+    Servers {
+        instance: String,
+        /// Add a server as `Name|host:port`.
+        #[arg(long, value_name = "NAME|ADDRESS")]
+        add: Option<String>,
+        /// Remove a server by its 0-based index.
+        #[arg(long)]
+        remove: Option<usize>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// List, show or delete crash reports.
+    Crashes {
+        instance: String,
+        /// Print one report.
+        #[arg(long, value_name = "FILE")]
+        show: Option<String>,
+        /// Delete one report.
+        #[arg(long, value_name = "FILE")]
+        delete: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// List or delete screenshots.
+    Screenshots {
+        instance: String,
+        #[arg(long, value_name = "FILE")]
+        delete: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show how much disk space an instance and the shared files use.
+    Disk { instance: String },
+    /// Remove logs, crash reports and extracted natives.
+    Cleanup {
+        instance: String,
+        /// Delete without asking.
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Change the library metadata of an instance.
+    Meta {
+        instance: String,
+        #[arg(long)]
+        group: Option<String>,
+        #[arg(long)]
+        notes: Option<String>,
+        /// Image used as the instance icon.
+        #[arg(long, value_name = "IMAGE")]
+        icon: Option<PathBuf>,
+        /// Remove the custom icon.
+        #[arg(long)]
+        clear_icon: bool,
+    },
     /// Show environment and installation information.
     Doctor,
 }
@@ -368,6 +437,30 @@ fn run(cli: Cli) -> Result<i32> {
             json,
         } => cmd_pack(&launcher, &instance, apply, version, json),
         Command::Modpack { path, name, json } => cmd_modpack(&launcher, &path, name, json),
+        Command::Archive { instance, output } => cmd_archive(&launcher, &instance, output),
+        Command::ImportArchive { archive, name } => cmd_import_archive(&launcher, &archive, name),
+        Command::Servers {
+            instance,
+            add,
+            remove,
+            json,
+        } => cmd_servers(&launcher, &instance, add, remove, json),
+        Command::Crashes {
+            instance,
+            show,
+            delete,
+            json,
+        } => cmd_crashes(&launcher, &instance, show, delete, json),
+        Command::Screenshots { instance, delete, json } => cmd_screenshots(&launcher, &instance, delete, json),
+        Command::Disk { instance } => cmd_disk(&launcher, &instance),
+        Command::Cleanup { instance, yes } => cmd_cleanup(&launcher, &instance, yes),
+        Command::Meta {
+            instance,
+            group,
+            notes,
+            icon,
+            clear_icon,
+        } => cmd_meta(&launcher, &instance, group, notes, icon, clear_icon),
         Command::Doctor => cmd_doctor(&launcher),
     }
 }
@@ -704,6 +797,199 @@ fn cmd_export(
         output.display(),
         report.files,
         human_bytes(report.bytes)
+    );
+    Ok(0)
+}
+
+fn cmd_archive(launcher: &Launcher, instance: &str, output: Option<PathBuf>) -> Result<i32> {
+    let output = output.unwrap_or_else(|| PathBuf::from(format!("{instance}.zip")));
+    let report = launcher.export_archive(instance, &output)?;
+    println!(
+        "exported {instance} to {} ({} files, {})",
+        report.path.display(),
+        report.files,
+        human_bytes(report.bytes)
+    );
+    Ok(0)
+}
+
+fn cmd_import_archive(launcher: &Launcher, archive: &Path, name: Option<String>) -> Result<i32> {
+    let name = name.unwrap_or_else(|| {
+        archive
+            .file_stem()
+            .map(|stem| stem.to_string_lossy().to_string())
+            .unwrap_or_else(|| "instance".to_string())
+    });
+    let name = mlc_app::sanitize_name(&name);
+    let instance = launcher.import_archive(archive, &name)?;
+    println!("imported {} as {}", archive.display(), instance.name);
+    Ok(0)
+}
+
+fn cmd_servers(
+    launcher: &Launcher,
+    instance: &str,
+    add: Option<String>,
+    remove: Option<usize>,
+    json: bool,
+) -> Result<i32> {
+    let mut servers = launcher.servers(instance)?;
+    let changed = add.is_some() || remove.is_some();
+    if let Some(spec) = add {
+        let (name, ip) = spec
+            .split_once('|')
+            .with_context(|| format!("expected `Name|host:port`, got {spec}"))?;
+        if ip.trim().is_empty() {
+            bail!("server address is empty");
+        }
+        servers.push(mlc_instance::servers::ServerEntry {
+            name: name.trim().to_string(),
+            ip: ip.trim().to_string(),
+            accept_textures: true,
+            index: None,
+        });
+    }
+    if let Some(index) = remove {
+        if index >= servers.len() {
+            bail!("there is no server at index {index}; use `mlc servers {instance}` to see the list");
+        }
+        servers.remove(index);
+    }
+    if changed {
+        servers = launcher.save_servers(instance, &servers)?;
+    }
+    if json {
+        println!("{}", serde_json::to_string_pretty(&servers)?);
+        return Ok(0);
+    }
+    if servers.is_empty() {
+        println!("no servers in {instance}");
+        return Ok(0);
+    }
+    for (index, server) in servers.iter().enumerate() {
+        println!("{index:>2}  {:<24} {}", server.name, server.ip);
+    }
+    Ok(0)
+}
+
+fn cmd_crashes(
+    launcher: &Launcher,
+    instance: &str,
+    show: Option<String>,
+    delete: Option<String>,
+    json: bool,
+) -> Result<i32> {
+    if let Some(file) = show {
+        println!("{}", launcher.read_crash_report(instance, &file)?);
+        return Ok(0);
+    }
+    if let Some(file) = delete {
+        launcher.delete_crash_report(instance, &file)?;
+        println!("deleted {file}");
+    }
+    let reports = launcher.crash_reports(instance)?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&reports)?);
+        return Ok(0);
+    }
+    if reports.is_empty() {
+        println!("no crash reports in {instance}");
+        return Ok(0);
+    }
+    for report in reports {
+        println!("{:>10}  {}", human_bytes(report.bytes), report.file);
+    }
+    Ok(0)
+}
+
+fn cmd_screenshots(launcher: &Launcher, instance: &str, delete: Option<String>, json: bool) -> Result<i32> {
+    if let Some(file) = delete {
+        launcher.delete_screenshot(instance, &file)?;
+        println!("deleted {file}");
+    }
+    let shots = launcher.screenshots(instance)?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&shots)?);
+        return Ok(0);
+    }
+    if shots.is_empty() {
+        println!("no screenshots in {instance}");
+        return Ok(0);
+    }
+    for shot in shots {
+        println!("{:>10}  {}", human_bytes(shot.bytes), shot.file);
+    }
+    Ok(0)
+}
+
+fn cmd_disk(launcher: &Launcher, instance: &str) -> Result<i32> {
+    let usage = launcher.disk_usage(instance)?;
+    for entry in &usage.entries {
+        println!(
+            "{:>10}  {:<20} {}",
+            human_bytes(entry.bytes),
+            entry.label,
+            entry.path.display()
+        );
+    }
+    println!("{:>10}  total", human_bytes(usage.total));
+    Ok(0)
+}
+
+fn cmd_cleanup(launcher: &Launcher, instance: &str, yes: bool) -> Result<i32> {
+    if !yes && !confirm(&format!("remove logs, crash reports and natives of {instance}?"))? {
+        println!("cancelled");
+        return Ok(0);
+    }
+    let report = launcher.cleanup(instance)?;
+    if report.removed.is_empty() {
+        println!("nothing to remove");
+    } else {
+        println!("removed {} ({})", report.removed.join(", "), human_bytes(report.bytes));
+    }
+    Ok(0)
+}
+
+fn cmd_meta(
+    launcher: &Launcher,
+    instance: &str,
+    group: Option<String>,
+    notes: Option<String>,
+    icon: Option<PathBuf>,
+    clear_icon: bool,
+) -> Result<i32> {
+    if let Some(icon) = &icon {
+        launcher.set_instance_icon(instance, icon)?;
+        println!("icon: {}", icon.display());
+    }
+    if clear_icon {
+        launcher.clear_instance_icon(instance)?;
+        println!("icon cleared");
+    }
+    if group.is_some() || notes.is_some() {
+        let mut config = launcher.load_instance(instance)?;
+        if let Some(group) = group {
+            config.group = Some(group).filter(|group| !group.trim().is_empty());
+        }
+        if let Some(notes) = notes {
+            config.notes = notes;
+        }
+        launcher.save_instance(&config)?;
+    }
+    let config = launcher.load_instance(instance)?;
+    println!("instance: {}", config.name);
+    println!("group:    {}", config.group.as_deref().unwrap_or("-"));
+    println!(
+        "notes:    {}",
+        if config.notes.is_empty() { "-" } else { &config.notes }
+    );
+    println!(
+        "icon:     {}",
+        config
+            .icon
+            .as_ref()
+            .map(|icon| icon.display().to_string())
+            .unwrap_or_else(|| "-".to_string())
     );
     Ok(0)
 }

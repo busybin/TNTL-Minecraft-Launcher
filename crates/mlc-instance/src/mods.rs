@@ -35,6 +35,9 @@ pub struct ModInfo {
     /// Required mod ids that no installed jar provides.
     #[serde(default)]
     pub missing_dependencies: Vec<String>,
+    /// Another installed jar declares the same mod id.
+    #[serde(default)]
+    pub duplicate: bool,
 }
 
 pub fn mods_dir(game_dir: &Path) -> PathBuf {
@@ -79,8 +82,18 @@ pub fn scan(dir: &Path) -> io::Result<Vec<ModInfo>> {
             size,
             file,
             missing_dependencies: Vec::new(),
+            duplicate: false,
         };
         mods.push((info, depends, provides));
+    }
+    let mut counts = std::collections::BTreeMap::new();
+    for (info, _, _) in &mods {
+        if info.enabled {
+            *counts.entry(info.id.clone()).or_insert(0usize) += 1;
+        }
+    }
+    for (info, _, _) in &mut mods {
+        info.duplicate = info.enabled && counts.get(&info.id).copied().unwrap_or(0) > 1;
     }
     let installed: Vec<String> = mods
         .iter()
@@ -344,30 +357,97 @@ fn parse_mods_toml(bytes: &[u8], loader: ModLoader) -> Metadata {
         ..Metadata::default()
     };
     let mut inside = false;
-    for line in text.lines() {
-        let line = line.trim();
-        if line.starts_with('[') {
-            inside = line == "[[mods]]";
+    let mut dependency: Option<Dependency> = None;
+    for raw in text.lines() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') {
             continue;
         }
-        if !inside {
+        if line.starts_with('[') {
+            if let Some(dep) = dependency.take() {
+                dep.push_into(&mut metadata.depends);
+            }
+            if line.starts_with("[[dependencies.") {
+                dependency = Some(Dependency::default());
+                inside = false;
+            } else {
+                inside = line == "[[mods]]";
+            }
             continue;
         }
         let Some((key, value)) = line.split_once('=') else {
             continue;
         };
-        let value = value.trim().trim_matches('"').to_string();
-        if value.is_empty() {
+        let key = key.trim();
+        let value = toml_value(value);
+        if let Some(dep) = dependency.as_mut() {
+            match key {
+                "modId" => dep.mod_id = Some(value),
+                "mandatory" => dep.mandatory = value.eq_ignore_ascii_case("true"),
+                "type" => dep.kind = Some(value),
+                "side" => dep.side = Some(value),
+                _ => {}
+            }
             continue;
         }
-        match key.trim() {
+        if !inside || value.is_empty() {
+            continue;
+        }
+        match key {
             "modId" => metadata.id = Some(value),
             "displayName" => metadata.name = Some(value),
             "version" => metadata.version = Some(value),
             _ => {}
         }
     }
+    if let Some(dep) = dependency {
+        dep.push_into(&mut metadata.depends);
+    }
+    metadata.depends.sort();
+    metadata.depends.dedup();
     metadata
+}
+
+struct Dependency {
+    mod_id: Option<String>,
+    mandatory: bool,
+    kind: Option<String>,
+    side: Option<String>,
+}
+
+impl Default for Dependency {
+    fn default() -> Self {
+        Self {
+            mod_id: None,
+            mandatory: true,
+            kind: None,
+            side: None,
+        }
+    }
+}
+
+impl Dependency {
+    /// Only client-side required dependencies are useful for the missing-mod
+    /// warning. Incompatible and server-only entries never need a download.
+    fn push_into(self, depends: &mut Vec<String>) {
+        let Some(id) = self.mod_id else {
+            return;
+        };
+        let incompatible = self.kind.as_deref() == Some("incompatible");
+        let server_only = self.side.as_deref() == Some("SERVER");
+        if self.mandatory && !incompatible && !server_only && !BUILTIN_MODS.contains(&id.as_str()) {
+            depends.push(id);
+        }
+    }
+}
+
+fn toml_value(value: &str) -> String {
+    let value = value.trim();
+    let unquoted = match value.split_once('#') {
+        Some((head, _)) if !head.contains('"') => head.trim(),
+        _ => value,
+    };
+    unquoted.trim_matches('"').trim().to_string()
 }
 
 #[cfg(test)]
@@ -533,5 +613,46 @@ mod tests {
         let dir = temp_dir("missing");
         fs::remove_dir_all(&dir).unwrap();
         assert!(scan(&dir).unwrap().is_empty());
+    }
+
+    #[test]
+    fn reads_forge_dependencies() {
+        let dir = temp_dir("forgedeps");
+        write_zip(
+            &dir.join("mods/example.jar"),
+            &[(
+                "META-INF/mods.toml",
+                "modLoader=\"javafml\"\n[[mods]]\nmodId=\"example\"\nversion=\"1\"\n\
+                 [[dependencies.example]]\nmodId=\"lib\"\nmandatory=true\ntype=\"required\"\nside=\"BOTH\"\n\
+                 [[dependencies.example]]\nmodId=\"absent\"\nmandatory=true\ntype=\"required\"\nside=\"BOTH\"\n\
+                 [[dependencies.example]]\nmodId=\"optional-lib\"\nmandatory=false\ntype=\"optional\"\n\
+                 [[dependencies.example]]\nmodId=\"forge\"\nmandatory=true\ntype=\"required\"\n",
+            )],
+        );
+        write_zip(
+            &dir.join("mods/lib.jar"),
+            &[("META-INF/mods.toml", "[[mods]]\nmodId=\"lib\"\n")],
+        );
+        let mods = scan(&dir.join("mods")).unwrap();
+        let example = mods.iter().find(|entry| entry.id == "example").unwrap();
+        assert_eq!(example.missing_dependencies, vec!["absent"]);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn marks_duplicate_mod_ids() {
+        let dir = temp_dir("duplicate");
+        write_zip(
+            &dir.join("mods/example-1.jar"),
+            &[("fabric.mod.json", r#"{"id":"example","version":"1"}"#)],
+        );
+        write_zip(
+            &dir.join("mods/example-2.jar"),
+            &[("fabric.mod.json", r#"{"id":"example","version":"2"}"#)],
+        );
+        let mods = scan(&dir.join("mods")).unwrap();
+        assert_eq!(mods.len(), 2);
+        assert!(mods.iter().all(|entry| entry.duplicate));
+        fs::remove_dir_all(dir).unwrap();
     }
 }

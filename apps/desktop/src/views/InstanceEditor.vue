@@ -4,7 +4,9 @@ import {
   api,
   events,
   formatBytes,
+  imageUrl,
   type ContentFile,
+  type CrashReport,
   type InstanceConfig,
   type JavaView,
   type ModInfo,
@@ -14,6 +16,8 @@ import {
   type PackTarget,
   type PackUpdate,
   type ProjectKind,
+  type Screenshot,
+  type ServerEntry,
   type UnlistenFn,
   type WorldBackup,
   type WorldInfo,
@@ -65,6 +69,16 @@ const modStatus = ref<string | null>(null);
 const packStatus = ref<string | null>(null);
 const shaderStatus = ref<string | null>(null);
 const bundleStatus = ref<string | null>(null);
+const iconUrl = ref<string | null>(null);
+const servers = ref<ServerEntry[]>([]);
+const serverStatus = ref<string | null>(null);
+const crashes = ref<CrashReport[]>([]);
+const crashFile = ref<string | null>(null);
+const crashText = ref<string | null>(null);
+const shots = ref<Screenshot[]>([]);
+const shotPreview = ref<{ file: string; url: string } | null>(null);
+const archiveStatus = ref<string | null>(null);
+const archiving = ref(false);
 let unlisten: UnlistenFn[] = [];
 
 const javaChoices = computed<JavaView[]>(() => {
@@ -90,13 +104,186 @@ onMounted(async () => {
     const boot = await api.bootstrap();
     java.value = boot.java;
     mods.value = await api.listMods(props.name);
-    await Promise.all([reloadContent(), reloadWorlds()]);
+    await Promise.all([reloadContent(), reloadWorlds(), loadIcon(), reloadServers(), reloadMedia()]);
   } catch (cause) {
     error.value = String(cause);
   }
 });
 
-onBeforeUnmount(() => unlisten.forEach((off) => off()));
+onBeforeUnmount(() => {
+  unlisten.forEach((off) => off());
+  revokeIcon();
+  revokeShot();
+});
+
+async function loadIcon() {
+  try {
+    const bytes = await api.instanceIcon(config.value?.name ?? props.name);
+    revokeIcon();
+    if (bytes.byteLength) iconUrl.value = imageUrl(bytes, config.value?.icon);
+  } catch (cause) {
+    error.value = String(cause);
+  }
+}
+
+function revokeIcon() {
+  if (iconUrl.value) URL.revokeObjectURL(iconUrl.value);
+  iconUrl.value = null;
+}
+
+async function chooseIcon() {
+  const path = await api.pickFile(t("editor.iconPicker"), ["png", "jpg", "jpeg", "webp", "gif"]);
+  if (!path) return;
+  try {
+    await api.setInstanceIcon(config.value?.name ?? props.name, path);
+    config.value = await api.loadInstance(config.value?.name ?? props.name);
+    await loadIcon();
+  } catch (cause) {
+    error.value = String(cause);
+  }
+}
+
+async function clearIcon() {
+  try {
+    await api.clearInstanceIcon(config.value?.name ?? props.name);
+    if (config.value) config.value.icon = null;
+    revokeIcon();
+  } catch (cause) {
+    error.value = String(cause);
+  }
+}
+
+async function reloadServers() {
+  try {
+    servers.value = (await api.listServers(config.value?.name ?? props.name)).map((entry) => ({ ...entry }));
+  } catch (cause) {
+    error.value = String(cause);
+  }
+}
+
+function addServer() {
+  servers.value.push({ name: "", ip: "", accept_textures: true, index: null });
+}
+
+async function saveServers() {
+  serverStatus.value = null;
+  const entries = servers.value.filter((entry) => entry.ip.trim());
+  try {
+    servers.value = (await api.saveServers(config.value?.name ?? props.name, entries)).map((entry) => ({
+      ...entry,
+    }));
+    serverStatus.value = t("editor.serversSaved");
+  } catch (cause) {
+    error.value = String(cause);
+  }
+}
+
+async function reloadMedia() {
+  const instance = config.value?.name ?? props.name;
+  try {
+    crashes.value = await api.listCrashReports(instance);
+    shots.value = await api.listScreenshots(instance);
+  } catch (cause) {
+    error.value = String(cause);
+  }
+}
+
+async function showCrash(report: CrashReport) {
+  try {
+    crashText.value = await api.readCrashReport(config.value?.name ?? props.name, report.file);
+    crashFile.value = report.file;
+  } catch (cause) {
+    error.value = String(cause);
+  }
+}
+
+async function deleteCrash(report: CrashReport) {
+  if (!window.confirm(t("editor.crashDeleteConfirm", { file: report.file }))) return;
+  try {
+    await api.deleteCrashReport(config.value?.name ?? props.name, report.file);
+    if (crashFile.value === report.file) {
+      crashFile.value = null;
+      crashText.value = null;
+    }
+    await reloadMedia();
+  } catch (cause) {
+    error.value = String(cause);
+  }
+}
+
+async function viewShot(shot: Screenshot) {
+  try {
+    const bytes = await api.readScreenshot(config.value?.name ?? props.name, shot.file);
+    revokeShot();
+    shotPreview.value = { file: shot.file, url: imageUrl(bytes, shot.file) };
+  } catch (cause) {
+    error.value = String(cause);
+  }
+}
+
+function revokeShot() {
+  if (shotPreview.value) URL.revokeObjectURL(shotPreview.value.url);
+  shotPreview.value = null;
+}
+
+async function deleteShot(shot: Screenshot) {
+  if (!window.confirm(t("editor.screenshotDeleteConfirm", { file: shot.file }))) return;
+  try {
+    await api.deleteScreenshot(config.value?.name ?? props.name, shot.file);
+    if (shotPreview.value?.file === shot.file) revokeShot();
+    await reloadMedia();
+  } catch (cause) {
+    error.value = String(cause);
+  }
+}
+
+function applyJvmPreset(preset: "g1" | "aikar" | "zgc") {
+  const presets: Record<string, string[]> = {
+    g1: ["-XX:+UseG1GC", "-XX:+ParallelRefProcEnabled", "-XX:MaxGCPauseMillis=200"],
+    aikar: [
+      "-XX:+UseG1GC",
+      "-XX:+ParallelRefProcEnabled",
+      "-XX:MaxGCPauseMillis=200",
+      "-XX:+UnlockExperimentalVMOptions",
+      "-XX:+DisableExplicitGC",
+      "-XX:+AlwaysPreTouch",
+      "-XX:G1NewSizePercent=30",
+      "-XX:G1MaxNewSizePercent=40",
+      "-XX:G1HeapRegionSize=8M",
+      "-XX:G1ReservePercent=20",
+      "-XX:G1HeapWastePercent=5",
+      "-XX:G1MixedGCCountTarget=4",
+      "-XX:InitiatingHeapOccupancyPercent=15",
+      "-XX:G1MixedGCLiveThresholdPercent=90",
+      "-XX:G1RSetUpdatingPauseTimePercent=5",
+      "-XX:SurvivorRatio=32",
+      "-XX:+PerfDisableSharedMem",
+      "-XX:MaxTenuringThreshold=1",
+    ],
+    zgc: ["-XX:+UseZGC", "-XX:+ZGenerational"],
+  };
+  jvmArgs.value = presets[preset].join("\n");
+}
+
+async function exportArchive() {
+  const target = await api.pickSaveFile(t("editor.exportArchiveTitle"), `${props.name}.zip`, ["zip"]);
+  if (!target) return;
+  archiving.value = true;
+  archiveStatus.value = null;
+  try {
+    const report = await api.exportArchive(props.name, target);
+    const file = target.split(/[\\/]/).pop() ?? target;
+    archiveStatus.value = t("editor.archived", {
+      file,
+      files: report.files,
+      size: formatBytes(report.bytes),
+    });
+  } catch (cause) {
+    error.value = String(cause);
+  } finally {
+    archiving.value = false;
+  }
+}
 
 function onProgress(event: ModProgress) {
   if (event.stage === "downloading") {
@@ -454,6 +641,8 @@ async function save() {
       max_memory_mb: Math.max(512, Math.round(Number(config.value.max_memory_mb) || 4096)),
       width: positiveInt(config.value.width, 320, 16384),
       height: positiveInt(config.value.height, 240, 16384),
+      group: config.value.group?.trim() || null,
+      notes: config.value.notes?.trim() ?? "",
     });
     emit("saved");
   } catch (cause) {
@@ -517,6 +706,36 @@ async function save() {
         </div>
 
         <div class="group">
+          <h3>{{ t("editor.identity") }}</h3>
+          <div class="identity-row">
+            <div class="icon-preview">
+              <img v-if="iconUrl" :src="iconUrl" alt="" />
+              <Icon v-else name="cube" :size="26" />
+            </div>
+            <div class="identity-fields">
+              <div class="grid">
+                <label>
+                  <span>{{ t("editor.group") }} <small>{{ t("editor.groupHint") }}</small></span>
+                  <input v-model="config.group" spellcheck="false" placeholder="Vanilla" />
+                </label>
+              </div>
+              <div class="field-row">
+                <button class="ghost small" type="button" @click="chooseIcon">
+                  <Icon name="image" :size="13" /> {{ t("editor.chooseIcon") }}
+                </button>
+                <button v-if="iconUrl" class="ghost small" type="button" @click="clearIcon">
+                  {{ t("editor.clearIcon") }}
+                </button>
+              </div>
+            </div>
+          </div>
+          <label>
+            <span>{{ t("editor.notes") }}</span>
+            <textarea v-model="config.notes" rows="2" spellcheck="false" :placeholder="t('editor.notesHint')" />
+          </label>
+        </div>
+
+        <div class="group">
           <h3>{{ t("editor.game") }}</h3>
           <div class="grid">
             <label>
@@ -577,6 +796,31 @@ async function save() {
 
         <div class="group">
           <div class="group-head">
+            <h3>{{ t("editor.servers") }} <span v-if="servers.length" class="count">{{ servers.length }}</span></h3>
+            <button class="ghost small" @click="addServer">
+              <Icon name="plus" :size="13" /> {{ t("editor.addServer") }}
+            </button>
+            <button class="ghost small" :disabled="!servers.length" @click="saveServers">
+              <Icon name="check" :size="13" /> {{ t("editor.saveServers") }}
+            </button>
+          </div>
+          <p v-if="serverStatus" class="hint">{{ serverStatus }}</p>
+          <p v-if="!servers.length" class="mods-empty">{{ t("editor.noServers") }}</p>
+          <ul v-else class="mods">
+            <li v-for="(server, index) in servers" :key="index">
+              <div class="mod-text server-fields">
+                <input v-model="server.name" :placeholder="t('editor.serverName')" spellcheck="false" />
+                <input v-model="server.ip" class="mono" :placeholder="t('editor.serverAddress')" spellcheck="false" />
+              </div>
+              <button class="icon danger" :title="t('editor.removeServer')" @click="servers.splice(index, 1)">
+                <Icon name="trash" :size="14" />
+              </button>
+            </li>
+          </ul>
+        </div>
+
+        <div class="group">
+          <div class="group-head">
             <h3>{{ t("editor.worlds") }} <span v-if="worlds.length" class="count">{{ worlds.length }}</span></h3>
             <button class="ghost small" :disabled="worldBusy !== null" @click="importWorld">
               <Icon name="plus" :size="13" /> {{ t("editor.importWorld") }}
@@ -632,11 +876,65 @@ async function save() {
         </div>
 
         <div class="group">
+          <div class="group-head">
+            <h3>{{ t("editor.crashes") }} <span v-if="crashes.length" class="count">{{ crashes.length }}</span></h3>
+            <button class="ghost small" @click="reloadMedia">
+              <Icon name="refresh" :size="13" /> {{ t("editor.refreshMedia") }}
+            </button>
+          </div>
+          <p v-if="!crashes.length" class="mods-empty">{{ t("editor.noCrashes") }}</p>
+          <ul v-else class="mods">
+            <li v-for="report in crashes" :key="report.file">
+              <div class="mod-text">
+                <strong class="mono">{{ report.file }}</strong>
+                <small>{{ formatBytes(report.bytes) }}</small>
+              </div>
+              <button class="ghost small" @click="showCrash(report)">{{ t("editor.view") }}</button>
+              <button class="icon danger" :title="t('editor.deleteCrash')" @click="deleteCrash(report)">
+                <Icon name="trash" :size="14" />
+              </button>
+            </li>
+          </ul>
+          <pre v-if="crashText" class="crash-text scroll">{{ crashText }}</pre>
+
+          <div class="group-head">
+            <h3>
+              {{ t("editor.screenshots") }}
+              <span v-if="shots.length" class="count">{{ shots.length }}</span>
+            </h3>
+          </div>
+          <p v-if="!shots.length" class="mods-empty">{{ t("editor.noScreenshots") }}</p>
+          <ul v-else class="mods">
+            <li v-for="shot in shots" :key="shot.file">
+              <div class="mod-text">
+                <strong class="mono">{{ shot.file }}</strong>
+                <small>{{ formatBytes(shot.bytes) }}</small>
+              </div>
+              <button class="ghost small" @click="viewShot(shot)">{{ t("editor.view") }}</button>
+              <button class="icon danger" :title="t('editor.deleteScreenshot')" @click="deleteShot(shot)">
+                <Icon name="trash" :size="14" />
+              </button>
+            </li>
+          </ul>
+          <div v-if="shotPreview" class="shot-preview">
+            <img :src="shotPreview.url" :alt="shotPreview.file" />
+          </div>
+        </div>
+
+        <div class="group">
           <h3>{{ t("editor.arguments") }}</h3>
           <label>
             <span>{{ t("editor.jvmArgs") }} <small>{{ t("editor.onePerLine") }}</small></span>
             <textarea v-model="jvmArgs" rows="3" spellcheck="false" placeholder="-XX:+UseG1GC" />
           </label>
+          <div class="field-row presets">
+            <span class="hint">{{ t("editor.jvmPresets") }}</span>
+            <button class="ghost small" type="button" @click="applyJvmPreset('g1')">{{ t("editor.presetG1") }}</button>
+            <button class="ghost small" type="button" @click="applyJvmPreset('aikar')">
+              {{ t("editor.presetAikar") }}
+            </button>
+            <button class="ghost small" type="button" @click="applyJvmPreset('zgc')">{{ t("editor.presetZgc") }}</button>
+          </div>
           <label>
             <span>{{ t("editor.gameArgs") }} <small>{{ t("editor.onePerLine") }}</small></span>
             <textarea v-model="gameArgs" rows="2" spellcheck="false" placeholder="--fullscreen" />
@@ -673,6 +971,7 @@ async function save() {
                 <small v-if="mod.missing_dependencies.length" class="missing-deps">
                   {{ t("editor.missingDeps", { list: mod.missing_dependencies.join(", ") }) }}
                 </small>
+                <small v-if="mod.duplicate" class="missing-deps">{{ t("editor.duplicateMod") }}</small>
               </div>
               <button
                 class="toggle"
@@ -784,6 +1083,7 @@ async function save() {
       </div>
 
       <p v-if="exportStatus" class="hint">{{ exportStatus }}</p>
+      <p v-if="archiveStatus" class="hint">{{ archiveStatus }}</p>
 
       <div v-if="duplicateOpen" class="duplicate-bar">
         <input v-model="duplicateName" spellcheck="false" :placeholder="t('editor.duplicateName')" />
@@ -795,6 +1095,9 @@ async function save() {
 
       <footer>
         <button class="ghost" @click="duplicateOpen = !duplicateOpen">{{ t("editor.duplicate") }}</button>
+        <button class="ghost" :disabled="archiving" @click="exportArchive">
+          {{ archiving ? t("editor.working") : t("editor.exportArchive") }}
+        </button>
         <button class="ghost" :disabled="exporting" @click="exportPack">
           {{ exporting ? t("editor.working") : t("editor.export") }}
         </button>
@@ -1111,5 +1414,87 @@ footer .ghost:first-child {
 
 .missing-deps {
   color: var(--warning);
+}
+
+.identity-row {
+  display: flex;
+  gap: 14px;
+  align-items: flex-start;
+}
+
+.icon-preview {
+  width: 72px;
+  height: 72px;
+  flex: none;
+  border-radius: 14px;
+  overflow: hidden;
+  display: grid;
+  place-items: center;
+  color: var(--muted);
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid var(--border);
+}
+
+.icon-preview img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.identity-fields {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.presets {
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.presets .hint {
+  margin-right: 4px;
+}
+
+.server-fields {
+  display: flex;
+  gap: 8px;
+  flex: 1;
+  min-width: 0;
+}
+
+.server-fields input {
+  flex: 1;
+  min-width: 0;
+}
+
+.crash-text {
+  max-height: 240px;
+  overflow: auto;
+  margin: 0;
+  padding: 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: rgba(0, 0, 0, 0.35);
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 11px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+}
+
+.shot-preview {
+  border-radius: 12px;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  background: rgba(0, 0, 0, 0.3);
+}
+
+.shot-preview img {
+  display: block;
+  width: 100%;
+  height: auto;
 }
 </style>

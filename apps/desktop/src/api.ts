@@ -13,6 +13,9 @@ export interface InstanceView {
   installed: boolean;
   last_log: string | null;
   modpack: string | null;
+  group: string | null;
+  notes: string;
+  icon: string | null;
 }
 
 export interface VersionView {
@@ -67,6 +70,7 @@ export interface ModInfo {
   enabled: boolean;
   size: number;
   missing_dependencies: string[];
+  duplicate: boolean;
 }
 
 export interface Bootstrap {
@@ -199,6 +203,58 @@ export interface InstanceConfig {
   width: number | null;
   height: number | null;
   created_at: string | null;
+  group: string | null;
+  notes: string;
+  icon: string | null;
+}
+
+export interface LauncherSettings {
+  /** Parallel downloads, 1-32. */
+  concurrency: number;
+  hide_on_launch: boolean;
+}
+
+export interface CrashReport {
+  file: string;
+  bytes: number;
+  modified_ms: number | null;
+}
+
+export interface Screenshot {
+  file: string;
+  bytes: number;
+  modified_ms: number | null;
+}
+
+/** Mirrors `mlc_instance::servers::ServerEntry`. */
+export interface ServerEntry {
+  name: string;
+  ip: string;
+  accept_textures: boolean;
+  /** Row in `servers.dat`; absent for a new server. */
+  index?: number | null;
+}
+
+export interface DiskEntry {
+  label: string;
+  path: string;
+  bytes: number;
+}
+
+export interface DiskUsage {
+  entries: DiskEntry[];
+  total: number;
+}
+
+export interface CleanupReport {
+  removed: string[];
+  bytes: number;
+}
+
+export interface ArchiveReport {
+  path: string;
+  files: number;
+  bytes: number;
 }
 
 /** Mirrors `mlc_instance::worlds::WorldInfo`. */
@@ -307,6 +363,29 @@ export const api = {
     invoke<string | null>("pick_save_file", { title, fileName, extensions }),
   exportInstance: (name: string, path: string, packName: string | null, packVersion: string) =>
     invoke<{ files: number; bytes: number }>("export_instance", { name, path, packName, packVersion }),
+  launcherSettings: () => invoke<LauncherSettings>("launcher_settings"),
+  saveLauncherSettings: (settings: LauncherSettings) =>
+    invoke<LauncherSettings>("save_launcher_settings", { settings }),
+  setInstanceIcon: (name: string, path: string) => invoke<void>("set_instance_icon", { name, path }),
+  clearInstanceIcon: (name: string) => invoke<void>("clear_instance_icon", { name }),
+  instanceIcon: (name: string) => invoke<ArrayBuffer>("instance_icon", { name }),
+  exportArchive: (name: string, path: string) =>
+    invoke<ArchiveReport>("export_archive", { name, path }),
+  importArchive: (path: string, name: string) => invoke<InstanceConfig>("import_archive", { path, name }),
+  listCrashReports: (name: string) => invoke<CrashReport[]>("list_crash_reports", { name }),
+  readCrashReport: (name: string, file: string) =>
+    invoke<string>("read_crash_report", { name, file }),
+  deleteCrashReport: (name: string, file: string) =>
+    invoke<void>("delete_crash_report", { name, file }),
+  listScreenshots: (name: string) => invoke<Screenshot[]>("list_screenshots", { name }),
+  readScreenshot: (name: string, file: string) =>
+    invoke<ArrayBuffer>("read_screenshot", { name, file }),
+  deleteScreenshot: (name: string, file: string) => invoke<void>("delete_screenshot", { name, file }),
+  listServers: (name: string) => invoke<ServerEntry[]>("list_servers", { name }),
+  saveServers: (name: string, servers: ServerEntry[]) =>
+    invoke<ServerEntry[]>("save_servers", { name, servers }),
+  diskUsage: (name: string) => invoke<DiskUsage>("disk_usage", { name }),
+  cleanupInstance: (name: string) => invoke<CleanupReport>("cleanup_instance", { name }),
   openPath: (path: string) => invoke<void>("open_path", { path }),
   listWorlds: (name: string) => invoke<WorldInfo[]>("list_worlds", { name }),
   listWorldBackups: (name: string) => invoke<WorldBackup[]>("list_world_backups", { name }),
@@ -387,4 +466,18 @@ export function formatDuration(ms: number): string {
   if (seconds < 60) return `${seconds}s`;
   const minutes = Math.floor(seconds / 60);
   return `${minutes}m ${seconds % 60}s`;
+}
+
+const IMAGE_TYPES: Record<string, string> = {
+  png: "image/png",
+  jpg: "image/jpeg",
+  jpeg: "image/jpeg",
+  webp: "image/webp",
+  gif: "image/gif",
+};
+
+/** Blob URL for an image the shell returned as bytes. Revoke it when done. */
+export function imageUrl(bytes: ArrayBuffer, file?: string | null): string {
+  const extension = file?.split(".").pop()?.toLowerCase() ?? "png";
+  return URL.createObjectURL(new Blob([bytes], { type: IMAGE_TYPES[extension] ?? "image/png" }));
 }

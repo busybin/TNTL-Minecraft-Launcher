@@ -682,6 +682,150 @@ async fn export_instance(
     .map_err(message)?
 }
 
+#[tauri::command]
+fn launcher_settings(state: State<'_, AppState>) -> mlc_app::LauncherSettings {
+    state_launcher(&state).settings()
+}
+
+#[tauri::command]
+fn save_launcher_settings(
+    state: State<'_, AppState>,
+    settings: mlc_app::LauncherSettings,
+) -> Result<mlc_app::LauncherSettings, String> {
+    state_launcher(&state).save_settings(&settings).map_err(message)
+}
+
+#[tauri::command]
+async fn set_instance_icon(state: State<'_, AppState>, name: String, path: String) -> Result<(), String> {
+    let launcher = state_launcher(&state);
+    tauri::async_runtime::spawn_blocking(move || {
+        launcher
+            .set_instance_icon(&name, std::path::Path::new(&path))
+            .map_err(message)
+    })
+    .await
+    .map_err(message)?
+}
+
+#[tauri::command]
+fn clear_instance_icon(state: State<'_, AppState>, name: String) -> Result<(), String> {
+    state_launcher(&state).clear_instance_icon(&name).map_err(message)
+}
+
+/// Icon bytes; empty when the instance has no custom icon.
+#[tauri::command]
+fn instance_icon(state: State<'_, AppState>, name: String) -> Result<tauri::ipc::Response, String> {
+    let bytes = state_launcher(&state)
+        .instance_icon(&name)
+        .map_err(message)?
+        .unwrap_or_default();
+    Ok(tauri::ipc::Response::new(bytes))
+}
+
+#[tauri::command]
+async fn export_archive(
+    state: State<'_, AppState>,
+    name: String,
+    path: String,
+) -> Result<mlc_instance::archive::ArchiveReport, String> {
+    let launcher = state_launcher(&state);
+    tauri::async_runtime::spawn_blocking(move || {
+        launcher
+            .export_archive(&name, std::path::Path::new(&path))
+            .map_err(message)
+    })
+    .await
+    .map_err(message)?
+}
+
+#[tauri::command]
+async fn import_archive(
+    state: State<'_, AppState>,
+    path: String,
+    name: String,
+) -> Result<Instance, String> {
+    let launcher = state_launcher(&state);
+    tauri::async_runtime::spawn_blocking(move || {
+        launcher
+            .import_archive(std::path::Path::new(&path), &name)
+            .map_err(message)
+    })
+    .await
+    .map_err(message)?
+}
+
+#[tauri::command]
+fn list_crash_reports(
+    state: State<'_, AppState>,
+    name: String,
+) -> Result<Vec<mlc_instance::crashes::CrashReport>, String> {
+    state_launcher(&state).crash_reports(&name).map_err(message)
+}
+
+#[tauri::command]
+fn read_crash_report(state: State<'_, AppState>, name: String, file: String) -> Result<String, String> {
+    state_launcher(&state).read_crash_report(&name, &file).map_err(message)
+}
+
+#[tauri::command]
+fn delete_crash_report(state: State<'_, AppState>, name: String, file: String) -> Result<(), String> {
+    state_launcher(&state).delete_crash_report(&name, &file).map_err(message)
+}
+
+#[tauri::command]
+fn list_screenshots(
+    state: State<'_, AppState>,
+    name: String,
+) -> Result<Vec<mlc_instance::screenshots::Screenshot>, String> {
+    state_launcher(&state).screenshots(&name).map_err(message)
+}
+
+#[tauri::command]
+fn read_screenshot(state: State<'_, AppState>, name: String, file: String) -> Result<tauri::ipc::Response, String> {
+    let bytes = state_launcher(&state)
+        .read_screenshot(&name, &file)
+        .map_err(message)?;
+    Ok(tauri::ipc::Response::new(bytes))
+}
+
+#[tauri::command]
+fn delete_screenshot(state: State<'_, AppState>, name: String, file: String) -> Result<(), String> {
+    state_launcher(&state).delete_screenshot(&name, &file).map_err(message)
+}
+
+#[tauri::command]
+fn list_servers(
+    state: State<'_, AppState>,
+    name: String,
+) -> Result<Vec<mlc_instance::servers::ServerEntry>, String> {
+    state_launcher(&state).servers(&name).map_err(message)
+}
+
+#[tauri::command]
+fn save_servers(
+    state: State<'_, AppState>,
+    name: String,
+    servers: Vec<mlc_instance::servers::ServerEntry>,
+) -> Result<Vec<mlc_instance::servers::ServerEntry>, String> {
+    state_launcher(&state).save_servers(&name, &servers).map_err(message)
+}
+
+#[tauri::command]
+async fn disk_usage(state: State<'_, AppState>, name: String) -> Result<mlc_app::DiskUsage, String> {
+    let launcher = state_launcher(&state);
+    tauri::async_runtime::spawn_blocking(move || launcher.disk_usage(&name).map_err(message))
+        .await
+        .map_err(message)?
+}
+
+#[tauri::command]
+async fn cleanup_instance(state: State<'_, AppState>, name: String) -> Result<mlc_app::CleanupReport, String> {
+    let launcher = state_launcher(&state);
+    tauri::async_runtime::spawn_blocking(move || launcher.cleanup(&name).map_err(message))
+        .await
+        .map_err(message)?
+}
+
 /// Native save dialog. Returns the chosen path.
 #[tauri::command]
 async fn pick_save_file(title: String, file_name: String, extensions: Vec<String>) -> Option<String> {
@@ -812,6 +956,23 @@ fn main() {
             add_local_content,
             duplicate_instance,
             export_instance,
+            launcher_settings,
+            save_launcher_settings,
+            set_instance_icon,
+            clear_instance_icon,
+            instance_icon,
+            export_archive,
+            import_archive,
+            list_crash_reports,
+            read_crash_report,
+            delete_crash_report,
+            list_screenshots,
+            read_screenshot,
+            delete_screenshot,
+            list_servers,
+            save_servers,
+            disk_usage,
+            cleanup_instance,
             pick_file,
             pick_save_file,
             open_path,

@@ -39,6 +39,27 @@ pub const PACK_FILE: &str = "modpack.json";
 /// Which Modrinth project a pack instance came from, so it can be updated.
 pub const PACK_SOURCE_FILE: &str = "modpack.source.json";
 
+/// Launcher-wide settings kept next to `instances/`.
+pub const SETTINGS_FILE: &str = "launcher.json";
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LauncherSettings {
+    /// Parallel downloads for installs and runtime downloads.
+    pub concurrency: usize,
+    /// Hide the launcher window while the game runs.
+    pub hide_on_launch: bool,
+}
+
+impl Default for LauncherSettings {
+    fn default() -> Self {
+        Self {
+            concurrency: 8,
+            hide_on_launch: true,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PackSource {
     pub project_id: String,
@@ -100,6 +121,11 @@ pub struct InstanceView {
     pub last_log: Option<PathBuf>,
     /// Name of the Modrinth modpack the instance came from, if any.
     pub modpack: Option<String>,
+    /// Library group, used as a filter chip.
+    pub group: Option<String>,
+    pub notes: String,
+    /// Absolute path of the custom icon, when one is set.
+    pub icon: Option<PathBuf>,
 }
 
 /// Version entry for the install picker.
@@ -296,6 +322,180 @@ impl Launcher {
         Ok(())
     }
 
+    pub fn game_dir(&self, name: &str) -> Result<PathBuf> {
+        let instance = self.load_instance(name)?;
+        Ok(instance.game_dir(&self.instance_dir(name)?))
+    }
+
+    /// Launcher-wide settings; missing or broken files fall back to defaults.
+    pub fn settings(&self) -> LauncherSettings {
+        let path = self.root.join(SETTINGS_FILE);
+        fs::read(&path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<LauncherSettings>(&bytes).ok())
+            .unwrap_or_default()
+            .normalized()
+    }
+
+    pub fn save_settings(&self, settings: &LauncherSettings) -> Result<LauncherSettings> {
+        let settings = settings.clone().normalized();
+        mlc_store::atomic_write_json(&self.root.join(SETTINGS_FILE), &settings)?;
+        Ok(settings)
+    }
+
+    /// Copy an image into the instance directory and use it as the icon.
+    pub fn set_instance_icon(&self, name: &str, source: &Path) -> Result<()> {
+        const MAX_ICON: u64 = 4 * 1024 * 1024;
+        const ICON_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "webp", "gif"];
+        let mut instance = self.load_instance(name)?;
+        let dir = self.instance_dir(name)?;
+        let extension = source
+            .extension()
+            .and_then(|value| value.to_str())
+            .map(|value| value.to_ascii_lowercase())
+            .filter(|value| ICON_EXTENSIONS.contains(&value.as_str()))
+            .with_context(|| format!("{} is not a PNG, JPEG, WebP or GIF image", source.display()))?;
+        let size = fs::metadata(source).map(|meta| meta.len()).unwrap_or_default();
+        if size > MAX_ICON {
+            bail!("icon is larger than 4 MiB");
+        }
+        if !source.is_file() {
+            bail!("{} is not a file", source.display());
+        }
+        let file = format!("icon.{extension}");
+        fs::copy(source, dir.join(&file)).with_context(|| format!("cannot copy icon into {}", dir.display()))?;
+        for other in ICON_EXTENSIONS.iter().filter(|other| **other != extension) {
+            let _ = fs::remove_file(dir.join(format!("icon.{other}")));
+        }
+        instance.icon = Some(PathBuf::from(file));
+        instance.save(&dir)?;
+        Ok(())
+    }
+
+    pub fn clear_instance_icon(&self, name: &str) -> Result<()> {
+        let mut instance = self.load_instance(name)?;
+        let dir = self.instance_dir(name)?;
+        if let Some(icon) = instance.icon.take() {
+            let _ = fs::remove_file(dir.join(icon));
+            instance.save(&dir)?;
+        }
+        Ok(())
+    }
+
+    /// Raw bytes of the instance icon; the shell turns them into a data URL.
+    pub fn instance_icon(&self, name: &str) -> Result<Option<Vec<u8>>> {
+        const MAX_ICON: u64 = 8 * 1024 * 1024;
+        let instance = self.load_instance(name)?;
+        let Some(icon) = instance.icon else {
+            return Ok(None);
+        };
+        let path = self.instance_dir(name)?.join(icon);
+        match fs::read(&path) {
+            Ok(bytes) if bytes.len() as u64 <= MAX_ICON => Ok(Some(bytes)),
+            Ok(_) => Ok(None),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error).with_context(|| format!("cannot read {}", path.display())),
+        }
+    }
+
+    /// Write the instance directory as a portable `.zip` archive.
+    pub fn export_archive(&self, name: &str, output: &Path) -> Result<mlc_instance::archive::ArchiveReport> {
+        let dir = self.instance_dir(name)?;
+        Ok(mlc_instance::archive::export(&dir, output)?)
+    }
+
+    /// Extract a `.zip` archive as a new instance.
+    pub fn import_archive(&self, archive: &Path, name: &str) -> Result<Instance> {
+        validate_name(name)?;
+        let dir = mlc_instance::archive::import(archive, &self.instances_dir(), name)?;
+        let mut instance = Instance::load(&dir)?;
+        instance.name = name.to_string();
+        instance.save(&dir)?;
+        Ok(instance)
+    }
+
+    pub fn crash_reports(&self, name: &str) -> Result<Vec<mlc_instance::crashes::CrashReport>> {
+        Ok(mlc_instance::crashes::list(&self.game_dir(name)?)?)
+    }
+
+    pub fn read_crash_report(&self, name: &str, file: &str) -> Result<String> {
+        Ok(mlc_instance::crashes::read(&self.game_dir(name)?, file)?)
+    }
+
+    pub fn delete_crash_report(&self, name: &str, file: &str) -> Result<()> {
+        Ok(mlc_instance::crashes::delete(&self.game_dir(name)?, file)?)
+    }
+
+    pub fn screenshots(&self, name: &str) -> Result<Vec<mlc_instance::screenshots::Screenshot>> {
+        Ok(mlc_instance::screenshots::list(&self.game_dir(name)?)?)
+    }
+
+    pub fn read_screenshot(&self, name: &str, file: &str) -> Result<Vec<u8>> {
+        Ok(mlc_instance::screenshots::read(&self.game_dir(name)?, file)?)
+    }
+
+    pub fn delete_screenshot(&self, name: &str, file: &str) -> Result<()> {
+        Ok(mlc_instance::screenshots::delete(&self.game_dir(name)?, file)?)
+    }
+
+    pub fn servers(&self, name: &str) -> Result<Vec<mlc_instance::servers::ServerEntry>> {
+        Ok(mlc_instance::servers::list(&self.game_dir(name)?)?)
+    }
+
+    pub fn save_servers(
+        &self,
+        name: &str,
+        entries: &[mlc_instance::servers::ServerEntry],
+    ) -> Result<Vec<mlc_instance::servers::ServerEntry>> {
+        let game_dir = self.game_dir(name)?;
+        mlc_instance::servers::save(&game_dir, entries)?;
+        Ok(mlc_instance::servers::list(&game_dir)?)
+    }
+
+    /// Size of everything this instance occupies, plus the shared directories.
+    pub fn disk_usage(&self, name: &str) -> Result<DiskUsage> {
+        let instance = self.load_instance(name)?;
+        let dir = self.instance_dir(name)?;
+        let game_dir = instance.game_dir(&dir);
+        let mut entries = vec![
+            DiskEntry::new("Game files", game_dir.clone()),
+            DiskEntry::new("Natives", dir.join("natives")),
+            DiskEntry::new("Logs", dir.join("logs")),
+            DiskEntry::new("Crash reports", game_dir.join("crash-reports")),
+            DiskEntry::new("World backups", dir.join("backups")),
+            DiskEntry::new("Shared assets", self.root.join("assets")),
+            DiskEntry::new("Shared libraries", self.root.join("libraries")),
+            DiskEntry::new("Shared versions", self.root.join("versions")),
+            DiskEntry::new("Java runtimes", self.root.join("java")),
+        ];
+        entries.retain(|entry| entry.bytes > 0 || ["Game files", "Shared assets"].contains(&entry.label.as_str()));
+        let total = entries.iter().map(|entry| entry.bytes).sum();
+        Ok(DiskUsage { entries, total })
+    }
+
+    /// Remove data the game or the launcher can rebuild: logs, crash reports
+    /// and extracted natives.
+    pub fn cleanup(&self, name: &str) -> Result<CleanupReport> {
+        let dir = self.instance_dir(name)?;
+        let game_dir = self.game_dir(name)?;
+        let targets = [
+            ("logs", dir.join("logs")),
+            ("crash reports", game_dir.join("crash-reports")),
+            ("natives", dir.join("natives")),
+        ];
+        let mut report = CleanupReport::default();
+        for (label, path) in targets {
+            let bytes = dir_size(&path);
+            if bytes == 0 && !path.exists() {
+                continue;
+            }
+            fs::remove_dir_all(&path).with_context(|| format!("cannot remove {}", path.display()))?;
+            report.removed.push(label.to_string());
+            report.bytes += bytes;
+        }
+        Ok(report)
+    }
+
     /// Register an existing `.minecraft` directory as an instance without
     /// copying anything: the instance keeps a pointer to that root.
     pub fn import_instance(&self, path: &Path, name: Option<&str>, version: Option<&str>) -> Result<Instance> {
@@ -443,6 +643,11 @@ impl Launcher {
             let dir = self.instance_dir(&instance.name)?;
             let game_dir = instance.game_dir(&dir);
             let layout = instance.layout(&self.root);
+            let icon = instance
+                .icon
+                .as_ref()
+                .map(|icon| dir.join(icon))
+                .filter(|path| path.is_file());
             views.push(InstanceView {
                 installed: layout.version_json(&instance.version_id).exists(),
                 last_log: newest_log(&dir),
@@ -455,6 +660,9 @@ impl Launcher {
                 dir: dir.clone(),
                 game_dir,
                 modpack: modpack_name(&dir),
+                group: instance.group,
+                notes: instance.notes,
+                icon,
             });
         }
         Ok(views)
@@ -531,7 +739,7 @@ impl Launcher {
 
         let options = InstallOptions {
             assets: request.assets,
-            ..InstallOptions::default()
+            concurrency: self.settings().concurrency,
         };
         let installer = Installer::new(&http, self.layout(), Environment::current());
         let report = installer.install(&target, &options, progress)?;
@@ -766,7 +974,7 @@ impl Launcher {
             .with_context(|| format!("{kind} does not install from an installer jar"))?;
         let options = InstallOptions {
             assets: request.assets,
-            ..InstallOptions::default()
+            concurrency: self.settings().concurrency,
         };
         Installer::new(http, self.layout(), Environment::current()).install(&request.version, &options, progress)?;
 
@@ -1636,9 +1844,76 @@ pub fn newest_log(instance_dir: &Path) -> Option<PathBuf> {
     newest.map(|(_, path)| path)
 }
 
+/// One directory in the disk usage report.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DiskEntry {
+    pub label: String,
+    pub path: PathBuf,
+    pub bytes: u64,
+}
+
+impl DiskEntry {
+    fn new(label: &str, path: PathBuf) -> Self {
+        let bytes = dir_size(&path);
+        Self {
+            label: label.to_string(),
+            path,
+            bytes,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DiskUsage {
+    pub entries: Vec<DiskEntry>,
+    pub total: u64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct CleanupReport {
+    /// Directories that were removed, by label.
+    pub removed: Vec<String>,
+    pub bytes: u64,
+}
+
+/// Total size of a directory tree, ignoring symlinks.
+fn dir_size(path: &Path) -> u64 {
+    let Ok(meta) = fs::symlink_metadata(path) else {
+        return 0;
+    };
+    if meta.file_type().is_symlink() {
+        return 0;
+    }
+    if meta.is_file() {
+        return meta.len();
+    }
+    let Ok(entries) = fs::read_dir(path) else {
+        return 0;
+    };
+    entries.flatten().map(|entry| dir_size(&entry.path())).sum()
+}
+
+impl LauncherSettings {
+    /// Clamp values that came from a hand-edited file.
+    pub fn normalized(mut self) -> Self {
+        self.concurrency = self.concurrency.clamp(1, 32);
+        self
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn settings_clamp_values() {
+        let settings = LauncherSettings {
+            concurrency: 0,
+            hide_on_launch: true,
+        }
+        .normalized();
+        assert_eq!(settings.concurrency, 1);
+    }
 
     #[test]
     fn quick_play_starts_at_1_20() {

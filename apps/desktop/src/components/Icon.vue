@@ -28,6 +28,10 @@ const icons: Record<string, string> = {
   close: '<path d="M6.5 6.5l11 11"/><path d="M17.5 6.5l-11 11"/>',
   info: '<circle cx="12" cy="12" r="8.2"/><path d="M12 11v5"/><path d="M12 7.8h.01"/>',
   copy: '<rect x="9" y="9" width="11" height="11" rx="2.5"/><path d="M15 6.5A2.5 2.5 0 0 0 12.5 4h-6A2.5 2.5 0 0 0 4 6.5v6A2.5 2.5 0 0 0 6.5 15"/>',
+  image:
+    '<rect x="3.5" y="5" width="17" height="14" rx="2.5"/><circle cx="9" cy="10.5" r="1.6"/><path d="M5 17l4.5-4 3 2.5 3.1-3L20 17"/>',
+  server:
+    '<rect x="3.5" y="4.5" width="17" height="6" rx="2"/><rect x="3.5" y="13.5" width="17" height="6" rx="2"/><path d="M7 7.5h.01"/><path d="M7 16.5h.01"/>',
 };
 
 const body = computed(() => icons[props.name] ?? icons.cube);

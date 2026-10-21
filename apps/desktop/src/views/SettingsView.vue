@@ -1,12 +1,14 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from "vue";
+import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import {
   api,
   events,
   formatBytes,
+  type DiskUsage,
   type InstanceView,
   type JavaOffer,
   type JavaView,
+  type LauncherSettings,
   type RuntimeProgress,
   type UnlistenFn,
 } from "../api";
@@ -17,9 +19,78 @@ const props = defineProps<{
   root: string;
   java: JavaView[];
   instances: InstanceView[];
+  settings: LauncherSettings;
 }>();
 
-const emit = defineEmits<{ refresh: [] }>();
+const emit = defineEmits<{ refresh: []; settings: [LauncherSettings] }>();
+
+const local = ref<LauncherSettings>({ ...props.settings });
+const savingSettings = ref(false);
+const settingsStatus = ref<string | null>(null);
+const storageInstance = ref<string | null>(props.instances[0]?.name ?? null);
+const usage = ref<DiskUsage | null>(null);
+const storageBusy = ref(false);
+const storageStatus = ref<string | null>(null);
+
+watch(
+  () => props.settings,
+  (next) => {
+    local.value = { ...next };
+  },
+);
+
+async function saveSettings() {
+  savingSettings.value = true;
+  settingsStatus.value = null;
+  try {
+    const saved = await api.saveLauncherSettings({
+      concurrency: Math.min(32, Math.max(1, Math.round(Number(local.value.concurrency) || 8))),
+      hide_on_launch: local.value.hide_on_launch,
+    });
+    local.value = saved;
+    emit("settings", saved);
+    settingsStatus.value = t("settings.saved");
+  } catch (cause) {
+    settingsStatus.value = String(cause);
+  } finally {
+    savingSettings.value = false;
+  }
+}
+
+async function loadUsage() {
+  if (!storageInstance.value) {
+    usage.value = null;
+    return;
+  }
+  storageBusy.value = true;
+  try {
+    usage.value = await api.diskUsage(storageInstance.value);
+  } catch (cause) {
+    storageStatus.value = String(cause);
+  } finally {
+    storageBusy.value = false;
+  }
+}
+
+async function cleanup() {
+  if (!storageInstance.value) return;
+  if (!window.confirm(t("settings.cleanupConfirm", { name: storageInstance.value }))) return;
+  storageBusy.value = true;
+  storageStatus.value = null;
+  try {
+    const report = await api.cleanupInstance(storageInstance.value);
+    storageStatus.value = report.removed.length
+      ? t("settings.cleanupDone", { list: report.removed.join(", "), size: formatBytes(report.bytes) })
+      : t("settings.nothingToClean");
+    await loadUsage();
+  } catch (cause) {
+    storageStatus.value = String(cause);
+  } finally {
+    storageBusy.value = false;
+  }
+}
+
+watch(storageInstance, loadUsage);
 
 const copied = ref(false);
 
@@ -69,6 +140,7 @@ async function installJava() {
 
 onMounted(async () => {
   await loadOffers();
+  await loadUsage();
   try {
     unlisteners.push(
       await events.onJavaProgress((event) => {
@@ -125,6 +197,45 @@ async function copyRoot() {
 
     <section class="card panel">
       <header>
+        <span class="chip"><Icon name="settings" :size="16" /></span>
+        <div>
+          <h2>{{ t("settings.launcher") }}</h2>
+          <p>{{ t("settings.launcherHint") }}</p>
+        </div>
+      </header>
+
+      <div class="setting-row">
+        <div class="setting-label">
+          <strong>{{ t("settings.concurrency") }}</strong>
+          <small>{{ t("settings.concurrencyHint") }}</small>
+        </div>
+        <input v-model.number="local.concurrency" type="number" min="1" max="32" />
+      </div>
+
+      <div class="setting-row">
+        <div class="setting-label">
+          <strong>{{ t("settings.hideOnLaunch") }}</strong>
+          <small>{{ t("settings.hideOnLaunchHint") }}</small>
+        </div>
+        <button
+          class="toggle-btn"
+          :class="{ on: local.hide_on_launch }"
+          @click="local.hide_on_launch = !local.hide_on_launch"
+        >
+          {{ local.hide_on_launch ? t("editor.enabled") : t("editor.disabled") }}
+        </button>
+      </div>
+
+      <div class="setting-actions">
+        <button class="primary small" :disabled="savingSettings" @click="saveSettings">
+          {{ savingSettings ? t("editor.working") : t("settings.save") }}
+        </button>
+        <span v-if="settingsStatus" class="hint">{{ settingsStatus }}</span>
+      </div>
+    </section>
+
+    <section class="card panel">
+      <header>
         <span class="chip"><Icon name="folder" :size="16" /></span>
         <div>
           <h2>{{ t("settings.dataDir") }}</h2>
@@ -139,6 +250,50 @@ async function copyRoot() {
         </button>
       </div>
       <p class="hint"><code>MLC_ROOT=/path</code> — {{ t("settings.rootHint") }}</p>
+    </section>
+
+    <section class="card panel">
+      <header>
+        <span class="chip"><Icon name="package" :size="16" /></span>
+        <div>
+          <h2>{{ t("settings.storage") }}</h2>
+          <p>{{ t("settings.storageHint") }}</p>
+        </div>
+      </header>
+
+      <div class="setting-row">
+        <div class="setting-label">
+          <strong>{{ t("settings.storageInstance") }}</strong>
+        </div>
+        <select v-model="storageInstance" :disabled="!instances.length">
+          <option v-for="instance in instances" :key="instance.name" :value="instance.name">
+            {{ instance.name }}
+          </option>
+        </select>
+      </div>
+
+      <div v-if="usage" class="usage-list">
+        <div v-for="entry in usage.entries" :key="entry.label" class="usage-row">
+          <span>{{ entry.label }}</span>
+          <span class="mono usage-path">{{ entry.path }}</span>
+          <strong class="mono">{{ formatBytes(entry.bytes) }}</strong>
+        </div>
+        <div class="usage-row total">
+          <span>{{ t("settings.total") }}</span>
+          <span />
+          <strong class="mono">{{ formatBytes(usage.total) }}</strong>
+        </div>
+      </div>
+
+      <div class="setting-actions">
+        <button class="ghost small" :disabled="storageBusy || !storageInstance" @click="loadUsage">
+          {{ t("settings.recalculate") }}
+        </button>
+        <button class="ghost small" :disabled="storageBusy || !storageInstance" @click="cleanup">
+          <Icon name="trash" :size="13" /> {{ t("settings.cleanup") }}
+        </button>
+        <span v-if="storageStatus" class="hint">{{ storageStatus }}</span>
+      </div>
     </section>
 
     <section class="card panel">
@@ -491,5 +646,91 @@ code {
 .fact strong {
   font-size: 14px;
   font-weight: 600;
+}
+
+.setting-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.02);
+  border: 1px solid var(--border);
+}
+
+.setting-label {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.setting-label strong {
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.setting-label small {
+  font-size: 11px;
+  color: var(--muted-2);
+}
+
+.setting-row input[type="number"] {
+  width: 76px;
+  flex: none;
+}
+
+.toggle-btn {
+  flex: none;
+  padding: 5px 12px;
+  border-radius: 999px;
+  font-size: 11px;
+  color: var(--muted);
+  background: rgba(255, 255, 255, 0.04);
+}
+
+.toggle-btn.on {
+  color: var(--accent);
+  border-color: rgba(92, 224, 140, 0.4);
+  background: rgba(92, 224, 140, 0.12);
+}
+
+.setting-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.usage-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.usage-row {
+  display: grid;
+  grid-template-columns: 110px 1fr auto;
+  gap: 10px;
+  align-items: baseline;
+  padding: 4px 2px;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.usage-row.total {
+  border-top: 1px solid var(--border);
+  margin-top: 4px;
+  padding-top: 8px;
+  color: var(--text);
+}
+
+.usage-path {
+  font-size: 10.5px;
+  color: var(--muted-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 </style>

@@ -14,7 +14,9 @@ import { t } from "../i18n";
 
 const emit = defineEmits<{ close: []; installed: [name: string] }>();
 
-const path = ref("");
+const props = defineProps<{ initialPath?: string | null }>();
+
+const path = ref(props.initialPath ?? "");
 const name = ref("");
 const info = ref<ModpackInfo | null>(null);
 const inspecting = ref(false);
@@ -152,6 +154,7 @@ onMounted(async () => {
       error.value = String(cause);
     }
   }
+  if (props.initialPath) await inspect();
 });
 
 onUnmounted(() => {

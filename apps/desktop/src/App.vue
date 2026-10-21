@@ -1,6 +1,15 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from "vue";
-import { api, events, type Bootstrap, type GameExit, type InstanceView, type UnlistenFn } from "./api";
+import { getCurrentWindow } from "@tauri-apps/api/window";
+import {
+  api,
+  events,
+  type Bootstrap,
+  type GameExit,
+  type InstanceView,
+  type LauncherSettings,
+  type UnlistenFn,
+} from "./api";
 import Icon from "./components/Icon.vue";
 import InstancesView from "./views/InstancesView.vue";
 import InstallView from "./views/InstallView.vue";
@@ -29,12 +38,21 @@ const logLoading = ref(false);
 
 const editorOpen = ref(false);
 const editorInstance = ref<string | null>(null);
+const editorKey = ref(0);
 const editorModpack = computed(
   () => instances.value.find((instance) => instance.name === editorInstance.value)?.modpack ?? null,
 );
 
 const importOpen = ref(false);
 const modpackOpen = ref(false);
+const modpackPath = ref<string | null>(null);
+const settings = ref<LauncherSettings>({ concurrency: 8, hide_on_launch: true });
+
+const archiveOpen = ref(false);
+const archivePath = ref<string | null>(null);
+const archiveName = ref("");
+const archiveBusy = ref(false);
+const archiveError = ref<string | null>(null);
 
 const nav = computed(() => [
   { id: "instances" as Page, label: t("nav.instances"), icon: "grid" },
@@ -94,6 +112,9 @@ async function launch(name: string) {
     await api.launchInstance(name);
     running.value = name;
     consoleOpen.value = true;
+    if (settings.value.hide_on_launch) {
+      await getCurrentWindow().hide().catch(() => undefined);
+    }
   } catch (cause) {
     error.value = String(cause);
   } finally {
@@ -164,16 +185,93 @@ function onModpackInstalled(name: string) {
   refresh();
 }
 
+async function pickArchive() {
+  const path = await api.pickFile(t("instances.importArchiveTitle"), ["zip"]);
+  if (!path) return;
+  archivePath.value = path;
+  const stem = path.split(/[\\/]/).pop() ?? "instance";
+  archiveName.value = stem.replace(/\.zip$/i, "");
+  archiveError.value = null;
+  archiveOpen.value = true;
+}
+
+async function confirmArchive() {
+  if (!archivePath.value) return;
+  const name = archiveName.value.trim();
+  if (!name) return;
+  archiveBusy.value = true;
+  archiveError.value = null;
+  try {
+    const instance = await api.importArchive(archivePath.value, name);
+    archiveOpen.value = false;
+    archivePath.value = null;
+    notify(t("app.importedArchive", { name: instance.name }));
+    await refresh();
+  } catch (cause) {
+    archiveError.value = String(cause);
+  } finally {
+    archiveBusy.value = false;
+  }
+}
+
+async function onSettings(next: LauncherSettings) {
+  settings.value = next;
+}
+
+function openModpack() {
+  modpackPath.value = null;
+  modpackOpen.value = true;
+}
+
+async function onDrop(paths: string[]) {
+  const file = paths[0];
+  if (!file) return;
+  const lower = file.toLowerCase();
+  if (lower.endsWith(".mrpack")) {
+    modpackPath.value = file;
+    modpackOpen.value = true;
+    return;
+  }
+  if (!lower.endsWith(".jar") && !lower.endsWith(".zip")) return;
+  if (!editorOpen.value || !editorInstance.value) {
+    notify(t("app.dropNeedInstance"));
+    return;
+  }
+  try {
+    if (lower.endsWith(".jar")) {
+      await api.addLocalMod(editorInstance.value, file);
+      notify(t("app.droppedMod", { file: file.split(/[\\/]/).pop() ?? file }));
+    } else {
+      await api.addLocalContent(editorInstance.value, "resourcepack", file);
+      notify(t("app.droppedContent", { file: file.split(/[\\/]/).pop() ?? file }));
+    }
+    editorKey.value += 1;
+  } catch (cause) {
+    error.value = String(cause);
+  }
+}
+
 const unlisteners: UnlistenFn[] = [];
 
 onMounted(async () => {
   await refresh();
+  try {
+    settings.value = await api.launcherSettings();
+  } catch (cause) {
+    error.value = String(cause);
+  }
   for (const listen of [
     () => events.onGameLine((line) => pushLine(line)),
     () =>
-      events.onGameExit((exit) => {
+      getCurrentWindow().onDragDropEvent((event) => {
+        if (event.payload.type === "drop") void onDrop(event.payload.paths);
+      }),
+    () =>
+      events.onGameExit(async (exit) => {
         consoleExit.value = exit;
         if (running.value === exit.instance) running.value = null;
+        await getCurrentWindow().show();
+        await getCurrentWindow().setFocus().catch(() => undefined);
         refresh();
       }),
   ]) {
@@ -249,7 +347,8 @@ onUnmounted(() => {
           @remove="remove"
           @new="page = 'install'"
           @import-mc="importOpen = true"
-          @modpack="modpackOpen = true"
+          @import-archive="pickArchive"
+          @modpack="openModpack"
           @refresh="refresh"
         />
 
@@ -267,6 +366,8 @@ onUnmounted(() => {
           :root="root"
           :java="bootstrap?.java ?? []"
           :instances="instances"
+          :settings="settings"
+          @settings="onSettings"
           @refresh="refresh"
         />
       </Transition>
@@ -285,10 +386,34 @@ onUnmounted(() => {
 
     <ImportDialog v-if="importOpen" @close="importOpen = false" @imported="onImported" />
 
-    <ModpackDialog v-if="modpackOpen" @close="modpackOpen = false" @installed="onModpackInstalled" />
+    <ModpackDialog
+      v-if="modpackOpen"
+      :initial-path="modpackPath"
+      @close="modpackOpen = false"
+      @installed="onModpackInstalled"
+    />
+
+    <div v-if="archiveOpen" class="archive-overlay" @click.self="archiveOpen = false">
+      <section class="archive-dialog">
+        <h3>{{ t("instances.importArchiveTitle") }}</h3>
+        <p class="mono archive-path">{{ archivePath }}</p>
+        <label>
+          <span>{{ t("instances.archiveName") }}</span>
+          <input v-model="archiveName" spellcheck="false" @keyup.enter="confirmArchive" />
+        </label>
+        <p v-if="archiveError" class="error">{{ archiveError }}</p>
+        <div class="archive-actions">
+          <button class="ghost" @click="archiveOpen = false">{{ t("action.cancel") }}</button>
+          <button class="primary" :disabled="archiveBusy || !archiveName.trim()" @click="confirmArchive">
+            {{ archiveBusy ? t("editor.working") : t("instances.import") }}
+          </button>
+        </div>
+      </section>
+    </div>
 
     <InstanceEditor
       v-if="editorOpen && editorInstance"
+      :key="`${editorInstance}-${editorKey}`"
       :name="editorInstance"
       :modpack="editorModpack"
       @close="editorOpen = false"
@@ -498,5 +623,57 @@ h1 {
 .toast-leave-to {
   opacity: 0;
   transform: translate(-50%, 8px);
+}
+
+.archive-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 24;
+  display: grid;
+  place-items: center;
+  padding: 36px;
+  background: rgba(4, 6, 9, 0.66);
+  backdrop-filter: blur(6px);
+}
+
+.archive-dialog {
+  width: min(460px, 100%);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 20px;
+  border-radius: 18px;
+  border: 1px solid var(--border-strong);
+  background: linear-gradient(180deg, rgba(24, 32, 42, 0.98), rgba(15, 21, 29, 0.98));
+  box-shadow: 0 30px 80px rgba(0, 0, 0, 0.6);
+}
+
+.archive-dialog h3 {
+  margin: 0;
+  font-size: 13px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.archive-dialog label {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.archive-path {
+  margin: 0;
+  font-size: 11px;
+  color: var(--muted-2);
+  word-break: break-all;
+}
+
+.archive-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
 }
 </style>

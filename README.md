@@ -3,10 +3,13 @@
 A Minecraft launcher for **Windows and Linux**, built from scratch. Rust core,
 headless CLI and a Tauri 2 desktop shell.
 
-Status: the core installs vanilla, Fabric and Quilt versions from the official
-upstreams and launches them. Mods and their required dependencies can be
-installed from Modrinth. Tested end to end on Linux with 1.20.1, through both
-the CLI and the desktop shell.
+Status: the core installs vanilla, Fabric, Quilt, Forge and NeoForge versions
+from the official upstreams and launches them. Mods and their required
+dependencies can be installed from Modrinth; modpacks, resource packs and
+shaders are supported too. The desktop shell also manages worlds, servers,
+crash reports, screenshots, instance archives and per-instance settings.
+Tested end to end on Linux with 1.20.1, through both the CLI and the desktop
+shell.
 
 - Rust workspace in `crates/`; the CLI is `mlc-cli`, binary `mlc`; the shared
   service layer is `mlc-app`.
@@ -48,6 +51,14 @@ cargo run -p mlc-cli -- worlds 1.20.1-fabric             # list worlds, --backup
 cargo run -p mlc-cli -- add-file 1.20.1-fabric mod.jar   # --kind resourcepack|shader for zips
 cargo run -p mlc-cli -- duplicate 1.20.1-fabric copy     # copy an instance
 cargo run -p mlc-cli -- export 1.20.1-fabric -o pack.mrpack
+cargo run -p mlc-cli -- archive 1.20.1-fabric -o inst.zip
+cargo run -p mlc-cli -- import-archive inst.zip --name copy
+cargo run -p mlc-cli -- servers 1.20.1-fabric            # --add "Name|host:port" / --remove INDEX
+cargo run -p mlc-cli -- crashes 1.20.1-fabric            # --show FILE / --delete FILE
+cargo run -p mlc-cli -- screenshots 1.20.1-fabric        # --delete FILE
+cargo run -p mlc-cli -- disk 1.20.1-fabric               # sizes of the instance and shared files
+cargo run -p mlc-cli -- cleanup 1.20.1-fabric            # remove logs, crash reports and natives
+cargo run -p mlc-cli -- meta 1.20.1-fabric --group Packs --notes "..." --icon icon.png
 ```
 
 The interface ships in English and Chinese; pick the language under Settings.

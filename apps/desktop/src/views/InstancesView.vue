@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { computed } from "vue";
-import type { InstanceView } from "../api";
+import { computed, onBeforeUnmount, ref, watch } from "vue";
+import { api, imageUrl, type InstanceView } from "../api";
 import CoverArt from "../components/CoverArt.vue";
 import Icon from "../components/Icon.vue";
 import { t } from "../i18n";
@@ -19,9 +19,37 @@ defineEmits<{
   remove: [name: string];
   new: [];
   importMc: [];
+  importArchive: [];
   modpack: [];
   refresh: [];
 }>();
+
+const query = ref("");
+const activeGroup = ref("*");
+const iconUrls = ref<Record<string, string>>({});
+const broken = ref<Record<string, boolean>>({});
+
+const groups = computed(() => {
+  const seen = new Set<string>();
+  for (const instance of props.instances) {
+    if (instance.group) seen.add(instance.group);
+  }
+  return [...seen].sort((left, right) => left.localeCompare(right));
+});
+
+const visible = computed(() => {
+  const needle = query.value.trim().toLowerCase();
+  return props.instances.filter((instance) => {
+    if (activeGroup.value !== "*" && instance.group !== activeGroup.value) return false;
+    if (!needle) return true;
+    return (
+      instance.name.toLowerCase().includes(needle) ||
+      instance.version_id.toLowerCase().includes(needle) ||
+      (instance.modpack ?? "").toLowerCase().includes(needle) ||
+      (instance.notes ?? "").toLowerCase().includes(needle)
+    );
+  });
+});
 
 function lastPlayed(instance: InstanceView): number {
   const match = instance.last_log?.match(/(\d+)\.log$/);
@@ -29,11 +57,38 @@ function lastPlayed(instance: InstanceView): number {
 }
 
 const featured = computed(() => {
-  if (!props.instances.length) return null;
-  return [...props.instances].sort((left, right) => lastPlayed(right) - lastPlayed(left))[0];
+  if (!visible.value.length) return null;
+  return [...visible.value].sort((left, right) => lastPlayed(right) - lastPlayed(left))[0];
 });
 
-const rest = computed(() => props.instances.filter((instance) => instance !== featured.value));
+const rest = computed(() => visible.value.filter((instance) => instance !== featured.value));
+
+function iconFor(instance: InstanceView): string | null {
+  if (broken.value[instance.name]) return null;
+  return iconUrls.value[instance.name] ?? null;
+}
+
+function markBroken(name: string) {
+  broken.value[name] = true;
+}
+
+async function loadIcons() {
+  for (const instance of props.instances) {
+    if (!instance.icon || iconUrls.value[instance.name]) continue;
+    try {
+      const bytes = await api.instanceIcon(instance.name);
+      if (bytes.byteLength) iconUrls.value[instance.name] = imageUrl(bytes, instance.icon);
+    } catch {
+      // An unreadable icon just falls back to the generated cover.
+    }
+  }
+}
+
+watch(() => props.instances, loadIcons, { immediate: true });
+
+onBeforeUnmount(() => {
+  Object.values(iconUrls.value).forEach((url) => URL.revokeObjectURL(url));
+});
 </script>
 
 <template>
@@ -52,10 +107,36 @@ const rest = computed(() => props.instances.filter((instance) => instance !== fe
     </div>
 
     <template v-else>
+      <div class="library-bar">
+        <label class="search">
+          <Icon name="search" :size="15" />
+          <input v-model="query" spellcheck="false" :placeholder="t('instances.search')" />
+        </label>
+        <div class="group-chips">
+          <button :class="{ active: activeGroup === '*' }" @click="activeGroup = '*'">
+            {{ t("instances.allGroups") }}
+          </button>
+          <button
+            v-for="group in groups"
+            :key="group"
+            :class="{ active: activeGroup === group }"
+            @click="activeGroup = group"
+          >
+            {{ group }}
+          </button>
+        </div>
+        <button class="ghost small" @click="$emit('importArchive')">
+          <Icon name="package" :size="13" /> {{ t("instances.importArchive") }}
+        </button>
+      </div>
+
+      <p v-if="!visible.length" class="empty-filter">{{ t("instances.noMatches") }}</p>
+
       <section v-if="featured" class="hero card">
         <div class="hero-wash" aria-hidden="true"><CoverArt :seed="featured.name" /></div>
         <div class="hero-art">
-          <CoverArt :seed="featured.name" rounded />
+          <img v-if="iconFor(featured)" :src="iconFor(featured)!" alt="" @error="markBroken(featured.name)" />
+          <CoverArt v-else :seed="featured.name" rounded />
         </div>
 
         <div class="hero-body">
@@ -67,6 +148,7 @@ const rest = computed(() => props.instances.filter((instance) => instance !== fe
             <span class="badge"><Icon name="user" :size="12" />{{ featured.username }}</span>
             <span class="badge"><Icon name="cpu" :size="12" />{{ featured.max_memory_mb }} MB</span>
             <span v-if="featured.modpack" class="badge"><Icon name="package" :size="12" />{{ featured.modpack }}</span>
+            <span v-if="featured.group" class="badge"><Icon name="grid" :size="12" />{{ featured.group }}</span>
             <span v-if="featured.imported" class="badge">{{ t("instances.importedBadge") }}</span>
             <span v-if="!featured.installed" class="badge warn">{{ t("instances.missing") }}</span>
             <span v-if="running === featured.name" class="badge ok">{{ t("instances.running") }}</span>
@@ -117,14 +199,15 @@ const rest = computed(() => props.instances.filter((instance) => instance !== fe
       <section v-if="rest.length" class="others">
         <header class="section-head">
           <h3>{{ t("instances.all") }}</h3>
-          <span class="count">{{ instances.length }}</span>
+          <span class="count">{{ visible.length }}</span>
           <button class="ghost small" @click="$emit('new')"><Icon name="plus" :size="14" />{{ t("instances.new") }}</button>
         </header>
 
         <div class="grid">
           <article v-for="instance in rest" :key="instance.name" class="tile">
             <div class="tile-art">
-              <CoverArt :seed="instance.name" />
+              <img v-if="iconFor(instance)" :src="iconFor(instance)!" alt="" @error="markBroken(instance.name)" />
+              <CoverArt v-else :seed="instance.name" />
               <div class="tile-overlay">
                 <button
                   v-if="running !== instance.name"
@@ -146,6 +229,7 @@ const rest = computed(() => props.instances.filter((instance) => instance !== fe
                 <h4>{{ instance.name }}</h4>
                 <p class="mono">{{ instance.version_id }}</p>
                 <p v-if="instance.modpack" class="pack">{{ instance.modpack }}</p>
+                <p v-if="instance.group" class="pack">{{ instance.group }}</p>
               </div>
               <div class="tile-actions">
                 <button class="icon" :title="t('instances.logsTitle')" @click="$emit('log', instance.name)">
@@ -178,6 +262,71 @@ const rest = computed(() => props.instances.filter((instance) => instance !== fe
   display: flex;
   flex-direction: column;
   gap: 22px;
+}
+
+.library-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.library-bar .search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1;
+  min-width: 180px;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.03);
+  color: var(--muted);
+}
+
+.library-bar .search input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  outline: none;
+}
+
+.group-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.group-chips button {
+  padding: 5px 11px;
+  border-radius: 999px;
+  font-size: 11px;
+  color: var(--muted);
+  background: transparent;
+}
+
+.group-chips button.active {
+  color: var(--accent);
+  border-color: rgba(92, 224, 140, 0.4);
+  background: rgba(92, 224, 140, 0.12);
+}
+
+.empty-filter {
+  margin: 0;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.hero-art img,
+.tile-art img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
 }
 
 .empty {

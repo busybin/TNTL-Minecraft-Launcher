@@ -10,8 +10,13 @@ use mlc_store::{RootLayout, StoreError};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+pub mod archive;
 pub mod content;
+pub mod crashes;
 pub mod mods;
+pub mod nbt;
+pub mod screenshots;
+pub mod servers;
 pub mod worlds;
 
 pub const INSTANCE_FILE: &str = "instance.json";
@@ -60,6 +65,15 @@ pub struct Instance {
     pub width: Option<u32>,
     pub height: Option<u32>,
     pub created_at: Option<String>,
+    /// Library group used for filtering.
+    #[serde(default)]
+    pub group: Option<String>,
+    /// Free-form note for the editor.
+    #[serde(default)]
+    pub notes: String,
+    /// Icon file stored in the instance directory, e.g. `icon.png`.
+    #[serde(default)]
+    pub icon: Option<PathBuf>,
 }
 
 /// A server address to join on launch.
@@ -131,6 +145,9 @@ impl Default for Instance {
             width: None,
             height: None,
             created_at: None,
+            group: None,
+            notes: String::new(),
+            icon: None,
         }
     }
 }
