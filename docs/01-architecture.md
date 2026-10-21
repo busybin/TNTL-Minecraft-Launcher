@@ -15,8 +15,9 @@
 mlc-model      pure data: version JSON, rules, arguments, asset index
 mlc-resolve    pure: version tree -> LaunchPlan + missing objects
 mlc-store      content-addressed objects, external read-only roots, verify/repair
-mlc-source     network sources: Mojang, Fabric, Quilt, NeoForge, Forge
-mlc-modrinth   Modrinth API: search, versions, dependency-aware installs
+mlc-source     network sources: Mojang, Fabric, Quilt
+mlc-forge      Forge and NeoForge installer jars: processors, patched client
+mlc-modrinth   Modrinth API: search, versions, dependency-aware installs and updates
 mlc-java       JVM discovery and version matching
 mlc-auth       Microsoft/Xbox auth, token refresh, OS keyring
 mlc-instance   instance model, mods, worlds, logs

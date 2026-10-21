@@ -33,7 +33,7 @@ export interface LoaderView {
   stable: boolean;
 }
 
-export type LoaderKind = "fabric" | "quilt";
+export type LoaderKind = "fabric" | "quilt" | "forge" | "neoforge";
 
 export interface ModInfo {
   file: string;

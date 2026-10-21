@@ -35,7 +35,7 @@ enum Command {
     /// Install a vanilla version, or a version with a mod loader on top.
     Install {
         version: String,
-        /// Mod loader to install: `fabric` or `quilt`.
+        /// Mod loader to install: `fabric`, `quilt`, `forge` or `neoforge`.
         #[arg(long, value_name = "LOADER")]
         loader: Option<String>,
         /// Loader build; defaults to the newest stable one.
@@ -187,7 +187,7 @@ fn run(cli: Cli) -> Result<i32> {
             no_instance,
             name,
         ),
-        Command::Loaders { version, loader, limit } => cmd_loaders(&version, &loader, limit),
+        Command::Loaders { version, loader, limit } => cmd_loaders(&launcher, &version, &loader, limit),
         Command::Import { path, name, version } => cmd_import(&launcher, &path, name, version),
         Command::Rename { instance, name } => cmd_rename(&launcher, &instance, &name),
         Command::Delete { instance, yes } => cmd_delete(&launcher, &instance, yes),
@@ -294,7 +294,7 @@ fn cmd_install(
     request.assets = !no_assets;
     if let Some(loader) = loader {
         let kind = LoaderKind::from_key(loader)
-            .with_context(|| format!("unknown loader {loader}; expected fabric or quilt"))?;
+            .with_context(|| format!("unknown loader {loader}; expected fabric, quilt, forge or neoforge"))?;
         request.loader = Some(kind);
         request.loader_version = loader_version;
     } else if loader_version.is_some() {
@@ -329,11 +329,10 @@ fn cmd_install(
     Ok(0)
 }
 
-fn cmd_loaders(version: &str, loader: &str, limit: usize) -> Result<i32> {
-    let kind =
-        LoaderKind::from_key(loader).with_context(|| format!("unknown loader {loader}; expected fabric or quilt"))?;
-    let http = mlc_source::Http::new()?;
-    let versions = http.loader_versions(kind, version)?;
+fn cmd_loaders(launcher: &Launcher, version: &str, loader: &str, limit: usize) -> Result<i32> {
+    let kind = LoaderKind::from_key(loader)
+        .with_context(|| format!("unknown loader {loader}; expected fabric, quilt, forge or neoforge"))?;
+    let versions = launcher.loader_versions(version, kind)?;
     if versions.is_empty() {
         println!("no {kind} build is published for {version}");
         return Ok(0);

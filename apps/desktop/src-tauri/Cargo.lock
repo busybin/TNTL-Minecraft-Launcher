@@ -1934,6 +1934,7 @@ dependencies = [
  "anyhow",
  "dirs 6.0.0",
  "mlc-auth",
+ "mlc-forge",
  "mlc-instance",
  "mlc-java",
  "mlc-launch",
@@ -1952,6 +1953,19 @@ version = "0.0.0"
 dependencies = [
  "thiserror 2.0.21",
  "uuid",
+]
+
+[[package]]
+name = "mlc-forge"
+version = "0.0.0"
+dependencies = [
+ "mlc-model",
+ "mlc-source",
+ "mlc-store",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "zip",
 ]
 
 [[package]]

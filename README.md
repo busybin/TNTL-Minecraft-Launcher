@@ -35,9 +35,12 @@ cargo run -p mlc-cli -- verify 1.20.1      # every file is present and hashed
 cargo run -p mlc-cli -- launch 1.20.1
 cargo run -p mlc-cli -- loaders 1.20.1     # Fabric builds published for 1.20.1
 cargo run -p mlc-cli -- install 1.20.1 --loader fabric   # instance 1.20.1-fabric
+cargo run -p mlc-cli -- install 1.20.1 --loader forge    # installer based loaders too
+cargo run -p mlc-cli -- install 1.21.1 --loader neoforge # needs Java 21
 cargo run -p mlc-cli -- mods 1.20.1-fabric               # list, --disable / --enable
 cargo run -p mlc-cli -- search sodium --instance 1.20.1-fabric
 cargo run -p mlc-cli -- add iris 1.20.1-fabric           # also installs required dependencies
+cargo run -p mlc-cli -- updates 1.20.1-fabric            # newer builds, --apply to install
 ```
 
 The data directory defaults to the platform data dir (`~/.local/share/mc-launcher`

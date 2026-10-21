@@ -16,15 +16,24 @@ use crate::http::{Http, SourceError};
 pub enum LoaderKind {
     Fabric,
     Quilt,
+    Forge,
+    NeoForge,
 }
 
 impl LoaderKind {
-    pub const ALL: [LoaderKind; 2] = [LoaderKind::Fabric, LoaderKind::Quilt];
+    pub const ALL: [LoaderKind; 4] = [
+        LoaderKind::Fabric,
+        LoaderKind::Quilt,
+        LoaderKind::Forge,
+        LoaderKind::NeoForge,
+    ];
 
     pub fn key(self) -> &'static str {
         match self {
             Self::Fabric => "fabric",
             Self::Quilt => "quilt",
+            Self::Forge => "forge",
+            Self::NeoForge => "neoforge",
         }
     }
 
@@ -32,21 +41,30 @@ impl LoaderKind {
         match value.trim().to_ascii_lowercase().as_str() {
             "fabric" => Some(Self::Fabric),
             "quilt" => Some(Self::Quilt),
+            "forge" => Some(Self::Forge),
+            "neoforge" => Some(Self::NeoForge),
             _ => None,
         }
     }
 
-    fn meta(self) -> &'static str {
+    /// Forge and NeoForge publish installer jars; `mlc-forge` drives them.
+    pub fn is_installer(self) -> bool {
+        matches!(self, Self::Forge | Self::NeoForge)
+    }
+
+    fn meta(self) -> Option<&'static str> {
         match self {
-            Self::Fabric => endpoints::FABRIC_META,
-            Self::Quilt => endpoints::QUILT_META,
+            Self::Fabric => Some(endpoints::FABRIC_META),
+            Self::Quilt => Some(endpoints::QUILT_META),
+            _ => None,
         }
     }
 
-    fn maven(self) -> &'static str {
+    fn maven(self) -> Option<&'static str> {
         match self {
-            Self::Fabric => endpoints::FABRIC_MAVEN,
-            Self::Quilt => endpoints::QUILT_MAVEN,
+            Self::Fabric => Some(endpoints::FABRIC_MAVEN),
+            Self::Quilt => Some(endpoints::QUILT_MAVEN),
+            _ => None,
         }
     }
 }
@@ -95,7 +113,10 @@ fn quilt_stable(version: &str) -> bool {
 impl Http {
     /// Loader builds published for `game`, newest first.
     pub fn loader_versions(&self, kind: LoaderKind, game: &str) -> Result<Vec<LoaderVersion>, SourceError> {
-        let url = format!("{}/versions/loader/{game}", kind.meta());
+        let meta = kind
+            .meta()
+            .ok_or_else(|| SourceError::Loader(format!("{kind} is installed from its own installer")))?;
+        let url = format!("{meta}/versions/loader/{game}");
         let body = self.get_bytes(&url, 4 * 1024 * 1024)?;
         let versions = match kind {
             LoaderKind::Fabric => serde_json::from_slice::<Vec<Entry<FabricLoader>>>(&body)
@@ -114,13 +135,21 @@ impl Http {
                     version: entry.loader.version,
                 })
                 .collect(),
+            _ => {
+                return Err(SourceError::Loader(format!(
+                    "{kind} is installed from its own installer"
+                )));
+            }
         };
         Ok(versions)
     }
 
     /// Ready-made version JSON for `game` + loader build.
     pub fn loader_profile(&self, kind: LoaderKind, game: &str, loader: &str) -> Result<LoaderProfile, SourceError> {
-        let url = format!("{}/versions/loader/{game}/{loader}/profile/json", kind.meta());
+        let meta = kind
+            .meta()
+            .ok_or_else(|| SourceError::Loader(format!("{kind} is installed from its own installer")))?;
+        let url = format!("{meta}/versions/loader/{game}/{loader}/profile/json");
         let bytes = self.get_bytes(&url, 4 * 1024 * 1024)?;
         let json: VersionJson = serde_json::from_slice(&bytes).map_err(|error| decode_error(&url, error))?;
         if json.id.is_empty() {
@@ -129,7 +158,9 @@ impl Http {
         if json.libraries.iter().any(|library| library.url.is_none()) {
             // Profiles are expected to carry explicit maven roots; without one
             // the libraries would silently fall back to Mojang's repository.
-            let fallback = kind.maven();
+            let fallback = kind
+                .maven()
+                .ok_or_else(|| SourceError::Loader(format!("{kind} has no maven repository")))?;
             let mut json = json;
             for library in &mut json.libraries {
                 if library.url.is_none() {

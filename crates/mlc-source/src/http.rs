@@ -31,6 +31,8 @@ pub enum SourceError {
     UnknownVersion(String),
     #[error("download failed after {attempts} attempts: {url}")]
     Retries { attempts: u32, url: String },
+    #[error("download body was cut off: {0}")]
+    Body(String),
     #[error("{0}")]
     Loader(String),
     #[error(transparent)]
@@ -204,7 +206,10 @@ impl Http {
                 }
                 Err(error) => {
                     let _ = fs::remove_file(&temp);
-                    let retry = matches!(error, SourceError::Network(_) | SourceError::Status { .. });
+                    let retry = matches!(
+                        error,
+                        SourceError::Network(_) | SourceError::Status { .. } | SourceError::Body(_)
+                    );
                     last_error = Some(error);
                     if !retry {
                         break;
@@ -231,10 +236,9 @@ impl Http {
         let mut buffer = [0u8; 64 * 1024];
         let mut total = 0u64;
         loop {
-            let read = response.read(&mut buffer).map_err(|error| SourceError::Io {
-                path: dest.to_path_buf(),
-                source: error,
-            })?;
+            let read = response
+                .read(&mut buffer)
+                .map_err(|error| SourceError::Body(error.to_string()))?;
             if read == 0 {
                 break;
             }

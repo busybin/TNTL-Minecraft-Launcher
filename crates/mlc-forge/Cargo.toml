@@ -1,0 +1,15 @@
+[package]
+name = "mlc-forge"
+version = "0.0.0"
+edition = "2024"
+publish = false
+license.workspace = true
+
+[dependencies]
+mlc-model = { path = "../mlc-model" }
+mlc-source = { path = "../mlc-source" }
+mlc-store = { path = "../mlc-store" }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+zip.workspace = true

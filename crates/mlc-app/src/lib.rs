@@ -373,6 +373,9 @@ impl Launcher {
     /// Loader builds published for a game version, newest first.
     pub fn loader_versions(&self, game: &str, kind: LoaderKind) -> Result<Vec<LoaderVersion>> {
         let http = Http::new()?;
+        if let Some(forge) = mlc_forge::ForgeKind::from_loader(kind) {
+            return Ok(mlc_forge::versions(&http, forge, game)?);
+        }
         Ok(http.loader_versions(kind, game)?)
     }
 
@@ -393,6 +396,7 @@ impl Launcher {
 
         let http = Http::new()?;
         let target = match request.loader {
+            Some(kind) if kind.is_installer() => self.install_forge(&http, request, kind, progress)?,
             Some(kind) => {
                 let (id, profile) =
                     self.loader_profile(&http, &request.version, kind, request.loader_version.as_deref())?;
@@ -413,6 +417,57 @@ impl Launcher {
             self.create_instance(&instance)?;
         }
         Ok(report)
+    }
+
+    /// Forge and NeoForge run their own installer over the vanilla client jar,
+    /// so that version has to be installed before the loader is.
+    fn install_forge(
+        &self,
+        http: &Http,
+        request: &InstallRequest,
+        kind: LoaderKind,
+        progress: &(dyn Fn(InstallEvent) + Send + Sync),
+    ) -> Result<String> {
+        let forge = mlc_forge::ForgeKind::from_loader(kind)
+            .with_context(|| format!("{kind} does not install from an installer jar"))?;
+        let options = InstallOptions {
+            assets: request.assets,
+            ..InstallOptions::default()
+        };
+        Installer::new(http, self.layout(), Environment::current()).install(&request.version, &options, progress)?;
+
+        let java = self.install_java(&request.version)?;
+        let installer = mlc_forge::ForgeInstaller::new(http, self.layout(), java);
+        let version = match request.loader_version.clone() {
+            Some(version) => version,
+            None => {
+                installer
+                    .versions(forge, &request.version)?
+                    .into_iter()
+                    .next()
+                    .with_context(|| format!("no {forge} build is published for {}", request.version))?
+                    .version
+            }
+        };
+        let installed = installer.install(forge, &request.version, &version, progress)?;
+        Ok(installed.version_id)
+    }
+
+    /// Java runtime the game version asks for; the installer processors run on it.
+    fn install_java(&self, version_id: &str) -> Result<PathBuf> {
+        let path = self.layout().version_json(version_id);
+        let bytes = fs::read(&path).with_context(|| format!("version {version_id} is not installed"))?;
+        let json: VersionJson =
+            serde_json::from_slice(&bytes).with_context(|| format!("invalid version json at {}", path.display()))?;
+        let required = json
+            .java_version
+            .as_ref()
+            .and_then(|java| java.major_version)
+            .unwrap_or(8);
+        match mlc_java::select(&mlc_java::discover(), required) {
+            Some(install) => Ok(install.path.clone()),
+            None => bail!("no Java {required} runtime found; install one or point JAVA_HOME at it"),
+        }
     }
 
     /// Fetch a loader profile and check that it is safe to install.

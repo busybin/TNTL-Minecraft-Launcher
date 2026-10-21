@@ -48,7 +48,16 @@ const installedSet = computed(() => new Set(props.installed));
 
 const picked = computed(() => versions.value.find((version) => version.id === selected.value) ?? null);
 
-const loaderLabel = computed(() => (loaderKind.value === "vanilla" ? "Vanilla" : loaderKind.value === "fabric" ? "Fabric" : "Quilt"));
+const LOADER_LABELS: Record<LoaderKind, string> = {
+  fabric: "Fabric",
+  quilt: "Quilt",
+  forge: "Forge",
+  neoforge: "NeoForge",
+};
+
+const loaderLabel = computed(() =>
+  loaderKind.value === "vanilla" ? "Vanilla" : LOADER_LABELS[loaderKind.value],
+);
 
 const stableLoaders = computed(() => loaderVersions.value.filter((entry) => entry.stable));
 const betaLoaders = computed(() => loaderVersions.value.filter((entry) => !entry.stable));
@@ -99,6 +108,10 @@ const stageLabel = computed(() => {
       return "Downloading libraries and client jar";
     case "assets":
       return "Downloading assets";
+    case "installer":
+      return "Downloading the loader installer";
+    case "processors":
+      return "Running loader processors";
     default:
       return "Preparing";
   }
@@ -275,6 +288,16 @@ onUnmounted(() => unlisteners.forEach((unlisten) => unlisten()));
             </button>
             <button :class="{ active: loaderKind === 'quilt' }" :disabled="installing" @click="loaderKind = 'quilt'">
               Quilt
+            </button>
+            <button :class="{ active: loaderKind === 'forge' }" :disabled="installing" @click="loaderKind = 'forge'">
+              Forge
+            </button>
+            <button
+              :class="{ active: loaderKind === 'neoforge' }"
+              :disabled="installing"
+              @click="loaderKind = 'neoforge'"
+            >
+              NeoForge
             </button>
           </div>
         </div>

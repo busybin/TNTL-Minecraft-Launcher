@@ -775,6 +775,7 @@ dependencies = [
  "anyhow",
  "dirs",
  "mlc-auth",
+ "mlc-forge",
  "mlc-instance",
  "mlc-java",
  "mlc-launch",
@@ -813,6 +814,19 @@ dependencies = [
  "mlc-source",
  "mlc-store",
  "serde_json",
+]
+
+[[package]]
+name = "mlc-forge"
+version = "0.0.0"
+dependencies = [
+ "mlc-model",
+ "mlc-source",
+ "mlc-store",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "zip",
 ]
 
 [[package]]

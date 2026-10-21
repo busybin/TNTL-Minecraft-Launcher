@@ -46,6 +46,10 @@ document and `scripts/check-endpoints.sh`.
 | `maven.neoforged.net` | NeoForge |
 | `repo.spongepowered.org` | Mixin artifacts referenced by Forge |
 
+Forge and NeoForge are installed by running the processors of their official
+installer jars. Those processors fetch their own tooling from the same maven
+hosts and mojmaps from the Mojang hosts listed above.
+
 ### Content
 
 | Host | Purpose |
