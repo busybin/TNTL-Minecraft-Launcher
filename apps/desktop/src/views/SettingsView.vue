@@ -2,6 +2,7 @@
 import { ref } from "vue";
 import type { InstanceView, JavaView } from "../api";
 import Icon from "../components/Icon.vue";
+import { LOCALES, locale, setLocale, t } from "../i18n";
 
 const props = defineProps<{
   root: string;
@@ -26,28 +27,49 @@ async function copyRoot() {
   <div class="page scroll">
     <section class="card panel">
       <header>
+        <span class="chip"><Icon name="info" :size="16" /></span>
+        <div>
+          <h2>{{ t("settings.language") }}</h2>
+          <p>{{ t("settings.languageHint") }}</p>
+        </div>
+      </header>
+
+      <div class="segmented">
+        <button
+          v-for="entry in LOCALES"
+          :key="entry"
+          :class="{ active: locale === entry }"
+          @click="setLocale(entry)"
+        >
+          {{ t(`language.${entry}`) }}
+        </button>
+      </div>
+    </section>
+
+    <section class="card panel">
+      <header>
         <span class="chip"><Icon name="folder" :size="16" /></span>
         <div>
-          <h2>Data directory</h2>
-          <p>Holds <code>instances/</code>, <code>versions/</code>, <code>libraries/</code> and <code>assets/</code>.</p>
+          <h2>{{ t("settings.dataDir") }}</h2>
+          <p>{{ t("settings.dataDirHint") }}</p>
         </div>
       </header>
 
       <div class="path-row">
         <span class="mono path">{{ root }}</span>
         <button class="ghost small" @click="copyRoot">
-          <Icon :name="copied ? 'check' : 'copy'" :size="14" />{{ copied ? "Copied" : "Copy" }}
+          <Icon :name="copied ? 'check' : 'copy'" :size="14" />{{ copied ? t("settings.copied") : t("settings.copy") }}
         </button>
       </div>
-      <p class="hint">Start the launcher with <code>MLC_ROOT=/path</code> to use another location.</p>
+      <p class="hint"><code>MLC_ROOT=/path</code> — {{ t("settings.rootHint") }}</p>
     </section>
 
     <section class="card panel">
       <header>
         <span class="chip"><Icon name="cpu" :size="16" /></span>
         <div>
-          <h2>Java runtimes</h2>
-          <p>Found through <code>JAVA_HOME</code>, <code>PATH</code> and the usual install locations.</p>
+          <h2>{{ t("settings.java") }}</h2>
+          <p>{{ t("settings.javaHint") }}</p>
         </div>
       </header>
 
@@ -59,23 +81,23 @@ async function copyRoot() {
           <span v-if="runtime.vendor" class="vendor">{{ runtime.vendor }}</span>
         </div>
       </div>
-      <p v-else class="warn-note"><Icon name="alert" :size="15" />No Java runtime found — the game cannot start without one.</p>
+      <p v-else class="warn-note"><Icon name="alert" :size="15" />{{ t("settings.noJava") }}</p>
     </section>
 
     <section class="card panel">
       <header>
         <span class="chip"><Icon name="info" :size="16" /></span>
         <div>
-          <h2>About</h2>
-          <p>MC Launcher 0.1.0 · GPL-3.0-or-later</p>
+          <h2>{{ t("settings.about") }}</h2>
+          <p>{{ t("settings.aboutText") }}</p>
         </div>
       </header>
       <div class="facts">
-        <div class="fact"><span>Instances</span><strong>{{ instances.length }}</strong></div>
-        <div class="fact"><span>Game files</span><strong>Mojang</strong></div>
-        <div class="fact"><span>Platforms</span><strong>Windows · Linux</strong></div>
+        <div class="fact"><span>{{ t("settings.instances") }}</span><strong>{{ instances.length }}</strong></div>
+        <div class="fact"><span>{{ t("settings.gameFiles") }}</span><strong>Mojang</strong></div>
+        <div class="fact"><span>{{ t("settings.platforms") }}</span><strong>Windows · Linux</strong></div>
       </div>
-      <p class="hint">Downloads come directly from Mojang. No mirrors, no region detection, no telemetry.</p>
+      <p class="hint">{{ t("settings.privacy") }}</p>
     </section>
   </div>
 </template>
@@ -207,6 +229,31 @@ code {
   border: 1px solid rgba(255, 200, 87, 0.22);
   border-radius: 12px;
   padding: 10px 12px;
+}
+
+.segmented {
+  display: flex;
+  gap: 6px;
+  padding: 4px;
+  border-radius: 11px;
+  background: rgba(6, 9, 13, 0.6);
+  border: 1px solid var(--border);
+}
+
+.segmented button {
+  flex: 1;
+  padding: 7px 10px;
+  font-size: 12px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--muted);
+}
+
+.segmented button.active {
+  color: var(--text);
+  background: rgba(92, 224, 140, 0.12);
+  border-color: rgba(92, 224, 140, 0.35);
 }
 
 .facts {

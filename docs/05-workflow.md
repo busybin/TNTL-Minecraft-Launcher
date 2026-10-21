@@ -53,6 +53,18 @@ The desktop app is scaffolded once, after P1, so the core is stable first:
 cd apps && pnpm create tauri-app@latest desktop --template vue-ts --manager pnpm
 ```
 
+## Packaging
+
+```sh
+cd apps/desktop
+pnpm tauri build --bundles deb,appimage   # Linux
+pnpm tauri build --bundles nsis           # Windows, on Windows only
+```
+
+Bundles land in `$CARGO_TARGET_DIR/release/bundle/`. The AppImage is
+self-contained; the deb expects the distribution to provide webkit2gtk-4.1.
+The NSIS installer is configured but has not been built on Windows yet.
+
 ## Build host
 
 The GUI must be developed on a machine with a desktop session, because the

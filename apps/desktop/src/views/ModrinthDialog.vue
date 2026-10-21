@@ -9,6 +9,7 @@ import {
   type UnlistenFn,
 } from "../api";
 import Icon from "../components/Icon.vue";
+import { t } from "../i18n";
 
 const props = defineProps<{ instance: string }>();
 const emit = defineEmits<{ close: []; installed: [] }>();
@@ -57,20 +58,22 @@ async function search(more: boolean) {
 function onProgress(event: ModProgress) {
   switch (event.stage) {
     case "resolving":
-      status.value = `Resolving ${event.project}…`;
+      status.value = t("modrinth.resolving", { name: event.project });
       break;
     case "downloading": {
       const size = event.total
         ? `${formatBytes(event.done)} / ${formatBytes(event.total)}`
         : formatBytes(event.done);
-      status.value = `${event.project} · ${size}`;
+      status.value = t("modrinth.progress", { name: event.project, size });
       break;
     }
     case "installed":
-      status.value = `Installed ${event.title} ${event.version}${event.dependency ? " (dependency)" : ""}`;
+      status.value =
+        t("modrinth.installedVersion", { name: event.title, version: event.version }) +
+        (event.dependency ? t("modrinth.dependency") : "");
       break;
     case "skipped":
-      status.value = `Already installed: ${event.title}`;
+      status.value = t("modrinth.skipped", { name: event.title });
       break;
   }
 }
@@ -78,13 +81,13 @@ function onProgress(event: ModProgress) {
 async function install(hit: ModSearchHit) {
   installing.value = hit.slug;
   error.value = null;
-  status.value = `Preparing ${hit.title}…`;
+  status.value = t("modrinth.preparing", { name: hit.title });
   try {
     const mods = await api.installMods(props.instance, [hit.project_id]);
     const fresh = mods.filter((mod) => !mod.skipped).length;
     status.value = fresh
-      ? `Installed ${fresh} file${fresh === 1 ? "" : "s"} for ${hit.title}`
-      : `${hit.title} is already installed`;
+      ? t("modrinth.installedCount", { count: fresh, name: hit.title })
+      : t("modrinth.alreadyInstalled", { name: hit.title });
     const entry = hits.value.find((item) => item.project_id === hit.project_id);
     if (entry) entry.installed = true;
     emit("installed");
@@ -109,11 +112,11 @@ function formatDownloads(value: number): string {
       <header>
         <span class="chip"><Icon name="spark" :size="16" /></span>
         <div class="head-text">
-          <h2>Modrinth</h2>
-          <p v-if="game">{{ game }} · {{ loader }} · {{ total }} mods</p>
-          <p v-else>Loading the catalogue</p>
+          <h2>{{ t("modrinth.title") }}</h2>
+          <p v-if="game">{{ t("modrinth.summary", { game, loader, count: total }) }}</p>
+          <p v-else>{{ t("modrinth.loading") }}</p>
         </div>
-        <button class="icon" title="Close" @click="$emit('close')"><Icon name="close" /></button>
+        <button class="icon" :title="t('action.close')" @click="$emit('close')"><Icon name="close" /></button>
       </header>
 
       <form class="search" @submit.prevent="search(false)">
@@ -121,19 +124,19 @@ function formatDownloads(value: number): string {
         <input
           v-model="query"
           spellcheck="false"
-          placeholder="Search mods, e.g. sodium or jei"
+          :placeholder="t('modrinth.searchPlaceholder')"
           :disabled="searching || installing !== null"
         />
         <button class="ghost" type="submit" :disabled="searching || installing !== null">
-          {{ searching ? "Searching…" : "Search" }}
+          {{ searching ? t("modrinth.searching") : t("modrinth.search") }}
         </button>
       </form>
 
       <p v-if="error" class="error">{{ error }}</p>
 
       <div class="results">
-        <p v-if="searching && !hits.length" class="empty">Searching Modrinth…</p>
-        <p v-else-if="!hits.length" class="empty">No mods match this search.</p>
+        <p v-if="searching && !hits.length" class="empty">{{ t("modrinth.searchingCatalogue") }}</p>
+        <p v-else-if="!hits.length" class="empty">{{ t("modrinth.noResults") }}</p>
         <ul v-else>
           <li v-for="hit in hits" :key="hit.project_id">
             <img v-if="hit.icon_url" :src="hit.icon_url" alt="" loading="lazy" />
@@ -141,7 +144,7 @@ function formatDownloads(value: number): string {
             <div class="text">
               <div class="title-line">
                 <strong>{{ hit.title }}</strong>
-                <small>by {{ hit.author }} · {{ formatDownloads(hit.downloads) }} downloads</small>
+                <small>{{ t("modrinth.by", { author: hit.author, downloads: formatDownloads(hit.downloads) }) }}</small>
               </div>
               <p>{{ hit.description }}</p>
             </div>
@@ -150,7 +153,7 @@ function formatDownloads(value: number): string {
               :disabled="installing !== null || hit.installed"
               @click="install(hit)"
             >
-              {{ hit.installed ? "Installed" : installing === hit.slug ? "Installing…" : "Install" }}
+              {{ hit.installed ? t("modrinth.installed") : installing === hit.slug ? t("modrinth.installing") : t("modrinth.install") }}
             </button>
           </li>
         </ul>
@@ -160,13 +163,13 @@ function formatDownloads(value: number): string {
           :disabled="loadingMore || installing !== null"
           @click="search(true)"
         >
-          {{ loadingMore ? "Loading…" : "Load more" }}
+          {{ loadingMore ? t("modrinth.loadingMore") : t("modrinth.loadMore") }}
         </button>
       </div>
 
       <footer>
         <span v-if="status" class="status">{{ status }}</span>
-        <button class="ghost" @click="$emit('close')">Close</button>
+        <button class="ghost" @click="$emit('close')">{{ t("action.close") }}</button>
       </footer>
       </section>
     </div>

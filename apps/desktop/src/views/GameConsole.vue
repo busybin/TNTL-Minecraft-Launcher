@@ -2,6 +2,7 @@
 import { nextTick, ref, watch } from "vue";
 import { formatDuration, type GameExit } from "../api";
 import Icon from "../components/Icon.vue";
+import { t } from "../i18n";
 
 const props = defineProps<{
   title: string;
@@ -47,19 +48,19 @@ function lineClass(line: string): string {
           <span class="terminal-badge"><Icon name="terminal" :size="16" /></span>
           <div>
             <strong>{{ title }}</strong>
-            <span v-if="running" class="badge ok"><i class="live" />running</span>
+            <span v-if="running" class="badge ok"><i class="live" />{{ t("instances.running") }}</span>
           </div>
         </div>
         <div class="buttons">
           <button v-if="running" class="danger" @click="$emit('stop')">
-            <Icon name="stop" :size="13" />Stop game
+            <Icon name="stop" :size="13" />{{ t("console.stopGame") }}
           </button>
-          <button class="icon" title="Close" @click="$emit('close')"><Icon name="close" /></button>
+          <button class="icon" :title="t('action.close')" @click="$emit('close')"><Icon name="close" /></button>
         </div>
       </header>
 
       <div ref="body" class="body mono scroll" @scroll="onScroll">
-        <p v-if="loading" class="note">Loading…</p>
+        <p v-if="loading" class="note">{{ t("console.loading") }}</p>
         <template v-else>
           <p v-for="(line, index) in lines" :key="index" class="line" :class="lineClass(line)">
             {{ line || " " }}
@@ -68,12 +69,12 @@ function lineClass(line: string): string {
       </div>
 
       <footer>
-        <span v-if="follow" class="follow"><i />following</span>
-        <span v-else class="follow paused">paused</span>
+        <span v-if="follow" class="follow"><i />{{ t("console.following") }}</span>
+        <span v-else class="follow paused">{{ t("console.paused") }}</span>
 
         <template v-if="exit">
           <span v-if="exit.crash" class="badge danger">{{ exit.crash.kind }}</span>
-          <span v-else class="badge ok">exit {{ exit.exit_code ?? "?" }}</span>
+          <span v-else class="badge ok">{{ t("console.exit", { code: exit.exit_code ?? "?" }) }}</span>
           <span class="duration mono">{{ formatDuration(exit.duration_ms) }}</span>
         </template>
 

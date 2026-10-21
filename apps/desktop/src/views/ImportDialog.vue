@@ -2,6 +2,7 @@
 import { ref } from "vue";
 import { api } from "../api";
 import Icon from "../components/Icon.vue";
+import { t } from "../i18n";
 
 const emit = defineEmits<{ close: []; imported: [name: string] }>();
 
@@ -14,7 +15,7 @@ const error = ref<string | null>(null);
 async function run() {
   const target = path.value.trim();
   if (!target) {
-    error.value = "Point this at a .minecraft directory.";
+    error.value = t("import.pointAt");
     return;
   }
   busy.value = true;
@@ -40,37 +41,37 @@ async function run() {
       <header>
         <span class="chip"><Icon name="folder" :size="16" /></span>
         <div class="head-text">
-          <h2>Import .minecraft</h2>
-          <p>Use an existing installation without copying its files</p>
+          <h2>{{ t("import.title") }}</h2>
+          <p>{{ t("import.subtitle") }}</p>
         </div>
-        <button class="icon" title="Close" @click="$emit('close')"><Icon name="close" /></button>
+        <button class="icon" :title="t('action.close')" @click="$emit('close')"><Icon name="close" /></button>
       </header>
 
       <p v-if="error" class="error">{{ error }}</p>
 
       <div class="body">
         <label>
-          <span>.minecraft directory</span>
+          <span>{{ t("import.path") }}</span>
           <input v-model="path" class="mono" spellcheck="false" placeholder="/home/you/.minecraft" />
         </label>
         <label>
-          <span>Instance name <small>defaults to the version id</small></span>
-          <input v-model="name" spellcheck="false" placeholder="optional" />
+          <span>{{ t("import.name") }} <small>{{ t("import.nameHint") }}</small></span>
+          <input v-model="name" spellcheck="false" :placeholder="t('import.optional')" />
         </label>
         <label>
-          <span>Version <small>defaults to the newest one in that directory</small></span>
-          <input v-model="version" class="mono" spellcheck="false" placeholder="optional, e.g. 1.20.1" />
+          <span>{{ t("import.version") }} <small>{{ t("import.versionHint") }}</small></span>
+          <input v-model="version" class="mono" spellcheck="false" :placeholder="`${t('import.optional')}, e.g. 1.20.1`" />
         </label>
         <p class="hint">
           <Icon name="info" :size="13" />
-          <span>Versions, libraries and assets stay where they are; the instance only points at them.</span>
+          <span>{{ t("import.hint") }}</span>
         </p>
       </div>
 
       <footer>
-        <button class="ghost" @click="$emit('close')">Cancel</button>
+        <button class="ghost" @click="$emit('close')">{{ t("action.cancel") }}</button>
         <button class="primary" :disabled="busy" @click="run">
-          {{ busy ? "Importing…" : "Import" }}
+          {{ busy ? t("import.busy") : t("import.button") }}
         </button>
       </footer>
     </section>

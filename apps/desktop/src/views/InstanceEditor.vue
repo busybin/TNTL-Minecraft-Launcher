@@ -13,6 +13,7 @@ import {
 } from "../api";
 import Icon from "../components/Icon.vue";
 import ModrinthDialog from "./ModrinthDialog.vue";
+import { t } from "../i18n";
 
 const props = defineProps<{ name: string }>();
 const emit = defineEmits<{ close: []; saved: [] }>();
@@ -53,9 +54,9 @@ onBeforeUnmount(() => unlisten?.());
 function onProgress(event: ModProgress) {
   if (event.stage === "downloading") {
     const size = event.total ? `${formatBytes(event.done)} / ${formatBytes(event.total)}` : formatBytes(event.done);
-    modStatus.value = `${event.project} · ${size}`;
+    modStatus.value = t("modrinth.progress", { name: event.project, size });
   } else if (event.stage === "resolving") {
-    modStatus.value = `Resolving ${event.project}…`;
+    modStatus.value = t("modrinth.resolving", { name: event.project });
   }
 }
 
@@ -70,12 +71,12 @@ async function reloadMods() {
 async function checkUpdates() {
   checking.value = true;
   error.value = null;
-  modStatus.value = "Checking Modrinth…";
+  modStatus.value = t("editor.checkingModrinth");
   try {
     updates.value = await api.checkModUpdates(props.name);
     modStatus.value = updates.value.length
-      ? `${updates.value.length} update${updates.value.length === 1 ? "" : "s"} available`
-      : "All mods are up to date";
+      ? t("editor.updatesAvailable", { count: updates.value.length })
+      : t("editor.allUpToDate");
   } catch (cause) {
     error.value = String(cause);
     modStatus.value = null;
@@ -89,9 +90,7 @@ async function applyUpdates(files: string[]) {
   error.value = null;
   try {
     const applied = await api.updateMods(props.name, files);
-    modStatus.value = applied.length
-      ? `Updated ${applied.length} mod${applied.length === 1 ? "" : "s"}`
-      : "Nothing to update";
+    modStatus.value = applied.length ? t("editor.updated", { count: applied.length }) : t("editor.nothingToUpdate");
     updates.value = files.length ? updates.value.filter((update) => !files.includes(update.file)) : [];
     await reloadMods();
   } catch (cause) {
@@ -153,39 +152,39 @@ async function save() {
         <span class="chip"><Icon name="edit" :size="16" /></span>
         <div class="head-text">
           <h2>{{ name }}</h2>
-          <p>Instance settings</p>
+          <p>{{ t("editor.instanceSettings") }}</p>
         </div>
-        <button class="icon" title="Close" @click="$emit('close')"><Icon name="close" /></button>
+        <button class="icon" :title="t('action.close')" @click="$emit('close')"><Icon name="close" /></button>
       </header>
 
       <p v-if="error" class="error">{{ error }}</p>
 
       <div v-if="config" class="body scroll">
         <div class="group">
-          <h3>Game</h3>
+          <h3>{{ t("editor.game") }}</h3>
           <div class="grid">
             <label>
-              <span>Instance name</span>
+              <span>{{ t("editor.instanceName") }}</span>
               <input v-model="name" spellcheck="false" />
             </label>
             <label>
-              <span>Version</span>
+              <span>{{ t("editor.version") }}</span>
               <input v-model="config.version_id" class="mono" spellcheck="false" />
             </label>
             <label>
-              <span>Player name</span>
+              <span>{{ t("editor.playerName") }}</span>
               <input v-model="config.username" spellcheck="false" maxlength="16" />
             </label>
             <label>
-              <span>Maximum memory (MB)</span>
+              <span>{{ t("editor.memory") }}</span>
               <input v-model.number="config.max_memory_mb" type="number" min="512" step="512" />
             </label>
             <label>
-              <span>Java runtime</span>
+              <span>{{ t("editor.javaRuntime") }}</span>
               <select v-model="config.java">
-                <option :value="null">Automatic</option>
+                <option :value="null">{{ t("editor.automatic") }}</option>
                 <option v-for="runtime in java" :key="runtime.path" :value="runtime.path">
-                  Java {{ runtime.major }} — {{ runtime.path }}
+                  {{ t("editor.javaOption", { major: runtime.major, path: runtime.path }) }}
                 </option>
               </select>
             </label>
@@ -193,32 +192,32 @@ async function save() {
         </div>
 
         <div class="group">
-          <h3>Arguments</h3>
+          <h3>{{ t("editor.arguments") }}</h3>
           <label>
-            <span>Extra JVM arguments <small>one per line</small></span>
+            <span>{{ t("editor.jvmArgs") }} <small>{{ t("editor.onePerLine") }}</small></span>
             <textarea v-model="jvmArgs" rows="3" spellcheck="false" placeholder="-XX:+UseG1GC" />
           </label>
           <label>
-            <span>Extra game arguments <small>one per line</small></span>
+            <span>{{ t("editor.gameArgs") }} <small>{{ t("editor.onePerLine") }}</small></span>
             <textarea v-model="gameArgs" rows="2" spellcheck="false" placeholder="--fullscreen" />
           </label>
         </div>
 
         <div class="group">
           <div class="group-head">
-            <h3>Mods <span v-if="mods.length" class="count">{{ mods.length }}</span></h3>
+            <h3>{{ t("editor.mods") }} <span v-if="mods.length" class="count">{{ mods.length }}</span></h3>
             <button class="ghost small" :disabled="checking || !mods.length" @click="checkUpdates">
-              <Icon name="refresh" :size="13" /> {{ checking ? "Checking…" : "Check updates" }}
+              <Icon name="refresh" :size="13" /> {{ checking ? t("editor.checking") : t("editor.checkUpdates") }}
             </button>
             <button class="ghost small" :disabled="!config || updating !== null" @click="browsing = true">
-              <Icon name="spark" :size="13" /> Browse Modrinth
+              <Icon name="spark" :size="13" /> {{ t("editor.browseModrinth") }}
             </button>
           </div>
           <div v-if="updates.length" class="updates">
             <div class="updates-head">
-              <span>{{ updates.length }} update{{ updates.length === 1 ? "" : "s" }} available</span>
+              <span>{{ t("editor.updatesAvailable", { count: updates.length }) }}</span>
               <button class="primary small" :disabled="updating !== null" @click="applyUpdates([])">
-                {{ updating === "*" ? "Updating…" : "Update all" }}
+                {{ updating === "*" ? t("editor.updating") : t("editor.updateAll") }}
               </button>
             </div>
             <ul>
@@ -232,14 +231,14 @@ async function save() {
                   :disabled="updating !== null"
                   @click="applyUpdates([update.file])"
                 >
-                  {{ updating === update.file ? "Updating…" : "Update" }}
+                  {{ updating === update.file ? t("editor.updating") : t("editor.update") }}
                 </button>
               </li>
             </ul>
           </div>
           <p v-else-if="modStatus" class="hint">{{ modStatus }}</p>
           <p v-if="!mods.length" class="mods-empty">
-            No mods yet. Drop jars into the <span class="mono">mods</span> directory, or install them from Modrinth.
+            {{ t("editor.noMods") }}
           </p>
           <ul v-else class="mods">
             <li v-for="mod in mods" :key="mod.file" :class="{ off: !mod.enabled }">
@@ -253,7 +252,7 @@ async function save() {
                 :disabled="toggling === mod.file"
                 @click="toggleMod(mod)"
               >
-                {{ mod.enabled ? "Enabled" : "Disabled" }}
+                {{ mod.enabled ? t("editor.enabled") : t("editor.disabled") }}
               </button>
             </li>
           </ul>
@@ -265,9 +264,9 @@ async function save() {
       </div>
 
       <footer>
-        <button class="ghost" @click="$emit('close')">Cancel</button>
+        <button class="ghost" @click="$emit('close')">{{ t("action.cancel") }}</button>
         <button class="primary" :disabled="saving || !config" @click="save">
-          {{ saving ? "Saving…" : "Save changes" }}
+          {{ saving ? t("editor.saving") : t("editor.save") }}
         </button>
       </footer>
     </section>

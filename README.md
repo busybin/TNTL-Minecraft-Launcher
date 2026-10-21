@@ -43,6 +43,8 @@ cargo run -p mlc-cli -- add iris 1.20.1-fabric           # also installs require
 cargo run -p mlc-cli -- updates 1.20.1-fabric            # newer builds, --apply to install
 ```
 
+The interface ships in English and Chinese; pick the language under Settings.
+
 The data directory defaults to the platform data dir (`~/.local/share/mc-launcher`
 on Linux, `%APPDATA%\mc-launcher` on Windows). Override it with `--root` or
 `MLC_ROOT`. `mlc import <path-to-.minecraft>` registers an existing installation

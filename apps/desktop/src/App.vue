@@ -8,6 +8,7 @@ import SettingsView from "./views/SettingsView.vue";
 import GameConsole from "./views/GameConsole.vue";
 import InstanceEditor from "./views/InstanceEditor.vue";
 import ImportDialog from "./views/ImportDialog.vue";
+import { t } from "./i18n";
 
 type Page = "instances" | "install" | "settings";
 
@@ -30,19 +31,22 @@ const editorInstance = ref<string | null>(null);
 
 const importOpen = ref(false);
 
-const nav = [
-  { id: "instances" as Page, label: "Instances", icon: "grid" },
-  { id: "install" as Page, label: "Install", icon: "download" },
-  { id: "settings" as Page, label: "Settings", icon: "settings" },
-];
+const nav = computed(() => [
+  { id: "instances" as Page, label: t("nav.instances"), icon: "grid" },
+  { id: "install" as Page, label: t("nav.install"), icon: "download" },
+  { id: "settings" as Page, label: t("nav.settings"), icon: "settings" },
+]);
 
-const titles: Record<Page, { title: string; subtitle: string }> = {
-  instances: { title: "Library", subtitle: "Your worlds, one click away" },
-  install: { title: "Install", subtitle: "Official Mojang releases, straight from the source" },
-  settings: { title: "Settings", subtitle: "Runtime, storage and diagnostics" },
-};
-
-const heading = computed(() => titles[page.value]);
+const heading = computed<{ title: string; subtitle: string }>(() => {
+  switch (page.value) {
+    case "install":
+      return { title: t("app.install"), subtitle: t("app.installSubtitle") };
+    case "settings":
+      return { title: t("app.settings"), subtitle: t("app.settingsSubtitle") };
+    default:
+      return { title: t("app.library"), subtitle: t("app.librarySubtitle") };
+  }
+});
 const root = computed(() => bootstrap.value?.root ?? "…");
 const shortRoot = computed(() => {
   const value = root.value;
@@ -101,13 +105,13 @@ async function stop() {
 }
 
 async function showLog(name: string) {
-  consoleTitle.value = `${name} · last log`;
+  consoleTitle.value = t("app.lastLog", { name });
   consoleExit.value = null;
   logLoading.value = true;
   consoleOpen.value = true;
   try {
     const text = await api.readInstanceLog(name);
-    consoleLines.value = text ? text.split("\n") : ["(no log yet)"];
+    consoleLines.value = text ? text.split("\n") : [t("app.noLog")];
   } catch (cause) {
     consoleLines.value = [String(cause)];
   } finally {
@@ -121,10 +125,10 @@ function edit(name: string) {
 }
 
 async function remove(name: string) {
-  if (!window.confirm(`Delete instance "${name}" and its game directory?`)) return;
+  if (!window.confirm(t("app.deleteConfirm", { name }))) return;
   try {
     await api.deleteInstance(name);
-    notify(`Deleted ${name}`);
+    notify(t("app.deleted", { name }));
     await refresh();
   } catch (cause) {
     error.value = String(cause);
@@ -133,13 +137,13 @@ async function remove(name: string) {
 
 function onSaved() {
   editorOpen.value = false;
-  notify("Instance saved");
+  notify(t("app.saved"));
   refresh();
 }
 
 function onImported(name: string) {
   importOpen.value = false;
-  notify(`Imported ${name}`);
+  notify(t("app.imported", { name }));
   refresh();
 }
 
@@ -191,7 +195,7 @@ onUnmounted(() => {
       </nav>
 
       <div class="rail-foot">
-        <button class="icon" title="Refresh" @click="refresh">
+        <button class="icon" :title="t('app.refresh')" @click="refresh">
           <Icon name="refresh" />
         </button>
       </div>

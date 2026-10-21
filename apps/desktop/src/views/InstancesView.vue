@@ -3,6 +3,7 @@ import { computed } from "vue";
 import type { InstanceView } from "../api";
 import CoverArt from "../components/CoverArt.vue";
 import Icon from "../components/Icon.vue";
+import { t } from "../i18n";
 
 const props = defineProps<{
   instances: InstanceView[];
@@ -40,11 +41,11 @@ const rest = computed(() => props.instances.filter((instance) => instance !== fe
       <div class="empty-art">
         <Icon name="cube" :size="52" />
       </div>
-      <h2>Your library is empty</h2>
-      <p>Grab a version from the official Mojang servers and it will land here, ready to play.</p>
+      <h2>{{ t("instances.emptyTitle") }}</h2>
+      <p>{{ t("instances.emptyHint") }}</p>
       <div class="empty-actions">
-        <button class="primary" @click="$emit('new')"><Icon name="download" />Browse versions</button>
-        <button class="ghost" @click="$emit('importMc')"><Icon name="folder" />Import .minecraft</button>
+        <button class="primary" @click="$emit('new')"><Icon name="download" />{{ t("instances.browse") }}</button>
+        <button class="ghost" @click="$emit('importMc')"><Icon name="folder" />{{ t("instances.importMc") }}</button>
       </div>
     </div>
 
@@ -56,16 +57,16 @@ const rest = computed(() => props.instances.filter((instance) => instance !== fe
         </div>
 
         <div class="hero-body">
-          <span class="eyebrow"><Icon name="spark" :size="13" />Ready to play</span>
+          <span class="eyebrow"><Icon name="spark" :size="13" />{{ t("instances.ready") }}</span>
           <h2>{{ featured.name }}</h2>
 
           <div class="chips">
             <span class="badge version mono">{{ featured.version_id }}</span>
             <span class="badge"><Icon name="user" :size="12" />{{ featured.username }}</span>
             <span class="badge"><Icon name="cpu" :size="12" />{{ featured.max_memory_mb }} MB</span>
-            <span v-if="featured.imported" class="badge">imported .minecraft</span>
-            <span v-if="!featured.installed" class="badge warn">files missing</span>
-            <span v-if="running === featured.name" class="badge ok">running</span>
+            <span v-if="featured.imported" class="badge">{{ t("instances.importedBadge") }}</span>
+            <span v-if="!featured.installed" class="badge warn">{{ t("instances.missing") }}</span>
+            <span v-if="running === featured.name" class="badge ok">{{ t("instances.running") }}</span>
           </div>
 
           <div class="hero-actions">
@@ -76,28 +77,28 @@ const rest = computed(() => props.instances.filter((instance) => instance !== fe
               @click="$emit('launch', featured.name)"
             >
               <Icon name="play" :size="18" />
-              {{ busy === featured.name ? "Starting…" : "Play" }}
+              {{ busy === featured.name ? t("instances.starting") : t("instances.play") }}
             </button>
             <button v-else class="danger play" @click="$emit('stop')">
               <Icon name="stop" :size="16" />
-              Stop
+              {{ t("instances.stop") }}
             </button>
 
             <button class="ghost" @click="$emit('log', featured.name)">
-              <Icon name="terminal" :size="15" />Logs
+              <Icon name="terminal" :size="15" />{{ t("instances.logs") }}
             </button>
             <button class="ghost" @click="$emit('new')">
-              <Icon name="plus" :size="15" />New instance
+              <Icon name="plus" :size="15" />{{ t("instances.newInstance") }}
             </button>
             <button class="ghost" @click="$emit('importMc')">
-              <Icon name="folder" :size="15" />Import
+              <Icon name="folder" :size="15" />{{ t("instances.import") }}
             </button>
-            <button class="icon" title="Edit instance" @click="$emit('edit', featured.name)">
+            <button class="icon" :title="t('instances.editTitle')" @click="$emit('edit', featured.name)">
               <Icon name="edit" />
             </button>
             <button
               class="icon danger"
-              title="Delete instance"
+              :title="t('instances.deleteTitle')"
               :disabled="running === featured.name"
               @click="$emit('remove', featured.name)"
             >
@@ -109,9 +110,9 @@ const rest = computed(() => props.instances.filter((instance) => instance !== fe
 
       <section v-if="rest.length" class="others">
         <header class="section-head">
-          <h3>All instances</h3>
+          <h3>{{ t("instances.all") }}</h3>
           <span class="count">{{ instances.length }}</span>
-          <button class="ghost small" @click="$emit('new')"><Icon name="plus" :size="14" />New</button>
+          <button class="ghost small" @click="$emit('new')"><Icon name="plus" :size="14" />{{ t("instances.new") }}</button>
         </header>
 
         <div class="grid">
@@ -123,12 +124,12 @@ const rest = computed(() => props.instances.filter((instance) => instance !== fe
                   v-if="running !== instance.name"
                   class="play-btn"
                   :disabled="busy === instance.name"
-                  :title="`Play ${instance.name}`"
+                  :title="t('instances.playTitle', { name: instance.name })"
                   @click="$emit('launch', instance.name)"
                 >
                   <Icon name="play" :size="18" />
                 </button>
-                <button v-else class="play-btn stop" title="Stop the game" @click="$emit('stop')">
+                <button v-else class="play-btn stop" :title="t('instances.stopTitle')" @click="$emit('stop')">
                   <Icon name="stop" :size="14" />
                 </button>
               </div>
@@ -140,15 +141,15 @@ const rest = computed(() => props.instances.filter((instance) => instance !== fe
                 <p class="mono">{{ instance.version_id }}</p>
               </div>
               <div class="tile-actions">
-                <button class="icon" title="Logs" @click="$emit('log', instance.name)">
+                <button class="icon" :title="t('instances.logsTitle')" @click="$emit('log', instance.name)">
                   <Icon name="terminal" :size="15" />
                 </button>
-                <button class="icon" title="Edit" @click="$emit('edit', instance.name)">
+                <button class="icon" :title="t('instances.editShort')" @click="$emit('edit', instance.name)">
                   <Icon name="edit" :size="15" />
                 </button>
                 <button
                   class="icon danger"
-                  title="Delete"
+                  :title="t('instances.deleteShort')"
                   :disabled="running === instance.name"
                   @click="$emit('remove', instance.name)"
                 >

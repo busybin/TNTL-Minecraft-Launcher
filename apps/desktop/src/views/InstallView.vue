@@ -11,6 +11,7 @@ import {
   type VersionView,
 } from "../api";
 import Icon from "../components/Icon.vue";
+import { t } from "../i18n";
 
 const props = defineProps<{ installed: string[] }>();
 const emit = defineEmits<{ installed: []; console: [name: string] }>();
@@ -62,6 +63,18 @@ const loaderLabel = computed(() =>
 const stableLoaders = computed(() => loaderVersions.value.filter((entry) => entry.stable));
 const betaLoaders = computed(() => loaderVersions.value.filter((entry) => !entry.stable));
 
+const KIND_KEYS: Record<string, string> = {
+  release: "install.kind.release",
+  snapshot: "install.kind.snapshot",
+  old_beta: "install.kind.old_beta",
+  old_alpha: "install.kind.old_alpha",
+};
+
+function kindLabel(kind: string): string {
+  const key = KIND_KEYS[kind];
+  return key ? t(key) : kind;
+}
+
 /** Vanilla keeps the plain version id, loaders get a `-fabric` suffix. */
 function suggestedName(game: string) {
   return loaderKind.value === "vanilla" ? game : `${game}-${loaderKind.value}`;
@@ -82,7 +95,7 @@ async function loadLoaders() {
     if (game !== selected.value || kind !== loaderKind.value) return;
     loaderVersions.value = list;
     loaderVersion.value = (list.find((entry) => entry.stable) ?? list[0])?.version ?? null;
-    if (!list.length) loaderError.value = `${loaderLabel.value} has no build for ${game}.`;
+    if (!list.length) loaderError.value = t("install.loaderNoBuild", { loader: loaderLabel.value, game });
   } catch (cause) {
     loaderError.value = String(cause);
   } finally {
@@ -99,22 +112,11 @@ watch([selected, loaderKind], () => {
 });
 
 const stageLabel = computed(() => {
-  switch (stage.value?.stage) {
-    case "manifest":
-      return "Reading version manifest";
-    case "metadata":
-      return "Downloading version metadata";
-    case "libraries":
-      return "Downloading libraries and client jar";
-    case "assets":
-      return "Downloading assets";
-    case "installer":
-      return "Downloading the loader installer";
-    case "processors":
-      return "Running loader processors";
-    default:
-      return "Preparing";
+  const stageName = stage.value?.stage;
+  if (stageName && ["manifest", "metadata", "libraries", "assets", "installer", "processors"].includes(stageName)) {
+    return t(`install.stage.${stageName}`);
   }
+  return t("install.stage.preparing");
 });
 
 async function load() {
@@ -142,7 +144,7 @@ function pick(version: VersionView) {
 async function start() {
   if (!selected.value) return;
   if (loaderKind.value !== "vanilla" && !loaderVersion.value) {
-    installError.value = `Pick a ${loaderLabel.value} build first.`;
+    installError.value = t("install.pickBuild", { loader: loaderLabel.value });
     return;
   }
   installing.value = true;
@@ -188,7 +190,12 @@ onMounted(async () => {
       events.onInstallDone((done) => {
         installing.value = false;
         progress.value = 100;
-        result.value = `Installed ${done.version} · ${done.downloaded} files (${formatBytes(done.bytes)}), ${done.skipped} already valid`;
+        result.value = t("install.done", {
+          version: done.version,
+          files: done.downloaded,
+          bytes: formatBytes(done.bytes),
+          skipped: done.skipped,
+        });
         selected.value = null;
         emit("installed");
         load();
@@ -216,15 +223,15 @@ onUnmounted(() => unlisteners.forEach((unlisten) => unlisten()));
       <div class="toolbar">
         <label class="search">
           <Icon name="search" :size="15" />
-          <input v-model="search" placeholder="Search versions" spellcheck="false" />
+          <input v-model="search" :placeholder="t('install.searchPlaceholder')" spellcheck="false" />
         </label>
 
         <div class="segmented">
-          <button :class="{ active: !snapshots }" @click="snapshots = false; load()">Releases</button>
-          <button :class="{ active: snapshots }" @click="snapshots = true; load()">Snapshots</button>
+          <button :class="{ active: !snapshots }" @click="snapshots = false; load()">{{ t("install.releases") }}</button>
+          <button :class="{ active: snapshots }" @click="snapshots = true; load()">{{ t("install.snapshots") }}</button>
         </div>
 
-        <button class="icon" title="Reload version list" :disabled="loading" @click="load">
+        <button class="icon" :title="t('install.reload')" :disabled="loading" @click="load">
           <Icon name="refresh" />
         </button>
 
@@ -248,33 +255,33 @@ onUnmounted(() => unlisteners.forEach((unlisten) => unlisten()));
           @click="pick(version)"
         >
           <span class="id mono">{{ version.id }}</span>
-          <span class="kind" :class="version.version_type">{{ version.version_type }}</span>
+          <span class="kind" :class="version.version_type">{{ kindLabel(version.version_type) }}</span>
           <span class="date">{{ version.release_time.slice(0, 10) }}</span>
           <span v-if="installedSet.has(version.id) || version.installed" class="badge ok">
-            <Icon name="check" :size="11" />installed
+            <Icon name="check" :size="11" />{{ t("install.installed") }}
           </span>
           <Icon v-else name="chevron" :size="15" class="chev" />
         </button>
 
-        <p v-if="!loading && !filtered.length && versions.length" class="empty-note">No version matches “{{ search }}”.</p>
+        <p v-if="!loading && !filtered.length && versions.length" class="empty-note">{{ t("install.noMatch", { query: search }) }}</p>
       </div>
     </section>
 
     <aside class="detail card">
       <template v-if="picked">
-        <span class="eyebrow"><Icon name="download" :size="13" />Selected version</span>
+        <span class="eyebrow"><Icon name="download" :size="13" />{{ t("install.selectedVersion") }}</span>
         <h2 class="mono">{{ picked.id }}</h2>
 
         <div class="chips">
-          <span class="kind" :class="picked.version_type">{{ picked.version_type }}</span>
+          <span class="kind" :class="picked.version_type">{{ kindLabel(picked.version_type) }}</span>
           <span class="badge"><Icon name="info" :size="12" />{{ picked.release_time.slice(0, 10) }}</span>
           <span v-if="installedSet.has(picked.id) || picked.installed" class="badge ok">
-            <Icon name="check" :size="11" />installed
+            <Icon name="check" :size="11" />{{ t("install.installed") }}
           </span>
         </div>
 
         <div class="field">
-          <span>Mod loader</span>
+          <span>{{ t("install.modLoader") }}</span>
           <div class="segmented">
             <button
               :class="{ active: loaderKind === 'vanilla' }"
@@ -303,17 +310,17 @@ onUnmounted(() => unlisteners.forEach((unlisten) => unlisten()));
         </div>
 
         <label v-if="loaderKind !== 'vanilla'" class="field">
-          <span>{{ loaderLabel }} build</span>
+          <span>{{ t("install.build", { loader: loaderLabel }) }}</span>
           <select v-model="loaderVersion" :disabled="installing || loaderLoading">
             <option v-if="loaderLoading || !loaderVersions.length" :value="null">
-              {{ loaderLoading ? "Loading builds…" : "No builds" }}
+              {{ loaderLoading ? t("install.loadingBuilds") : t("install.noBuilds") }}
             </option>
-            <optgroup v-if="stableLoaders.length" label="Stable">
+            <optgroup v-if="stableLoaders.length" :label="t('install.stable')">
               <option v-for="entry in stableLoaders" :key="entry.version" :value="entry.version">
                 {{ entry.version }}
               </option>
             </optgroup>
-            <optgroup v-if="betaLoaders.length" label="Beta">
+            <optgroup v-if="betaLoaders.length" :label="t('install.beta')">
               <option v-for="entry in betaLoaders" :key="entry.version" :value="entry.version">
                 {{ entry.version }}
               </option>
@@ -324,7 +331,7 @@ onUnmounted(() => unlisteners.forEach((unlisten) => unlisten()));
         <p v-if="loaderError" class="error">{{ loaderError }}</p>
 
         <label class="field">
-          <span>Instance name</span>
+          <span>{{ t("install.instanceName") }}</span>
           <input v-model="instanceName" spellcheck="false" :disabled="installing" />
         </label>
 
@@ -332,14 +339,14 @@ onUnmounted(() => unlisteners.forEach((unlisten) => unlisten()));
           <input v-model="withAssets" type="checkbox" :disabled="installing" />
           <span class="track"><span class="knob" /></span>
           <span class="switch-text">
-            <strong>Download assets</strong>
-            <small>Sound and languages, about 700 MB</small>
+            <strong>{{ t("install.downloadAssets") }}</strong>
+            <small>{{ t("install.downloadAssetsHint") }}</small>
           </span>
         </label>
 
         <button class="primary install" :disabled="installing" @click="start">
           <Icon name="download" :size="16" />
-          {{ installing ? "Installing…" : "Install" }}
+          {{ installing ? t("install.installing") : t("install.install") }}
         </button>
 
         <div v-if="installing || progress" class="progress-block">
@@ -361,8 +368,8 @@ onUnmounted(() => unlisteners.forEach((unlisten) => unlisten()));
 
       <div v-else class="placeholder">
         <div class="placeholder-art"><Icon name="cube" :size="34" /></div>
-        <p>Pick a version from the list to install it.</p>
-        <small>Everything comes straight from Mojang — no mirrors, no region checks.</small>
+        <p>{{ t("install.pickVersion") }}</p>
+        <small>{{ t("install.noMirrors") }}</small>
       </div>
 
       <p v-if="result" class="ok banner"><Icon name="check" :size="14" />{{ result }}</p>
