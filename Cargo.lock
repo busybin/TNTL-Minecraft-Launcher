@@ -835,6 +835,7 @@ dependencies = [
 name = "mlc-instance"
 version = "0.0.0"
 dependencies = [
+ "flate2",
  "mlc-store",
  "serde",
  "serde_json",

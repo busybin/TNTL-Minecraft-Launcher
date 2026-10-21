@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import {
   api,
   events,
@@ -15,6 +15,8 @@ import {
   type PackUpdate,
   type ProjectKind,
   type UnlistenFn,
+  type WorldBackup,
+  type WorldInfo,
 } from "../api";
 import Icon from "../components/Icon.vue";
 import UpdateList from "../components/UpdateList.vue";
@@ -22,7 +24,7 @@ import ModrinthDialog from "./ModrinthDialog.vue";
 import { t } from "../i18n";
 
 const props = defineProps<{ name: string; modpack?: string | null }>();
-const emit = defineEmits<{ close: []; saved: [] }>();
+const emit = defineEmits<{ close: []; saved: []; duplicated: [name: string] }>();
 
 const config = ref<InstanceConfig | null>(null);
 const java = ref<JavaView[]>([]);
@@ -30,13 +32,25 @@ const error = ref<string | null>(null);
 const saving = ref(false);
 const jvmArgs = ref("");
 const gameArgs = ref("");
+const envText = ref("");
+const serverText = ref("");
 const name = ref("");
 const mods = ref<ModInfo[]>([]);
 const resourcePacks = ref<ContentFile[]>([]);
 const shaders = ref<ContentFile[]>([]);
 const shaderToggle = ref(false);
-const browseKind = ref<ProjectKind>("mod");
-const toggling = ref<string | null>(null);
+const worlds = ref<WorldInfo[]>([]);
+const worldBackups = ref<WorldBackup[]>([]);
+const worldBusy = ref<string | null>(null);
+const worldStatus = ref<string | null>(null);
+const showBackups = ref(false);
+const localBusy = ref<ProjectKind | null>(null);
+const duplicateOpen = ref(false);
+const duplicateName = ref("");
+const duplicating = ref(false);
+const exporting = ref(false);
+const exportStatus = ref<string | null>(null);
+const browseKind = ref<ProjectKind>("mod");const toggling = ref<string | null>(null);
 const togglingContent = ref<string | null>(null);
 const browsing = ref(false);
 const modUpdates = ref<ModUpdate[]>([]);
@@ -53,6 +67,15 @@ const shaderStatus = ref<string | null>(null);
 const bundleStatus = ref<string | null>(null);
 let unlisten: UnlistenFn[] = [];
 
+const javaChoices = computed<JavaView[]>(() => {
+  const choices = [...java.value];
+  const current = config.value?.java;
+  if (current && !choices.some((runtime) => runtime.path === current)) {
+    choices.push({ path: current, major: 0, version: "", vendor: null });
+  }
+  return choices;
+});
+
 onMounted(async () => {
   unlisten = [await events.onModProgress(onProgress), await events.onPackProgress(onPackProgress)];
   try {
@@ -60,10 +83,14 @@ onMounted(async () => {
     name.value = config.value.name;
     jvmArgs.value = config.value.jvm_args.join("\n");
     gameArgs.value = config.value.game_args.join("\n");
+    envText.value = Object.entries(config.value.env ?? {})
+      .map(([key, value]) => `${key}=${value}`)
+      .join("\n");
+    serverText.value = serverToText(config.value.server);
     const boot = await api.bootstrap();
     java.value = boot.java;
     mods.value = await api.listMods(props.name);
-    await reloadContent();
+    await Promise.all([reloadContent(), reloadWorlds()]);
   } catch (cause) {
     error.value = String(cause);
   }
@@ -114,9 +141,172 @@ function openBrowse(kind: ProjectKind) {
   browseKind.value = kind;
   browsing.value = true;
 }
-
 async function onBrowsed() {
   await Promise.all([reloadMods(), reloadContent()]);
+}
+
+function serverToText(server: InstanceConfig["server"]): string {
+  if (!server) return "";
+  return server.port === 25565 ? server.host : `${server.host}:${server.port}`;
+}
+
+function textToServer(text: string): InstanceConfig["server"] {
+  const value = text.trim();
+  if (!value) return null;
+  const match = value.match(/^(.*):(\d+)$/);
+  if (match && match[1] && !match[1].endsWith(":")) {
+    return { host: match[1], port: Number(match[2]) };
+  }
+  return { host: value, port: 25565 };
+}
+
+function parseEnv(text: string): Record<string, string> {
+  const env: Record<string, string> = {};
+  for (const line of text.split("\n")) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith("#")) continue;
+    const index = trimmed.indexOf("=");
+    if (index <= 0) continue;
+    env[trimmed.slice(0, index).trim()] = trimmed.slice(index + 1);
+  }
+  return env;
+}
+
+async function reloadWorlds() {
+  const instance = config.value?.name ?? props.name;
+  try {
+    worlds.value = await api.listWorlds(instance);
+    worldBackups.value = await api.listWorldBackups(instance);
+  } catch (cause) {
+    error.value = String(cause);
+  }
+}
+
+function worldPlayed(world: WorldInfo): string {
+  if (!world.last_played_ms) return "";
+  const age = Math.max(0, Date.now() - world.last_played_ms) / 1000;
+  if (age < 3600) return t("editor.minutesAgo", { count: Math.max(1, Math.round(age / 60)) });
+  if (age < 86400) return t("editor.hoursAgo", { count: Math.round(age / 3600) });
+  return t("editor.daysAgo", { count: Math.round(age / 86400) });
+}
+
+async function backupWorld(world: WorldInfo) {
+  worldBusy.value = world.dir;
+  worldStatus.value = null;
+  try {
+    const path = await api.backupWorld(config.value?.name ?? props.name, world.dir);
+    worldStatus.value = t("editor.worldBackedUp", { file: path.split(/[\\/]/).pop() ?? path });
+    worldBackups.value = await api.listWorldBackups(config.value?.name ?? props.name);
+  } catch (cause) {
+    error.value = String(cause);
+  } finally {
+    worldBusy.value = null;
+  }
+}
+
+async function deleteWorld(world: WorldInfo) {
+  if (!window.confirm(t("editor.worldDeleteConfirm", { name: world.name }))) return;
+  worldBusy.value = world.dir;
+  try {
+    await api.deleteWorld(config.value?.name ?? props.name, world.dir);
+    await reloadWorlds();
+    worldStatus.value = t("editor.worldDeleted", { name: world.name });
+  } catch (cause) {
+    error.value = String(cause);
+  } finally {
+    worldBusy.value = null;
+  }
+}
+
+async function importWorld() {
+  const path = await api.pickFile(t("editor.importWorld"), ["zip"]);
+  if (!path) return;
+  worldBusy.value = "import";
+  try {
+    const world = await api.importWorld(config.value?.name ?? props.name, path);
+    await reloadWorlds();
+    worldStatus.value = t("editor.worldImported", { name: world.name });
+  } catch (cause) {
+    error.value = String(cause);
+  } finally {
+    worldBusy.value = null;
+  }
+}
+
+async function restoreWorld(backup: WorldBackup) {
+  worldBusy.value = backup.file;
+  try {
+    const world = await api.importWorld(config.value?.name ?? props.name, backup.path);
+    await reloadWorlds();
+    worldStatus.value = t("editor.worldRestored", { name: world.name });
+  } catch (cause) {
+    error.value = String(cause);
+  } finally {
+    worldBusy.value = null;
+  }
+}
+
+function openSaves() {
+  const gameDir = config.value?.game_dir;
+  if (!gameDir) return;
+  api.openPath(`${gameDir}/saves`).catch((cause) => (error.value = String(cause)));
+}
+
+async function addLocal(kind: ProjectKind) {
+  const extensions = kind === "mod" ? ["jar"] : ["zip", "jar"];
+  const path = await api.pickFile(t("editor.addFile"), extensions);
+  if (!path) return;
+  localBusy.value = kind;
+  try {
+    if (kind === "mod") {
+      mods.value = await api.addLocalMod(config.value?.name ?? props.name, path);
+    } else {
+      const listing = await api.addLocalContent(config.value?.name ?? props.name, kind, path);
+      if (kind === "resourcepack") resourcePacks.value = listing.files;
+      else shaders.value = listing.files;
+      shaderToggle.value = listing.toggle_supported;
+    }
+    await reloadContent();
+  } catch (cause) {
+    error.value = String(cause);
+  } finally {
+    localBusy.value = null;
+  }
+}
+
+async function pickJava() {
+  const path = await api.pickFile(t("editor.javaPicker"), []);
+  if (path && config.value) config.value.java = path;
+}
+
+async function duplicate() {
+  const target = duplicateName.value.trim();
+  if (!target) return;
+  duplicating.value = true;
+  try {
+    await api.duplicateInstance(props.name, target);
+    emit("duplicated", target);
+  } catch (cause) {
+    error.value = String(cause);
+  } finally {
+    duplicating.value = false;
+  }
+}
+
+async function exportPack() {
+  const target = await api.pickSaveFile(t("editor.exportPack"), `${props.name}.mrpack`, ["mrpack"]);
+  if (!target) return;
+  exporting.value = true;
+  exportStatus.value = null;
+  try {
+    const report = await api.exportInstance(props.name, target, name.value.trim() || props.name, "1.0.0");
+    const file = target.split(/[\\/]/).pop() ?? target;
+    exportStatus.value = t("editor.exported", { file, files: report.files, size: formatBytes(report.bytes) });
+  } catch (cause) {
+    error.value = String(cause);
+  } finally {
+    exporting.value = false;
+  }
 }
 
 function updatesOf(kind: ProjectKind): ModUpdate[] {
@@ -237,6 +427,12 @@ function splitArgs(text: string): string[] {
     .filter(Boolean);
 }
 
+function positiveInt(value: unknown, min: number, max: number): number | null {
+  const number = Number(value);
+  if (!Number.isFinite(number) || number <= 0) return null;
+  return Math.min(max, Math.max(min, Math.round(number)));
+}
+
 async function save() {
   if (!config.value) return;
   saving.value = true;
@@ -252,7 +448,12 @@ async function save() {
       java: config.value.java?.trim() || null,
       jvm_args: splitArgs(jvmArgs.value),
       game_args: splitArgs(gameArgs.value),
-      max_memory_mb: Math.max(512, Math.round(config.value.max_memory_mb)),
+      env: parseEnv(envText.value),
+      server: textToServer(serverText.value),
+      min_memory_mb: positiveInt(config.value.min_memory_mb, 128, 65536),
+      max_memory_mb: Math.max(512, Math.round(Number(config.value.max_memory_mb) || 4096)),
+      width: positiveInt(config.value.width, 320, 16384),
+      height: positiveInt(config.value.height, 240, 16384),
     });
     emit("saved");
   } catch (cause) {
@@ -335,15 +536,99 @@ async function save() {
               <input v-model.number="config.max_memory_mb" type="number" min="512" step="512" />
             </label>
             <label>
+              <span>{{ t("editor.minMemory") }}</span>
+              <input v-model.number="config.min_memory_mb" type="number" min="128" step="128" />
+            </label>
+            <label>
               <span>{{ t("editor.javaRuntime") }}</span>
-              <select v-model="config.java">
-                <option :value="null">{{ t("editor.automatic") }}</option>
-                <option v-for="runtime in java" :key="runtime.path" :value="runtime.path">
-                  {{ t("editor.javaOption", { major: runtime.major, path: runtime.path }) }}
-                </option>
-              </select>
+              <div class="field-row">
+                <select v-model="config.java">
+                  <option :value="null">{{ t("editor.automatic") }}</option>
+                  <option v-for="runtime in javaChoices" :key="runtime.path" :value="runtime.path">
+                    {{ t("editor.javaOption", { major: runtime.major, path: runtime.path }) }}
+                  </option>
+                </select>
+                <button class="ghost small" type="button" @click="pickJava">{{ t("editor.browse") }}</button>
+              </div>
+            </label>
+            <label>
+              <span>{{ t("editor.resolution") }}</span>
+              <div class="field-row">
+                <input v-model.number="config.width" type="number" min="320" step="1" placeholder="854" />
+                <input v-model.number="config.height" type="number" min="240" step="1" placeholder="480" />
+              </div>
             </label>
           </div>
+        </div>
+
+        <div class="group">
+          <h3>{{ t("editor.launch") }}</h3>
+          <div class="grid">
+            <label>
+              <span>{{ t("editor.joinServer") }} <small>{{ t("editor.joinServerHint") }}</small></span>
+              <input v-model="serverText" class="mono" spellcheck="false" placeholder="mc.example.com:25565" />
+            </label>
+          </div>
+          <label>
+            <span>{{ t("editor.env") }} <small>{{ t("editor.envHint") }}</small></span>
+            <textarea v-model="envText" rows="3" spellcheck="false" placeholder="JAVA_TOOL_OPTIONS=-Dfile.encoding=UTF-8" />
+          </label>
+        </div>
+
+        <div class="group">
+          <div class="group-head">
+            <h3>{{ t("editor.worlds") }} <span v-if="worlds.length" class="count">{{ worlds.length }}</span></h3>
+            <button class="ghost small" :disabled="worldBusy !== null" @click="importWorld">
+              <Icon name="plus" :size="13" /> {{ t("editor.importWorld") }}
+            </button>
+            <button class="ghost small" @click="showBackups = !showBackups">
+              <Icon name="package" :size="13" /> {{ t("editor.backups") }}
+              <span v-if="worldBackups.length" class="count">{{ worldBackups.length }}</span>
+            </button>
+            <button class="ghost small" @click="openSaves">
+              <Icon name="folder" :size="13" /> {{ t("editor.openFolder") }}
+            </button>
+          </div>
+          <p v-if="worldStatus" class="hint">{{ worldStatus }}</p>
+          <p v-if="!worlds.length" class="mods-empty">{{ t("editor.noWorlds") }}</p>
+          <ul v-else class="mods">
+            <li v-for="world in worlds" :key="world.dir">
+              <div class="mod-text">
+                <strong>{{ world.name }}</strong>
+                <small class="mono">
+                  {{ world.version ?? "?" }} · {{ world.game_mode ?? "?" }} · {{ formatBytes(world.size) }}
+                  <template v-if="world.last_played_ms"> · {{ worldPlayed(world) }}</template>
+                  <template v-if="world.hardcore"> · hardcore</template>
+                </small>
+              </div>
+              <button class="ghost small" :disabled="worldBusy !== null" @click="backupWorld(world)">
+                {{ worldBusy === world.dir ? t("editor.working") : t("editor.backup") }}
+              </button>
+              <button
+                class="icon danger"
+                :title="t('editor.deleteWorld')"
+                :disabled="worldBusy !== null"
+                @click="deleteWorld(world)"
+              >
+                <Icon name="trash" :size="14" />
+              </button>
+            </li>
+          </ul>
+          <template v-if="showBackups">
+            <h4 class="sub-head">{{ t("editor.backups") }}</h4>
+            <p v-if="!worldBackups.length" class="mods-empty">{{ t("editor.noBackups") }}</p>
+            <ul v-else class="mods">
+              <li v-for="backup in worldBackups" :key="backup.file">
+                <div class="mod-text">
+                  <strong class="mono">{{ backup.file }}</strong>
+                  <small>{{ formatBytes(backup.bytes) }}</small>
+                </div>
+                <button class="ghost small" :disabled="worldBusy !== null" @click="restoreWorld(backup)">
+                  {{ t("editor.restore") }}
+                </button>
+              </li>
+            </ul>
+          </template>
         </div>
 
         <div class="group">
@@ -367,6 +652,9 @@ async function save() {
             <button class="ghost small" :disabled="!config || updating !== null" @click="browsing = true">
               <Icon name="spark" :size="13" /> {{ t("editor.browseModrinth") }}
             </button>
+            <button class="ghost small" :disabled="localBusy !== null" @click="addLocal('mod')">
+              <Icon name="plus" :size="13" /> {{ localBusy === "mod" ? t("editor.working") : t("editor.addFile") }}
+            </button>
           </div>
           <UpdateList
             :updates="modUpdates"
@@ -382,6 +670,9 @@ async function save() {
               <div class="mod-text">
                 <strong>{{ mod.name }}</strong>
                 <small class="mono">{{ mod.version }} · {{ mod.loader }} · {{ formatBytes(mod.size) }}</small>
+                <small v-if="mod.missing_dependencies.length" class="missing-deps">
+                  {{ t("editor.missingDeps", { list: mod.missing_dependencies.join(", ") }) }}
+                </small>
               </div>
               <button
                 class="toggle"
@@ -411,6 +702,10 @@ async function save() {
             </button>
             <button class="ghost small" @click="openBrowse('resourcepack')">
               <Icon name="spark" :size="13" /> {{ t("editor.browseModrinth") }}
+            </button>
+            <button class="ghost small" :disabled="localBusy !== null" @click="addLocal('resourcepack')">
+              <Icon name="plus" :size="13" />
+              {{ localBusy === "resourcepack" ? t("editor.working") : t("editor.addFile") }}
             </button>
           </div>
           <UpdateList
@@ -451,6 +746,10 @@ async function save() {
             <button class="ghost small" @click="openBrowse('shader')">
               <Icon name="spark" :size="13" /> {{ t("editor.browseModrinth") }}
             </button>
+            <button class="ghost small" :disabled="localBusy !== null" @click="addLocal('shader')">
+              <Icon name="plus" :size="13" />
+              {{ localBusy === "shader" ? t("editor.working") : t("editor.addFile") }}
+            </button>
           </div>
           <UpdateList
             :updates="shaderUpdates"
@@ -484,7 +783,21 @@ async function save() {
         </p>
       </div>
 
+      <p v-if="exportStatus" class="hint">{{ exportStatus }}</p>
+
+      <div v-if="duplicateOpen" class="duplicate-bar">
+        <input v-model="duplicateName" spellcheck="false" :placeholder="t('editor.duplicateName')" />
+        <button class="ghost small" @click="duplicateOpen = false">{{ t("action.cancel") }}</button>
+        <button class="primary small" :disabled="duplicating || !duplicateName.trim()" @click="duplicate">
+          {{ duplicating ? t("editor.working") : t("editor.duplicate") }}
+        </button>
+      </div>
+
       <footer>
+        <button class="ghost" @click="duplicateOpen = !duplicateOpen">{{ t("editor.duplicate") }}</button>
+        <button class="ghost" :disabled="exporting" @click="exportPack">
+          {{ exporting ? t("editor.working") : t("editor.export") }}
+        </button>
         <button class="ghost" @click="$emit('close')">{{ t("action.cancel") }}</button>
         <button class="primary" :disabled="saving || !config" @click="save">
           {{ saving ? t("editor.saving") : t("editor.save") }}
@@ -758,5 +1071,45 @@ footer {
   padding: 14px 18px;
   border-top: 1px solid var(--border);
   background: rgba(255, 255, 255, 0.015);
+}
+
+footer .ghost:first-child {
+  margin-right: auto;
+}
+
+.duplicate-bar {
+  display: flex;
+  gap: 8px;
+  padding: 10px 18px;
+  border-top: 1px solid var(--border);
+  background: rgba(92, 224, 140, 0.04);
+}
+
+.duplicate-bar input {
+  flex: 1;
+}
+
+.field-row {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+
+.field-row select,
+.field-row input {
+  min-width: 0;
+  flex: 1;
+}
+
+.sub-head {
+  margin: 14px 0 6px;
+  font-size: 11px;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.missing-deps {
+  color: var(--warning);
 }
 </style>

@@ -44,6 +44,10 @@ cargo run -p mlc-cli -- updates 1.20.1-fabric            # mods; --kind resource
 cargo run -p mlc-cli -- content 1.20.1-fabric --kind resourcepack   # list, --enable / --disable one
 cargo run -p mlc-cli -- modpack ./pack.mrpack            # new instance from a .mrpack
 cargo run -p mlc-cli -- pack 1.20.1-fabric               # newer build of the pack, --apply
+cargo run -p mlc-cli -- worlds 1.20.1-fabric             # list worlds, --backup/--import/--delete
+cargo run -p mlc-cli -- add-file 1.20.1-fabric mod.jar   # --kind resourcepack|shader for zips
+cargo run -p mlc-cli -- duplicate 1.20.1-fabric copy     # copy an instance
+cargo run -p mlc-cli -- export 1.20.1-fabric -o pack.mrpack
 ```
 
 The interface ships in English and Chinese; pick the language under Settings.

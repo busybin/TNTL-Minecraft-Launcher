@@ -9,7 +9,7 @@
 
 use std::collections::BTreeMap;
 use std::fs::{self, File};
-use std::io;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use mlc_source::{DownloadOutcome, DownloadRequest, Http, SourceError};
@@ -196,6 +196,113 @@ pub struct PackReport {
 pub struct Modpack {
     pub index: PackIndex,
     archive: PathBuf,
+}
+
+/// Metadata written into an exported pack.
+#[derive(Debug, Clone)]
+pub struct ExportOptions<'a> {
+    pub name: &'a str,
+    pub version: &'a str,
+    pub game: &'a str,
+    pub loader: Option<(PackLoader, String)>,
+    pub summary: &'a str,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ExportReport {
+    pub files: usize,
+    pub bytes: u64,
+}
+
+/// Top-level game directories that do not belong in a shareable pack.
+const EXPORT_SKIP: &[&str] = &[
+    "logs",
+    "crash-reports",
+    "saves",
+    "backups",
+    "natives",
+    "screenshots",
+    ".mixin.out",
+];
+
+/// Write an instance's game directory as a `.mrpack`.
+///
+/// Everything goes into `overrides/` instead of `files/`: the pack carries its
+/// own jars, so it does not depend on the projects staying on Modrinth.
+pub fn export(game_dir: &Path, output: &Path, options: &ExportOptions<'_>) -> Result<ExportReport, ModpackError> {
+    let mut dependencies = BTreeMap::new();
+    dependencies.insert("minecraft".to_string(), options.game.to_string());
+    if let Some((loader, version)) = &options.loader {
+        dependencies.insert(loader.dependency_key().to_string(), version.clone());
+    }
+    let index = PackIndex {
+        format_version: SUPPORTED_FORMAT,
+        game: "minecraft".to_string(),
+        version_id: options.version.to_string(),
+        name: options.name.to_string(),
+        summary: options.summary.to_string(),
+        files: Vec::new(),
+        dependencies,
+    };
+    let index_json = serde_json::to_vec_pretty(&index)
+        .map_err(|error| ModpackError::Invalid(format!("cannot serialize the pack index: {error}")))?;
+
+    let file = File::create(output).map_err(|error| io_error(output, error))?;
+    let mut zip = zip::ZipWriter::new(file);
+    let file_options = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+    zip.start_file(INDEX_FILE, file_options)
+        .map_err(|error| ModpackError::Zip(error.to_string()))?;
+    zip.write_all(&index_json).map_err(|error| io_error(output, error))?;
+
+    let mut report = ExportReport::default();
+    let mut stack = vec![game_dir.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let entries = fs::read_dir(&dir).map_err(|error| io_error(&dir, error))?;
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let name = entry.file_name().to_string_lossy().to_string();
+            if dir == game_dir && EXPORT_SKIP.contains(&name.as_str()) {
+                continue;
+            }
+            let meta = fs::symlink_metadata(&path).map_err(|error| io_error(&path, error))?;
+            if meta.file_type().is_symlink() {
+                continue;
+            }
+            if meta.is_dir() {
+                stack.push(path);
+                continue;
+            }
+            if !meta.is_file() || is_junk(&name) {
+                continue;
+            }
+            let relative = path
+                .strip_prefix(game_dir)
+                .map_err(|_| ModpackError::Invalid(path.display().to_string()))?;
+            let entry_name = format!("{OVERRIDES_DIR}/{}", slash(relative));
+            zip.start_file(entry_name, file_options)
+                .map_err(|error| ModpackError::Zip(error.to_string()))?;
+            let mut input = File::open(&path).map_err(|error| io_error(&path, error))?;
+            io::copy(&mut input, &mut zip).map_err(|error| io_error(&path, error))?;
+            report.files += 1;
+            report.bytes += meta.len();
+        }
+    }
+    zip.finish().map_err(|error| ModpackError::Zip(error.to_string()))?;
+    Ok(report)
+}
+
+fn is_junk(name: &str) -> bool {
+    name == ".DS_Store" || name.ends_with(".log") || name.ends_with(".tmp") || name.ends_with(".part")
+}
+
+fn slash(path: &Path) -> String {
+    path.components()
+        .filter_map(|part| match part {
+            std::path::Component::Normal(value) => Some(value.to_string_lossy().to_string()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("/")
 }
 
 impl Modpack {
@@ -507,6 +614,53 @@ mod tests {
         assert_eq!(report.overrides, 2);
         assert_eq!(events, 2);
         assert_eq!(fs::read_to_string(game_dir.join("config/a.txt")).unwrap(), "client");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn exports_game_directory_as_overrides() {
+        let dir = std::env::temp_dir().join(format!("mlc-modpack-export-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let game = dir.join("game");
+        fs::create_dir_all(game.join("mods")).unwrap();
+        fs::create_dir_all(game.join("config")).unwrap();
+        fs::create_dir_all(game.join("logs")).unwrap();
+        fs::write(game.join("mods/example.jar"), b"jar").unwrap();
+        fs::write(game.join("config/options.txt"), b"fov:70").unwrap();
+        fs::write(game.join("logs/latest.log"), b"noise").unwrap();
+
+        let out = dir.join("Test.mrpack");
+        let report = export(
+            &game,
+            &out,
+            &ExportOptions {
+                name: "Test Pack",
+                version: "1.0.0",
+                game: "1.20.1",
+                loader: Some((PackLoader::Fabric, "0.15.0".to_string())),
+                summary: "test",
+            },
+        )
+        .unwrap();
+        assert_eq!(report.files, 2);
+
+        let pack = Modpack::open(&out).unwrap();
+        assert!(pack.index.files.is_empty());
+        assert_eq!(
+            pack.index.dependencies.get("fabric-loader").map(String::as_str),
+            Some("0.15.0")
+        );
+        assert_eq!(
+            pack.index.dependencies.get("minecraft").map(String::as_str),
+            Some("1.20.1")
+        );
+
+        let target = dir.join("restored");
+        let http = Http::new().unwrap();
+        pack.install(&http, &target, &mut |_| {}).unwrap();
+        assert_eq!(fs::read(target.join("mods/example.jar")).unwrap(), b"jar");
+        assert!(target.join("config/options.txt").exists());
+        assert!(!target.join("logs").exists());
         fs::remove_dir_all(&dir).unwrap();
     }
 }

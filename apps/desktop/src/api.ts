@@ -66,6 +66,7 @@ export interface ModInfo {
   loader: "fabric" | "quilt" | "forge" | "neoforge" | "unknown";
   enabled: boolean;
   size: number;
+  missing_dependencies: string[];
 }
 
 export interface Bootstrap {
@@ -192,10 +193,31 @@ export interface InstanceConfig {
   max_memory_mb: number;
   jvm_args: string[];
   game_args: string[];
+  env: Record<string, string>;
+  server: { host: string; port: number } | null;
   username: string;
   width: number | null;
   height: number | null;
   created_at: string | null;
+}
+
+/** Mirrors `mlc_instance::worlds::WorldInfo`. */
+export interface WorldInfo {
+  dir: string;
+  name: string;
+  version: string | null;
+  game_mode: string | null;
+  hardcore: boolean;
+  last_played_ms: number | null;
+  size: number;
+}
+
+/** Mirrors `mlc_app::WorldBackup`. */
+export interface WorldBackup {
+  file: string;
+  path: string;
+  bytes: number;
+  created_ms: number | null;
 }
 
 export interface InstallEvent {
@@ -278,6 +300,22 @@ export const api = {
   saveInstance: (instance: InstanceConfig) => invoke<void>("save_instance", { instance }),
   deleteInstance: (name: string) => invoke<void>("delete_instance", { name }),
   renameInstance: (name: string, newName: string) => invoke<string>("rename_instance", { name, newName }),
+  duplicateInstance: (name: string, newName: string) =>
+    invoke<string>("duplicate_instance", { name, newName }),
+  pickFile: (title: string, extensions: string[]) => invoke<string | null>("pick_file", { title, extensions }),
+  pickSaveFile: (title: string, fileName: string, extensions: string[]) =>
+    invoke<string | null>("pick_save_file", { title, fileName, extensions }),
+  exportInstance: (name: string, path: string, packName: string | null, packVersion: string) =>
+    invoke<{ files: number; bytes: number }>("export_instance", { name, path, packName, packVersion }),
+  openPath: (path: string) => invoke<void>("open_path", { path }),
+  listWorlds: (name: string) => invoke<WorldInfo[]>("list_worlds", { name }),
+  listWorldBackups: (name: string) => invoke<WorldBackup[]>("list_world_backups", { name }),
+  backupWorld: (name: string, world: string) => invoke<string>("backup_world", { name, world }),
+  deleteWorld: (name: string, world: string) => invoke<void>("delete_world", { name, world }),
+  importWorld: (name: string, path: string) => invoke<WorldInfo>("import_world", { name, path }),
+  addLocalMod: (name: string, path: string) => invoke<ModInfo[]>("add_local_mod", { name, path }),
+  addLocalContent: (name: string, kind: ProjectKind, path: string) =>
+    invoke<ContentListing>("add_local_content", { name, kind, path }),
   importInstance: (path: string, name: string | null, version: string | null) =>
     invoke<string>("import_instance", { path, name, version }),
   listMods: (name: string) => invoke<ModInfo[]>("list_mods", { name }),

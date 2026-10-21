@@ -120,6 +120,49 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// List, back up, restore or delete worlds.
+    Worlds {
+        instance: String,
+        /// Zip this world into `<instance>/backups/worlds`.
+        #[arg(long, value_name = "WORLD")]
+        backup: Option<String>,
+        /// Restore a world from a zip or one of this instance's backups.
+        #[arg(long, value_name = "ARCHIVE")]
+        import: Option<PathBuf>,
+        /// Delete this world.
+        #[arg(long, value_name = "WORLD")]
+        delete: Option<String>,
+        /// List world backups instead of worlds.
+        #[arg(long)]
+        backups: bool,
+        /// Skip the delete confirmation.
+        #[arg(long)]
+        yes: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Install a local jar or zip into an instance.
+    AddFile {
+        instance: String,
+        path: PathBuf,
+        /// `mod`, `resourcepack` or `shader`.
+        #[arg(long, default_value = "mod", value_name = "KIND")]
+        kind: String,
+    },
+    /// Copy an instance, including its game directory, under a new name.
+    Duplicate { instance: String, name: String },
+    /// Export an instance as a portable `.mrpack`.
+    Export {
+        instance: String,
+        /// Output file; defaults to `<instance>.mrpack`.
+        #[arg(long, short)]
+        output: Option<PathBuf>,
+        /// Pack name shown by other launchers.
+        #[arg(long)]
+        name: Option<String>,
+        #[arg(long, default_value = "1.0.0")]
+        version: String,
+    },
     /// Search Modrinth for mods that fit an instance.
     Search {
         query: String,
@@ -259,6 +302,23 @@ fn run(cli: Cli) -> Result<i32> {
             enable,
             json,
         } => cmd_mods(&launcher, &instance, disable, enable, json),
+        Command::Worlds {
+            instance,
+            backup,
+            import,
+            delete,
+            backups,
+            yes,
+            json,
+        } => cmd_worlds(&launcher, &instance, backup, import, delete, backups, yes, json),
+        Command::AddFile { instance, path, kind } => cmd_add_file(&launcher, &instance, &path, &kind),
+        Command::Duplicate { instance, name } => cmd_duplicate(&launcher, &instance, &name),
+        Command::Export {
+            instance,
+            output,
+            name,
+            version,
+        } => cmd_export(&launcher, &instance, output, name, &version),
         Command::Search {
             query,
             instance,
@@ -605,6 +665,154 @@ fn cmd_mods(
         println!("{state:<4} {:<28} {:<12} {}", entry.name, entry.version, entry.file);
     }
     Ok(0)
+}
+
+fn cmd_add_file(launcher: &Launcher, instance: &str, path: &Path, kind: &str) -> Result<i32> {
+    let kind = ProjectKind::from_key(kind)
+        .with_context(|| format!("unknown kind {kind}; expected mod, resourcepack or shader"))?;
+    if kind == ProjectKind::Mod {
+        let mods = launcher.add_local_mod(instance, path)?;
+        println!("installed {} into {instance} ({} mods)", path.display(), mods.len());
+    } else {
+        let listing = launcher.add_local_content(instance, kind, path)?;
+        println!(
+            "installed {} into {instance} ({} {kind} files)",
+            path.display(),
+            listing.files.len()
+        );
+    }
+    Ok(0)
+}
+
+fn cmd_duplicate(launcher: &Launcher, instance: &str, name: &str) -> Result<i32> {
+    let dir = launcher.duplicate_instance(instance, name)?;
+    println!("duplicated {instance} to {name} ({})", dir.display());
+    Ok(0)
+}
+
+fn cmd_export(
+    launcher: &Launcher,
+    instance: &str,
+    output: Option<PathBuf>,
+    name: Option<String>,
+    version: &str,
+) -> Result<i32> {
+    let output = output.unwrap_or_else(|| PathBuf::from(format!("{instance}.mrpack")));
+    let report = launcher.export_instance(instance, &output, name.as_deref(), version)?;
+    println!(
+        "exported {instance} to {} ({} files, {})",
+        output.display(),
+        report.files,
+        human_bytes(report.bytes)
+    );
+    Ok(0)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn cmd_worlds(
+    launcher: &Launcher,
+    instance: &str,
+    backup: Option<String>,
+    import: Option<PathBuf>,
+    delete: Option<String>,
+    backups: bool,
+    yes: bool,
+    json: bool,
+) -> Result<i32> {
+    if let Some(world) = backup {
+        let path = launcher.backup_world(instance, &world)?;
+        println!("backed up {world} to {}", path.display());
+    }
+    if let Some(archive) = import {
+        let archive = if archive.exists() {
+            archive
+        } else {
+            launcher
+                .instance_dir(instance)?
+                .join("backups")
+                .join("worlds")
+                .join(archive)
+        };
+        let world = launcher.import_world(instance, &archive)?;
+        println!("imported world {} from {}", world.dir, archive.display());
+    }
+    if let Some(world) = delete {
+        if !yes && !confirm(&format!("delete world {world}?"))? {
+            println!("cancelled");
+            return Ok(0);
+        }
+        launcher.delete_world(instance, &world)?;
+        println!("deleted {world}");
+    }
+    if backups {
+        let list = launcher.world_backups(instance)?;
+        if json {
+            println!("{}", serde_json::to_string_pretty(&list)?);
+            return Ok(0);
+        }
+        if list.is_empty() {
+            println!("no world backups for {instance}");
+            return Ok(0);
+        }
+        for entry in list {
+            println!("{:>10}  {}", human_bytes(entry.bytes), entry.file);
+        }
+        return Ok(0);
+    }
+    let worlds = launcher.worlds(instance)?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&worlds)?);
+        return Ok(0);
+    }
+    if worlds.is_empty() {
+        println!("no worlds in {instance}");
+        return Ok(0);
+    }
+    for world in worlds {
+        let mode = world.game_mode.unwrap_or_else(|| "?".to_string());
+        let version = world.version.unwrap_or_else(|| "?".to_string());
+        let played = world
+            .last_played_ms
+            .map(|ms| {
+                let now = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .map(|duration| duration.as_millis() as i64)
+                    .unwrap_or_default();
+                let age = (now - ms).max(0) / 1000;
+                if age < 3600 {
+                    format!("{}m ago", age / 60)
+                } else if age < 86_400 {
+                    format!("{}h ago", age / 3600)
+                } else {
+                    format!("{}d ago", age / 86_400)
+                }
+            })
+            .unwrap_or_else(|| "?".to_string());
+        println!(
+            "{:<24} {:<10} {:<10} {:>10}  {}",
+            world.dir,
+            version,
+            mode,
+            human_bytes(world.size),
+            played
+        );
+    }
+    Ok(0)
+}
+
+fn human_bytes(bytes: u64) -> String {
+    const UNITS: [&str; 4] = ["B", "KiB", "MiB", "GiB"];
+    let mut value = bytes as f64;
+    let mut unit = 0;
+    while value >= 1024.0 && unit + 1 < UNITS.len() {
+        value /= 1024.0;
+        unit += 1;
+    }
+    if unit == 0 {
+        format!("{bytes} B")
+    } else {
+        format!("{value:.1} {}", UNITS[unit])
+    }
 }
 
 struct SearchArgs<'a> {

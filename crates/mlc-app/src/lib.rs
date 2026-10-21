@@ -12,10 +12,11 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use mlc_instance::Instance;
+use mlc_instance::worlds::WorldInfo;
 use mlc_java::JavaInstall;
 use mlc_model::{Environment, MavenName, VersionJson};
+pub use mlc_modpack::{ExportReport, PackEvent, PackReport};
 use mlc_modpack::{Modpack, PackIndex};
-pub use mlc_modpack::{PackEvent, PackReport};
 use mlc_modrinth::{Filter, LocalMod, Modrinth, SearchHit};
 pub use mlc_modrinth::{InstallEvent as ModInstallEvent, InstalledMod, ModUpdate, ProjectKind};
 use mlc_resolve::{InstanceOptions, LaunchPlan, ResolveInput, VerifyMode, plan as build_plan};
@@ -416,6 +417,12 @@ impl Launcher {
         options.extra_game_args = instance.game_args.clone();
         options.width = instance.width;
         options.height = instance.height;
+        options.env = instance.env.clone();
+        if let Some(server) = &instance.server {
+            options.server = Some((server.host.clone(), server.port));
+            let game = environment_from_chain(&instance.version_id, &chain).game_version;
+            options.quick_play = supports_quick_play(&game);
+        }
         let input = ResolveInput {
             chain,
             roots: layout,
@@ -1157,6 +1164,137 @@ impl Launcher {
         }
         self.content(name, kind)
     }
+
+    /// Worlds saved in this instance's game directory.
+    pub fn worlds(&self, name: &str) -> Result<Vec<WorldInfo>> {
+        let instance = self.load_instance(name)?;
+        let game_dir = instance.game_dir(&self.instance_dir(name)?);
+        Ok(mlc_instance::worlds::list(&game_dir)?)
+    }
+
+    /// Zip one world into `<instance>/backups/worlds/`.
+    pub fn backup_world(&self, name: &str, world: &str) -> Result<PathBuf> {
+        let dir = self.instance_dir(name)?;
+        let instance = self.load_instance(name)?;
+        let game_dir = instance.game_dir(&dir);
+        Ok(mlc_instance::worlds::backup(
+            &game_dir,
+            world,
+            &dir.join("backups").join("worlds"),
+        )?)
+    }
+
+    /// Backups kept for this instance, newest first.
+    pub fn world_backups(&self, name: &str) -> Result<Vec<WorldBackup>> {
+        let dir = self.instance_dir(name)?.join("backups").join("worlds");
+        let entries = match fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(error) => return Err(error).with_context(|| format!("cannot read {}", dir.display())),
+        };
+        let mut backups = Vec::new();
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !path.is_file() || path.extension().is_none_or(|ext| ext != "zip") {
+                continue;
+            }
+            let meta = entry.metadata().ok();
+            backups.push(WorldBackup {
+                file: entry.file_name().to_string_lossy().to_string(),
+                path: path.clone(),
+                bytes: meta.as_ref().map(|meta| meta.len()).unwrap_or_default(),
+                created_ms: meta
+                    .and_then(|meta| meta.modified().ok())
+                    .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map(|duration| duration.as_millis() as i64),
+            });
+        }
+        backups.sort_by_key(|entry| std::cmp::Reverse(entry.created_ms));
+        Ok(backups)
+    }
+
+    pub fn delete_world(&self, name: &str, world: &str) -> Result<()> {
+        let instance = self.load_instance(name)?;
+        let game_dir = instance.game_dir(&self.instance_dir(name)?);
+        Ok(mlc_instance::worlds::delete(&game_dir, world)?)
+    }
+
+    /// Import a world zip; also restores one of this instance's backups.
+    pub fn import_world(&self, name: &str, archive: &Path) -> Result<WorldInfo> {
+        let instance = self.load_instance(name)?;
+        let game_dir = instance.game_dir(&self.instance_dir(name)?);
+        Ok(mlc_instance::worlds::import(&game_dir, archive)?)
+    }
+
+    /// Copy a jar into `mods/` and return the new list.
+    pub fn add_local_mod(&self, name: &str, path: &Path) -> Result<Vec<mlc_instance::mods::ModInfo>> {
+        let instance = self.load_instance(name)?;
+        let game_dir = instance.game_dir(&self.instance_dir(name)?);
+        copy_content(&game_dir, ProjectKind::Mod, path)?;
+        self.mods(name)
+    }
+
+    /// Copy a resource pack or shader archive into the game directory.
+    pub fn add_local_content(&self, name: &str, kind: ProjectKind, path: &Path) -> Result<ContentListing> {
+        if kind == ProjectKind::Mod {
+            bail!("use add_local_mod for mods");
+        }
+        let instance = self.load_instance(name)?;
+        let game_dir = instance.game_dir(&self.instance_dir(name)?);
+        copy_content(&game_dir, kind, path)?;
+        self.content(name, kind)
+    }
+
+    /// Copy an instance directory under a new name.
+    pub fn duplicate_instance(&self, name: &str, new_name: &str) -> Result<PathBuf> {
+        validate_name(new_name)?;
+        let source = self.instance_dir(name)?;
+        if !source.join(mlc_instance::INSTANCE_FILE).exists() {
+            bail!("instance {name} does not exist");
+        }
+        let target = self.instance_dir(new_name)?;
+        if target.exists() {
+            bail!("instance {new_name} already exists; pick another name");
+        }
+        copy_dir(&source, &target).with_context(|| format!("cannot copy {name} to {new_name}"))?;
+        let mut instance = Instance::load(&target)?;
+        instance.name = new_name.to_string();
+        instance.save(&target)?;
+        Ok(target)
+    }
+
+    /// Write the instance's game directory as a portable `.mrpack`.
+    pub fn export_instance(
+        &self,
+        name: &str,
+        output: &Path,
+        pack_name: Option<&str>,
+        pack_version: &str,
+    ) -> Result<ExportReport> {
+        let dir = self.instance_dir(name)?;
+        let instance = self.load_instance(name)?;
+        let game_dir = instance.game_dir(&dir);
+        let chain = self.load_chain(&instance.layout(&self.root), &instance.version_id)?;
+        let environment = environment_from_chain(&instance.version_id, &chain);
+        let loader = loader_from_chain(&chain, &environment.game_version);
+        let options = mlc_modpack::ExportOptions {
+            name: pack_name.unwrap_or(&instance.name),
+            version: pack_version,
+            game: &environment.game_version,
+            loader,
+            summary: "Exported by MC Launcher",
+        };
+        Ok(mlc_modpack::export(&game_dir, output, &options)?)
+    }
+}
+
+/// A world zip kept under `<instance>/backups/worlds/`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WorldBackup {
+    pub file: String,
+    pub path: PathBuf,
+    pub bytes: u64,
+    pub created_ms: Option<i64>,
 }
 
 /// A file in `resourcepacks/` or `shaderpacks/`.
@@ -1292,6 +1430,48 @@ fn remove_stale_pack_files(game_dir: &Path, old: &PackIndex, new: &PackIndex) ->
     removed
 }
 
+/// Quick play arguments replaced `--server/--port` in 1.20.
+pub fn supports_quick_play(game_version: &str) -> bool {
+    let mut parts = game_version.split('.');
+    let Some(major) = parts.next().and_then(|part| part.parse::<u32>().ok()) else {
+        return false;
+    };
+    if major != 1 {
+        return major > 1;
+    }
+    parts
+        .next()
+        .and_then(|part| part.parse::<u32>().ok())
+        .is_some_and(|minor| minor >= 20)
+}
+
+/// Loader kind and its maven version, as a `.mrpack` dependency needs them.
+fn loader_from_chain(chain: &[VersionJson], game_version: &str) -> Option<(mlc_modpack::PackLoader, String)> {
+    use mlc_modpack::PackLoader;
+    chain
+        .iter()
+        .flat_map(|version| version.libraries.iter())
+        .find_map(|library| {
+            let name = MavenName::parse(&library.name)?;
+            let loader = match (name.group.as_str(), name.artifact.as_str()) {
+                ("net.fabricmc", "fabric-loader") => PackLoader::Fabric,
+                ("org.quiltmc", "quilt-loader") => PackLoader::Quilt,
+                ("net.minecraftforge", "forge") => PackLoader::Forge,
+                ("net.neoforged", "neoforge") | ("net.neoforged", "forge") => PackLoader::NeoForge,
+                _ => return None,
+            };
+            let version = match loader {
+                PackLoader::Forge | PackLoader::NeoForge => name
+                    .version
+                    .strip_prefix(&format!("{game_version}-"))
+                    .unwrap_or(&name.version)
+                    .to_string(),
+                _ => name.version.clone(),
+            };
+            Some((loader, version))
+        })
+}
+
 /// Derive the game version and loader from a resolved version chain (child
 /// first, vanilla last).
 pub fn environment_from_chain(version_id: &str, chain: &[VersionJson]) -> VersionEnvironment {
@@ -1339,6 +1519,59 @@ fn content_files(dir: &Path) -> Vec<String> {
 fn file_stem(file: &str) -> String {
     let name = file.strip_suffix(".disabled").unwrap_or(file);
     name.rsplit_once('.').map(|(stem, _)| stem).unwrap_or(name).to_string()
+}
+
+/// Copy a local archive into the instance's content directory.
+fn copy_content(game_dir: &Path, kind: ProjectKind, source: &Path) -> Result<PathBuf> {
+    if !source.is_file() {
+        bail!("{} is not a file", source.display());
+    }
+    let file = source
+        .file_name()
+        .map(|name| name.to_string_lossy().to_string())
+        .ok_or_else(|| anyhow::anyhow!("{} has no file name", source.display()))?;
+    let lower = file.to_ascii_lowercase();
+    let accepted = match kind {
+        ProjectKind::Mod => lower.ends_with(".jar"),
+        ProjectKind::ResourcePack | ProjectKind::Shader => lower.ends_with(".zip") || lower.ends_with(".jar"),
+    };
+    if !accepted {
+        let expected = if kind == ProjectKind::Mod { ".jar" } else { ".zip" };
+        bail!("{file} cannot be installed as a {kind}; expected a {expected} file");
+    }
+    let dir = game_dir.join(kind.dir());
+    fs::create_dir_all(&dir).with_context(|| format!("cannot create {}", dir.display()))?;
+    let target = dir.join(&file);
+    if target.exists() {
+        bail!("{file} is already installed in {}", dir.display());
+    }
+    fs::copy(source, &target).with_context(|| format!("cannot copy {file} to {}", dir.display()))?;
+    Ok(target)
+}
+
+/// Recursive copy used by instance duplication. Natives are regenerated on
+/// every launch, so they are skipped.
+fn copy_dir(source: &Path, target: &Path) -> std::io::Result<()> {
+    fs::create_dir_all(target)?;
+    for entry in fs::read_dir(source)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        if name == "natives" {
+            continue;
+        }
+        let from = entry.path();
+        let to = target.join(&name);
+        let meta = fs::symlink_metadata(&from)?;
+        if meta.file_type().is_symlink() {
+            continue;
+        }
+        if meta.is_dir() {
+            copy_dir(&from, &to)?;
+        } else if meta.is_file() {
+            fs::copy(&from, &to)?;
+        }
+    }
+    Ok(())
 }
 
 /// Instance names become directory names, so they must stay boring.
@@ -1406,6 +1639,16 @@ pub fn newest_log(instance_dir: &Path) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn quick_play_starts_at_1_20() {
+        assert!(!supports_quick_play("1.19.4"));
+        assert!(!supports_quick_play("1.7.10"));
+        assert!(supports_quick_play("1.20"));
+        assert!(supports_quick_play("1.21.1"));
+        assert!(supports_quick_play("26.2"));
+        assert!(!supports_quick_play("snapshot"));
+    }
 
     #[test]
     fn rejects_directory_traversal() {

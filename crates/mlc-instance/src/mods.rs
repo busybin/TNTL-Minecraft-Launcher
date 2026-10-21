@@ -32,6 +32,9 @@ pub struct ModInfo {
     pub loader: ModLoader,
     pub enabled: bool,
     pub size: u64,
+    /// Required mod ids that no installed jar provides.
+    #[serde(default)]
+    pub missing_dependencies: Vec<String>,
 }
 
 pub fn mods_dir(game_dir: &Path) -> PathBuf {
@@ -57,17 +60,44 @@ pub fn scan(dir: &Path) -> io::Result<Vec<ModInfo>> {
         }
         let size = entry.metadata().map(|meta| meta.len()).unwrap_or_default();
         let metadata = read_metadata(&entry.path()).unwrap_or_default();
+        let Metadata {
+            id,
+            name,
+            version,
+            loader,
+            depends,
+            mut provides,
+        } = metadata;
+        provides.extend(read_nested_ids(&entry.path()));
         let fallback = stem.trim_end_matches(".jar").to_string();
-        mods.push(ModInfo {
-            id: metadata.id.unwrap_or_else(|| fallback.clone()),
-            name: metadata.name.unwrap_or_else(|| fallback.clone()),
-            version: metadata.version.unwrap_or_else(|| fallback.clone()),
-            loader: metadata.loader,
+        let info = ModInfo {
+            id: id.unwrap_or_else(|| fallback.clone()),
+            name: name.unwrap_or_else(|| fallback.clone()),
+            version: version.unwrap_or_else(|| fallback.clone()),
+            loader,
             enabled,
             size,
             file,
-        });
+            missing_dependencies: Vec::new(),
+        };
+        mods.push((info, depends, provides));
     }
+    let installed: Vec<String> = mods
+        .iter()
+        .flat_map(|(info, _, provides)| std::iter::once(info.id.clone()).chain(provides.iter().cloned()))
+        .collect();
+    let fabric_api = installed.iter().any(|id| id == "fabric-api");
+    for (info, depends, _) in &mut mods {
+        info.missing_dependencies = depends
+            .iter()
+            .filter(|dependency| !installed.iter().any(|id| id == *dependency))
+            .filter(|dependency| !(fabric_api && dependency.starts_with("fabric-")))
+            .cloned()
+            .collect();
+        info.missing_dependencies.sort();
+        info.missing_dependencies.dedup();
+    }
+    let mut mods: Vec<ModInfo> = mods.into_iter().map(|(info, _, _)| info).collect();
     mods.sort_by_key(|entry| entry.name.to_lowercase());
     Ok(mods)
 }
@@ -111,7 +141,24 @@ struct Metadata {
     name: Option<String>,
     version: Option<String>,
     loader: ModLoader,
+    depends: Vec<String>,
+    /// Extra ids the jar satisfies, such as `cloth-config2` from Cloth Config.
+    provides: Vec<String>,
 }
+
+/// Mod ids the loader itself provides.
+const BUILTIN_MODS: &[&str] = &[
+    "minecraft",
+    "java",
+    "fabricloader",
+    "fabric-loader",
+    "quilt_loader",
+    "quilt-loader",
+    "forge",
+    "neoforge",
+    "javafml",
+    "lowcodefml",
+];
 
 fn read_metadata(path: &Path) -> io::Result<Metadata> {
     let file = fs::File::open(path)?;
@@ -132,6 +179,59 @@ fn read_metadata(path: &Path) -> io::Result<Metadata> {
         }
     }
     Ok(Metadata::default())
+}
+
+/// Ids shipped inside `META-INF/jars/`, so bundled dependencies do not show up
+/// as missing.
+fn read_nested_ids(path: &Path) -> Vec<String> {
+    const MAX_JAR: u64 = 16 * 1024 * 1024;
+    let Ok(file) = fs::File::open(path) else {
+        return Vec::new();
+    };
+    let Ok(mut archive) = zip::ZipArchive::new(file) else {
+        return Vec::new();
+    };
+    let names: Vec<String> = (0..archive.len())
+        .filter_map(|index| archive.by_index(index).ok().map(|entry| entry.name().to_string()))
+        .filter(|name| name.starts_with("META-INF/jars/") && name.ends_with(".jar"))
+        .collect();
+    let mut ids = Vec::new();
+    for name in names.iter().take(256) {
+        let Ok(entry) = archive.by_name(name) else {
+            continue;
+        };
+        if entry.size() > MAX_JAR {
+            continue;
+        }
+        let mut bytes = Vec::new();
+        if entry.take(MAX_JAR).read_to_end(&mut bytes).is_err() {
+            continue;
+        }
+        let Ok(mut nested) = zip::ZipArchive::new(io::Cursor::new(bytes)) else {
+            continue;
+        };
+        for candidate in ["fabric.mod.json", "quilt.mod.json", "META-INF/mods.toml"] {
+            let Ok(entry) = nested.by_name(candidate) else {
+                continue;
+            };
+            if entry.size() > 1024 * 1024 {
+                continue;
+            }
+            let mut body = Vec::new();
+            if entry.take(1024 * 1024).read_to_end(&mut body).is_err() {
+                continue;
+            }
+            let metadata = match candidate {
+                "fabric.mod.json" => parse_json(&body, ModLoader::Fabric, &["id", "name", "version"]),
+                "quilt.mod.json" => parse_quilt(&body),
+                _ => parse_mods_toml(&body, ModLoader::Forge),
+            };
+            ids.extend(metadata.id);
+            ids.extend(metadata.provides);
+            break;
+        }
+    }
+    ids
 }
 
 fn read_entry(archive: &mut zip::ZipArchive<fs::File>, name: &str) -> io::Result<Option<Vec<u8>>> {
@@ -170,7 +270,33 @@ fn parse_json(bytes: &[u8], loader: ModLoader, keys: &[&str]) -> Metadata {
         name: field(keys[1]),
         version: field(keys[2]),
         loader,
+        depends: value
+            .get("depends")
+            .and_then(|depends| depends.as_object())
+            .map(|depends| {
+                depends
+                    .keys()
+                    .filter(|id| !BUILTIN_MODS.contains(&id.as_str()))
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default(),
+        provides: provides(value.get("provides")),
     }
+}
+
+/// `provides` is an array of ids, or of objects that carry an `id`.
+fn provides(value: Option<&serde_json::Value>) -> Vec<String> {
+    value
+        .and_then(|value| value.as_array())
+        .map(|entries| {
+            entries
+                .iter()
+                .filter_map(|entry| entry.as_str().or_else(|| entry.get("id").and_then(|id| id.as_str())))
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// `quilt.mod.json` nests the same information under `quilt_loader`.
@@ -193,6 +319,19 @@ fn parse_quilt(bytes: &[u8]) -> Metadata {
         name: text(&loader["metadata"]["name"]).or_else(|| text(&loader["id"])),
         version: text(&loader["version"]),
         loader: ModLoader::Quilt,
+        depends: loader["depends"]
+            .as_array()
+            .map(|depends| {
+                depends
+                    .iter()
+                    .filter_map(|entry| {
+                        let id = entry.as_str().or_else(|| entry.get("id").and_then(|id| id.as_str()))?;
+                        (!BUILTIN_MODS.contains(&id)).then(|| id.to_string())
+                    })
+                    .collect()
+            })
+            .unwrap_or_default(),
+        provides: provides(loader.get("provides")),
     }
 }
 
@@ -337,6 +476,55 @@ mod tests {
         let enabled = set_enabled(&disabled, true).unwrap();
         assert_eq!(enabled.file_name().unwrap(), "example.jar");
         assert!(scan(&dir.join("mods")).unwrap()[0].enabled);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn reports_missing_dependencies() {
+        let dir = temp_dir("deps");
+        write_zip(
+            &dir.join("mods/lib.jar"),
+            &[(
+                "fabric.mod.json",
+                r#"{"id":"lib","name":"Lib","version":"1","provides":["lib-alias"]}"#,
+            )],
+        );
+        write_zip(
+            &dir.join("mods/example.jar"),
+            &[(
+                "fabric.mod.json",
+                r#"{"id":"example","name":"Example","version":"1","depends":{"lib":">=1","lib-alias":"*","minecraft":"*","fabricloader":">=0.14","absent":"*"}}"#,
+            )],
+        );
+        let mods = scan(&dir.join("mods")).unwrap();
+        let example = mods.iter().find(|entry| entry.id == "example").unwrap();
+        assert_eq!(example.missing_dependencies, vec!["absent"]);
+        let lib = mods.iter().find(|entry| entry.id == "lib").unwrap();
+        assert!(lib.missing_dependencies.is_empty());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn ignores_dependencies_bundled_inside_the_jar() {
+        let dir = temp_dir("nested");
+        let mut inner = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        let options = zip::write::SimpleFileOptions::default();
+        inner.start_file("fabric.mod.json", options).unwrap();
+        inner.write_all(br#"{"id":"spruceui"}"#).unwrap();
+        let nested = inner.finish().unwrap().into_inner();
+
+        let path = dir.join("mods/example.jar");
+        let file = fs::File::create(&path).unwrap();
+        let mut zip = zip::ZipWriter::new(file);
+        zip.start_file("fabric.mod.json", options).unwrap();
+        zip.write_all(br#"{"id":"example","depends":{"spruceui":"*"}}"#)
+            .unwrap();
+        zip.start_file("META-INF/jars/spruceui.jar", options).unwrap();
+        zip.write_all(&nested).unwrap();
+        zip.finish().unwrap();
+
+        let mods = scan(&dir.join("mods")).unwrap();
+        assert!(mods[0].missing_dependencies.is_empty());
         fs::remove_dir_all(dir).unwrap();
     }
 

@@ -2,6 +2,7 @@
 
 #![forbid(unsafe_code)]
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -11,6 +12,7 @@ use thiserror::Error;
 
 pub mod content;
 pub mod mods;
+pub mod worlds;
 
 pub const INSTANCE_FILE: &str = "instance.json";
 
@@ -49,10 +51,66 @@ pub struct Instance {
     pub max_memory_mb: u32,
     pub jvm_args: Vec<String>,
     pub game_args: Vec<String>,
+    /// Extra environment variables for the game process.
+    #[serde(default)]
+    pub env: BTreeMap<String, String>,
+    /// Join this server right after the world loads.
+    pub server: Option<ServerAddress>,
     pub username: String,
     pub width: Option<u32>,
     pub height: Option<u32>,
     pub created_at: Option<String>,
+}
+
+/// A server address to join on launch.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ServerAddress {
+    pub host: String,
+    #[serde(default = "default_port")]
+    pub port: u16,
+}
+
+impl ServerAddress {
+    /// Parse `host`, `host:port` or `[v6]:port`.
+    pub fn parse(value: &str) -> Option<Self> {
+        let value = value.trim();
+        if value.is_empty() {
+            return None;
+        }
+        if let Some(rest) = value.strip_prefix('[') {
+            let (host, tail) = rest.split_once(']')?;
+            let port = match tail.strip_prefix(':') {
+                Some(port) => port.parse().ok()?,
+                None if tail.is_empty() => default_port(),
+                None => return None,
+            };
+            return (!host.is_empty()).then(|| Self {
+                host: host.to_string(),
+                port,
+            });
+        }
+        let (host, port) = match value.rsplit_once(':') {
+            Some((host, port)) if !host.contains(':') => (host, port.parse().ok()?),
+            Some(_) => (value, default_port()),
+            None => (value, default_port()),
+        };
+        (!host.is_empty()).then(|| Self {
+            host: host.to_string(),
+            port,
+        })
+    }
+
+    pub fn display(&self) -> String {
+        if self.port == default_port() {
+            self.host.clone()
+        } else {
+            format!("{}:{}", self.host, self.port)
+        }
+    }
+}
+
+fn default_port() -> u16 {
+    25565
 }
 
 impl Default for Instance {
@@ -67,6 +125,8 @@ impl Default for Instance {
             max_memory_mb: 4096,
             jvm_args: Vec::new(),
             game_args: Vec::new(),
+            env: BTreeMap::new(),
+            server: None,
             username: "Player".to_string(),
             width: None,
             height: None,
@@ -171,5 +231,32 @@ mod tests {
             instance.game_dir(Path::new("/launcher/instances/a")),
             PathBuf::from("/launcher/instances/a/minecraft")
         );
+    }
+
+    #[test]
+    fn parses_server_addresses() {
+        assert_eq!(
+            ServerAddress::parse("mc.example.com").unwrap(),
+            ServerAddress {
+                host: "mc.example.com".to_string(),
+                port: 25565
+            }
+        );
+        assert_eq!(
+            ServerAddress::parse("mc.example.com:25566").unwrap(),
+            ServerAddress {
+                host: "mc.example.com".to_string(),
+                port: 25566
+            }
+        );
+        assert_eq!(
+            ServerAddress::parse("[2001:db8::1]:25567").unwrap(),
+            ServerAddress {
+                host: "2001:db8::1".to_string(),
+                port: 25567
+            }
+        );
+        assert!(ServerAddress::parse("  ").is_none());
+        assert!(ServerAddress::parse("host:notaport").is_none());
     }
 }

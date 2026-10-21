@@ -146,6 +146,12 @@ function onSaved() {
   refresh();
 }
 
+function onDuplicated(name: string) {
+  editorOpen.value = false;
+  notify(t("app.duplicated", { name }));
+  refresh();
+}
+
 function onImported(name: string) {
   importOpen.value = false;
   notify(t("app.imported", { name }));
@@ -287,6 +293,7 @@ onUnmounted(() => {
       :modpack="editorModpack"
       @close="editorOpen = false"
       @saved="onSaved"
+      @duplicated="onDuplicated"
     />
 
     <Transition name="toast">

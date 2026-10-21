@@ -567,6 +567,177 @@ fn read_instance_log(state: State<'_, AppState>, name: String) -> Result<String,
     }
 }
 
+#[tauri::command]
+fn list_worlds(
+    state: State<'_, AppState>,
+    name: String,
+) -> Result<Vec<mlc_instance::worlds::WorldInfo>, String> {
+    state_launcher(&state).worlds(&name).map_err(message)
+}
+
+#[tauri::command]
+fn list_world_backups(state: State<'_, AppState>, name: String) -> Result<Vec<mlc_app::WorldBackup>, String> {
+    state_launcher(&state).world_backups(&name).map_err(message)
+}
+
+#[tauri::command]
+async fn backup_world(state: State<'_, AppState>, name: String, world: String) -> Result<String, String> {
+    let launcher = state_launcher(&state);
+    tauri::async_runtime::spawn_blocking(move || {
+        launcher
+            .backup_world(&name, &world)
+            .map(|path| path.display().to_string())
+            .map_err(message)
+    })
+    .await
+    .map_err(message)?
+}
+
+#[tauri::command]
+async fn delete_world(state: State<'_, AppState>, name: String, world: String) -> Result<(), String> {
+    let launcher = state_launcher(&state);
+    tauri::async_runtime::spawn_blocking(move || launcher.delete_world(&name, &world).map_err(message))
+        .await
+        .map_err(message)?
+}
+
+#[tauri::command]
+async fn import_world(
+    state: State<'_, AppState>,
+    name: String,
+    path: String,
+) -> Result<mlc_instance::worlds::WorldInfo, String> {
+    let launcher = state_launcher(&state);
+    tauri::async_runtime::spawn_blocking(move || {
+        launcher
+            .import_world(&name, std::path::Path::new(&path))
+            .map_err(message)
+    })
+    .await
+    .map_err(message)?
+}
+
+#[tauri::command]
+async fn add_local_mod(
+    state: State<'_, AppState>,
+    name: String,
+    path: String,
+) -> Result<Vec<mlc_instance::mods::ModInfo>, String> {
+    let launcher = state_launcher(&state);
+    tauri::async_runtime::spawn_blocking(move || {
+        launcher
+            .add_local_mod(&name, std::path::Path::new(&path))
+            .map_err(message)
+    })
+    .await
+    .map_err(message)?
+}
+
+#[tauri::command]
+async fn add_local_content(
+    state: State<'_, AppState>,
+    name: String,
+    kind: String,
+    path: String,
+) -> Result<mlc_app::ContentListing, String> {
+    let kind = mlc_app::ProjectKind::from_key(&kind).ok_or_else(|| format!("unknown content kind {kind}"))?;
+    let launcher = state_launcher(&state);
+    tauri::async_runtime::spawn_blocking(move || {
+        launcher
+            .add_local_content(&name, kind, std::path::Path::new(&path))
+            .map_err(message)
+    })
+    .await
+    .map_err(message)?
+}
+
+#[tauri::command]
+async fn duplicate_instance(state: State<'_, AppState>, name: String, new_name: String) -> Result<String, String> {
+    let launcher = state_launcher(&state);
+    tauri::async_runtime::spawn_blocking(move || {
+        launcher
+            .duplicate_instance(&name, &new_name)
+            .map(|path| path.display().to_string())
+            .map_err(message)
+    })
+    .await
+    .map_err(message)?
+}
+
+#[tauri::command]
+async fn export_instance(
+    state: State<'_, AppState>,
+    name: String,
+    path: String,
+    pack_name: Option<String>,
+    pack_version: String,
+) -> Result<mlc_app::ExportReport, String> {
+    let launcher = state_launcher(&state);
+    tauri::async_runtime::spawn_blocking(move || {
+        launcher
+            .export_instance(&name, std::path::Path::new(&path), pack_name.as_deref(), &pack_version)
+            .map_err(message)
+    })
+    .await
+    .map_err(message)?
+}
+
+/// Native save dialog. Returns the chosen path.
+#[tauri::command]
+async fn pick_save_file(title: String, file_name: String, extensions: Vec<String>) -> Option<String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut dialog = rfd::FileDialog::new().set_title(title).set_file_name(file_name);
+        if !extensions.is_empty() {
+            let filters: Vec<&str> = extensions.iter().map(String::as_str).collect();
+            dialog = dialog.add_filter("Supported files", &filters);
+        }
+        dialog.save_file().map(|path| path.display().to_string())
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
+/// Native file picker. `extensions` are bare suffixes such as `jar` or `zip`.
+#[tauri::command]
+async fn pick_file(title: String, extensions: Vec<String>) -> Option<String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut dialog = rfd::FileDialog::new().set_title(title);
+        if !extensions.is_empty() {
+            let filters: Vec<&str> = extensions.iter().map(String::as_str).collect();
+            dialog = dialog.add_filter("Supported files", &filters);
+        }
+        dialog.pick_file().map(|path| path.display().to_string())
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
+#[tauri::command]
+fn open_path(path: String) -> Result<(), String> {
+    let path = PathBuf::from(path);
+    if !path.exists() {
+        return Err(format!("{} does not exist", path.display()));
+    }
+    #[cfg(target_os = "windows")]
+    let mut command = {
+        let mut command = std::process::Command::new("explorer");
+        command.arg(&path);
+        command
+    };
+    #[cfg(target_os = "linux")]
+    let mut command = {
+        let mut command = std::process::Command::new("xdg-open");
+        command.arg(&path);
+        command
+    };
+    command
+        .spawn()
+        .map(|_| ())
+        .map_err(|error| format!("cannot open {}: {error}", path.display()))
+}
+
 fn message(error: impl std::fmt::Display) -> String {
     format!("{error:#}")
 }
@@ -632,6 +803,18 @@ fn main() {
             update_content,
             check_pack_update,
             update_pack,
+            list_worlds,
+            list_world_backups,
+            backup_world,
+            delete_world,
+            import_world,
+            add_local_mod,
+            add_local_content,
+            duplicate_instance,
+            export_instance,
+            pick_file,
+            pick_save_file,
+            open_path,
             launch_instance,
             stop_game,
             running_instance,

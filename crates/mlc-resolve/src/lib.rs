@@ -54,6 +54,9 @@ pub struct InstanceOptions {
     pub height: Option<u32>,
     pub demo: bool,
     pub server: Option<(String, u16)>,
+    /// Use `--quickPlayMultiplayer` instead of `--server/--port` (1.20+).
+    pub quick_play: bool,
+    pub env: BTreeMap<String, String>,
 }
 
 impl InstanceOptions {
@@ -70,6 +73,8 @@ impl InstanceOptions {
             height: None,
             demo: false,
             server: None,
+            quick_play: false,
+            env: BTreeMap::new(),
         }
     }
 }
@@ -547,10 +552,15 @@ pub fn plan(input: &ResolveInput) -> Result<LaunchPlan, ResolveError> {
         *arg = value;
     }
     if let Some((host, port)) = &input.options.server {
-        game_args.push("--server".to_string());
-        game_args.push(host.clone());
-        game_args.push("--port".to_string());
-        game_args.push(port.to_string());
+        if input.options.quick_play {
+            game_args.push("--quickPlayMultiplayer".to_string());
+            game_args.push(format!("{host}:{port}"));
+        } else {
+            game_args.push("--server".to_string());
+            game_args.push(host.clone());
+            game_args.push("--port".to_string());
+            game_args.push(port.to_string());
+        }
     }
     if features("is_demo_user") {
         game_args.push("--demo".to_string());
@@ -607,7 +617,7 @@ pub fn plan(input: &ResolveInput) -> Result<LaunchPlan, ResolveError> {
         natives: planner.natives,
         game_args,
         working_dir: input.options.game_dir.clone(),
-        env: BTreeMap::new(),
+        env: input.options.env.clone(),
         asset_index,
         asset_dir: input.roots.assets_dir(),
         warnings: planner.warnings,
