@@ -1,7 +1,10 @@
 <script setup lang="ts">
+import { computed } from "vue";
 import type { InstanceView } from "../api";
+import CoverArt from "../components/CoverArt.vue";
+import Icon from "../components/Icon.vue";
 
-defineProps<{
+const props = defineProps<{
   instances: InstanceView[];
   running: string | null;
   busy: string | null;
@@ -16,51 +19,140 @@ defineEmits<{
   new: [];
   refresh: [];
 }>();
+
+function lastPlayed(instance: InstanceView): number {
+  const match = instance.last_log?.match(/(\d+)\.log$/);
+  return match ? Number(match[1]) : 0;
+}
+
+const featured = computed(() => {
+  if (!props.instances.length) return null;
+  return [...props.instances].sort((left, right) => lastPlayed(right) - lastPlayed(left))[0];
+});
+
+const rest = computed(() => props.instances.filter((instance) => instance !== featured.value));
 </script>
 
 <template>
   <div class="page scroll">
-    <div v-if="!instances.length" class="empty">
-      <h2>No instances yet</h2>
-      <p>Install a version from the official Mojang servers, then launch it from here.</p>
-      <button class="primary" @click="$emit('new')">Install a version</button>
+    <div v-if="!instances.length" class="empty card">
+      <div class="empty-art">
+        <Icon name="cube" :size="52" />
+      </div>
+      <h2>Your library is empty</h2>
+      <p>Grab a version from the official Mojang servers and it will land here, ready to play.</p>
+      <button class="primary" @click="$emit('new')"><Icon name="download" />Browse versions</button>
     </div>
 
-    <div v-else class="grid">
-      <article v-for="instance in instances" :key="instance.name" class="card">
-        <header>
-          <div>
-            <h3>{{ instance.name }}</h3>
-            <p class="mono">{{ instance.version_id }}</p>
+    <template v-else>
+      <section v-if="featured" class="hero card">
+        <div class="hero-wash" aria-hidden="true"><CoverArt :seed="featured.name" /></div>
+        <div class="hero-art">
+          <CoverArt :seed="featured.name" rounded />
+        </div>
+
+        <div class="hero-body">
+          <span class="eyebrow"><Icon name="spark" :size="13" />Ready to play</span>
+          <h2>{{ featured.name }}</h2>
+
+          <div class="chips">
+            <span class="badge version mono">{{ featured.version_id }}</span>
+            <span class="badge"><Icon name="user" :size="12" />{{ featured.username }}</span>
+            <span class="badge"><Icon name="cpu" :size="12" />{{ featured.max_memory_mb }} MB</span>
+            <span v-if="featured.imported" class="badge">imported .minecraft</span>
+            <span v-if="!featured.installed" class="badge warn">files missing</span>
+            <span v-if="running === featured.name" class="badge ok">running</span>
           </div>
-          <span v-if="running === instance.name" class="badge ok">running</span>
-          <span v-else-if="!instance.installed" class="badge warn">files missing</span>
+
+          <div class="hero-actions">
+            <button
+              v-if="running !== featured.name"
+              class="primary play"
+              :disabled="busy === featured.name"
+              @click="$emit('launch', featured.name)"
+            >
+              <Icon name="play" :size="18" />
+              {{ busy === featured.name ? "Starting…" : "Play" }}
+            </button>
+            <button v-else class="danger play" @click="$emit('stop')">
+              <Icon name="stop" :size="16" />
+              Stop
+            </button>
+
+            <button class="ghost" @click="$emit('log', featured.name)">
+              <Icon name="terminal" :size="15" />Logs
+            </button>
+            <button class="ghost" @click="$emit('new')">
+              <Icon name="plus" :size="15" />New instance
+            </button>
+            <button class="icon" title="Edit instance" @click="$emit('edit', featured.name)">
+              <Icon name="edit" />
+            </button>
+            <button
+              class="icon danger"
+              title="Delete instance"
+              :disabled="running === featured.name"
+              @click="$emit('remove', featured.name)"
+            >
+              <Icon name="trash" />
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <section v-if="rest.length" class="others">
+        <header class="section-head">
+          <h3>All instances</h3>
+          <span class="count">{{ instances.length }}</span>
+          <button class="ghost small" @click="$emit('new')"><Icon name="plus" :size="14" />New</button>
         </header>
 
-        <dl>
-          <div><dt>Player</dt><dd>{{ instance.username }}</dd></div>
-          <div><dt>Memory</dt><dd>{{ instance.max_memory_mb }} MB</dd></div>
-          <div><dt>Source</dt><dd>{{ instance.imported ? "imported .minecraft" : "launcher root" }}</dd></div>
-        </dl>
+        <div class="grid">
+          <article v-for="instance in rest" :key="instance.name" class="tile">
+            <div class="tile-art">
+              <CoverArt :seed="instance.name" />
+              <div class="tile-overlay">
+                <button
+                  v-if="running !== instance.name"
+                  class="play-btn"
+                  :disabled="busy === instance.name"
+                  :title="`Play ${instance.name}`"
+                  @click="$emit('launch', instance.name)"
+                >
+                  <Icon name="play" :size="18" />
+                </button>
+                <button v-else class="play-btn stop" title="Stop the game" @click="$emit('stop')">
+                  <Icon name="stop" :size="14" />
+                </button>
+              </div>
+            </div>
 
-        <div class="actions">
-          <button
-            v-if="running !== instance.name"
-            class="primary"
-            :disabled="busy === instance.name"
-            @click="$emit('launch', instance.name)"
-          >
-            {{ busy === instance.name ? "Starting…" : "Play" }}
-          </button>
-          <button v-else class="danger" @click="$emit('stop')">Stop</button>
-          <button class="ghost" @click="$emit('log', instance.name)">Log</button>
-          <button class="ghost" @click="$emit('edit', instance.name)">Edit</button>
-          <button class="ghost danger" :disabled="running === instance.name" @click="$emit('remove', instance.name)">
-            Delete
-          </button>
+            <div class="tile-body">
+              <div class="tile-text">
+                <h4>{{ instance.name }}</h4>
+                <p class="mono">{{ instance.version_id }}</p>
+              </div>
+              <div class="tile-actions">
+                <button class="icon" title="Logs" @click="$emit('log', instance.name)">
+                  <Icon name="terminal" :size="15" />
+                </button>
+                <button class="icon" title="Edit" @click="$emit('edit', instance.name)">
+                  <Icon name="edit" :size="15" />
+                </button>
+                <button
+                  class="icon danger"
+                  title="Delete"
+                  :disabled="running === instance.name"
+                  @click="$emit('remove', instance.name)"
+                >
+                  <Icon name="trash" :size="15" />
+                </button>
+              </div>
+            </div>
+          </article>
         </div>
-      </article>
-    </div>
+      </section>
+    </template>
   </div>
 </template>
 
@@ -68,95 +160,287 @@ defineEmits<{
 .page {
   flex: 1;
   min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 22px;
+}
+
+.empty {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 40px;
+  text-align: center;
+  background:
+    radial-gradient(420px 240px at 50% 0%, rgba(92, 224, 140, 0.1), transparent 70%),
+    linear-gradient(180deg, rgba(24, 32, 42, 0.9), rgba(16, 22, 30, 0.9));
+}
+
+.empty-art {
+  display: grid;
+  place-items: center;
+  width: 96px;
+  height: 96px;
+  border-radius: 26px;
+  color: var(--accent);
+  background: rgba(92, 224, 140, 0.1);
+  border: 1px solid rgba(92, 224, 140, 0.22);
+  margin-bottom: 6px;
+}
+
+.empty h2 {
+  margin: 0;
+  font-size: 22px;
+  letter-spacing: -0.01em;
+}
+
+.empty p {
+  margin: 0 0 8px;
+  max-width: 420px;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.hero {
+  display: grid;
+  grid-template-columns: 208px 1fr;
+  gap: 26px;
+  padding: 22px;
+  position: relative;
+  overflow: hidden;
+  animation: rise 220ms ease both;
+}
+
+.hero-wash {
+  position: absolute;
+  inset: -35% -8% -35% 22%;
+  opacity: 0.5;
+  filter: blur(52px) saturate(1.2);
+  transform: scale(1.15);
+  -webkit-mask-image: linear-gradient(90deg, transparent, #000 45%);
+  mask-image: linear-gradient(90deg, transparent, #000 45%);
+  pointer-events: none;
+}
+
+.hero-art,
+.hero-body {
+  position: relative;
+  z-index: 1;
+}
+
+.hero-art {
+  width: 208px;
+  height: 208px;
+  border-radius: 18px;
+  overflow: hidden;
+  box-shadow: 0 20px 40px rgba(0, 0, 0, 0.45), 0 0 0 1px rgba(255, 255, 255, 0.06);
+}
+
+.hero-body {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.eyebrow {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--accent);
+}
+
+.hero h2 {
+  margin: 0;
+  font-size: 34px;
+  line-height: 1.1;
+  letter-spacing: -0.02em;
+  word-break: break-word;
+}
+
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+  margin-top: 2px;
+}
+
+.chips .badge svg {
+  opacity: 0.75;
+}
+
+.badge.version {
+  color: var(--text);
+  border-color: var(--border-strong);
+  background: rgba(255, 255, 255, 0.06);
+  letter-spacing: 0.01em;
+}
+
+.hero-actions {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  margin-top: 8px;
+  flex-wrap: wrap;
+}
+
+.play {
+  height: 46px;
+  padding: 0 26px;
+  border-radius: 12px;
+  font-size: 15px;
+}
+
+.hero-actions .ghost {
+  height: 38px;
+}
+
+.hero-actions .icon {
+  width: 38px;
+  height: 38px;
+}
+
+.others {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  animation: rise 260ms ease both;
+}
+
+.section-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.section-head h3 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.count {
+  font-size: 11px;
+  color: var(--muted);
+  background: rgba(255, 255, 255, 0.05);
+  padding: 3px 8px;
+  border-radius: 999px;
+}
+
+.section-head .small {
+  margin-left: auto;
+  font-size: 12px;
+  padding: 6px 12px;
 }
 
 .grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
-  gap: 14px;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: 16px;
 }
 
-.card {
-  background: var(--panel);
+.tile {
+  background: linear-gradient(180deg, rgba(24, 32, 42, 0.92), rgba(15, 21, 29, 0.92));
   border: 1px solid var(--border);
   border-radius: var(--radius);
-  padding: 16px;
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
+  overflow: hidden;
+  transition: transform 180ms ease, border-color 180ms ease, box-shadow 180ms ease;
 }
 
-.card header {
-  display: flex;
-  justify-content: space-between;
-  gap: 8px;
-  align-items: flex-start;
+.tile:hover {
+  transform: translateY(-3px);
+  border-color: var(--border-strong);
+  box-shadow: var(--shadow);
 }
 
-h3 {
+.tile-art {
+  position: relative;
+  height: 132px;
+}
+
+.tile-overlay {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  background: rgba(5, 8, 12, 0.45);
+  opacity: 0;
+  transition: opacity 160ms ease;
+}
+
+.tile:hover .tile-overlay {
+  opacity: 1;
+}
+
+.play-btn {
+  width: 52px;
+  height: 52px;
+  border-radius: 50%;
+  justify-content: center;
+  padding: 0;
+  background: linear-gradient(180deg, #6ceb98, var(--accent));
+  border: 0;
+  color: var(--accent-ink);
+  box-shadow: 0 12px 26px rgba(92, 224, 140, 0.35);
+}
+
+.play-btn:hover:not(:disabled) {
+  background: linear-gradient(180deg, #84f2a9, #63e893);
+}
+
+.play-btn.stop {
+  background: var(--danger);
+  color: #2a0606;
+  box-shadow: 0 12px 26px rgba(255, 111, 111, 0.3);
+}
+
+.tile-body {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 12px 12px 14px;
+}
+
+.tile-text {
+  min-width: 0;
+  flex: 1;
+}
+
+.tile-text h4 {
   margin: 0;
-  font-size: 15px;
+  font-size: 14px;
   font-weight: 600;
-  word-break: break-all;
+  word-break: break-word;
 }
 
-.card header p {
+.tile-text p {
   margin: 3px 0 0;
   font-size: 11px;
   color: var(--muted);
 }
 
-dl {
-  margin: 0;
-  display: grid;
-  gap: 6px;
-  font-size: 12px;
-}
-
-dl div {
+.tile-actions {
   display: flex;
-  justify-content: space-between;
-  gap: 12px;
+  gap: 4px;
 }
 
-dt {
-  color: var(--muted);
+.tile-actions .icon {
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
 }
 
-dd {
-  margin: 0;
-  text-align: right;
-  word-break: break-all;
-}
-
-.actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  margin-top: auto;
-}
-
-.actions button {
-  font-size: 12px;
-  padding: 6px 11px;
-}
-
-.empty {
-  border: 1px dashed var(--border);
-  border-radius: var(--radius);
-  padding: 48px 24px;
-  text-align: center;
-  color: var(--muted);
-}
-
-.empty h2 {
-  color: var(--text);
-  font-size: 17px;
-  margin: 0 0 8px;
-}
-
-.empty p {
-  margin: 0 0 18px;
-  font-size: 13px;
+.tile-actions .icon svg {
+  width: 14px;
+  height: 14px;
 }
 </style>

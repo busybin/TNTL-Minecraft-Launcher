@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { nextTick, ref, watch } from "vue";
 import { formatDuration, type GameExit } from "../api";
+import Icon from "../components/Icon.vue";
 
 const props = defineProps<{
   title: string;
@@ -29,34 +30,54 @@ function onScroll() {
   if (!element) return;
   follow.value = element.scrollHeight - element.scrollTop - element.clientHeight < 40;
 }
+
+function lineClass(line: string): string {
+  if (/fatal|exception|error|caused by|\bat .*\.java:\d+/i.test(line)) return "err";
+  if (/warn/i.test(line)) return "warn";
+  if (/Sound engine started|Setting user|LWJGL/i.test(line)) return "ok";
+  return "";
+}
 </script>
 
 <template>
   <div class="overlay" @click.self="$emit('close')">
     <section class="console">
       <header>
-        <div>
-          <strong>{{ title }}</strong>
-          <span v-if="running" class="badge ok">running</span>
+        <div class="head-left">
+          <span class="terminal-badge"><Icon name="terminal" :size="16" /></span>
+          <div>
+            <strong>{{ title }}</strong>
+            <span v-if="running" class="badge ok"><i class="live" />running</span>
+          </div>
         </div>
         <div class="buttons">
-          <button v-if="running" class="danger" @click="$emit('stop')">Stop game</button>
-          <button class="ghost" @click="$emit('close')">Close</button>
+          <button v-if="running" class="danger" @click="$emit('stop')">
+            <Icon name="stop" :size="13" />Stop game
+          </button>
+          <button class="icon" title="Close" @click="$emit('close')"><Icon name="close" /></button>
         </div>
       </header>
 
       <div ref="body" class="body mono scroll" @scroll="onScroll">
         <p v-if="loading" class="note">Loading…</p>
         <template v-else>
-          <p v-for="(line, index) in lines" :key="index" class="line">{{ line || " " }}</p>
+          <p v-for="(line, index) in lines" :key="index" class="line" :class="lineClass(line)">
+            {{ line || " " }}
+          </p>
         </template>
       </div>
 
-      <footer v-if="exit">
-        <span v-if="exit.crash" class="badge warn">{{ exit.crash.kind }}</span>
-        <span v-else class="badge ok">exit {{ exit.exit_code ?? "?" }}</span>
-        <span class="muted">{{ formatDuration(exit.duration_ms) }}</span>
-        <div v-if="exit.crash" class="crash">
+      <footer>
+        <span v-if="follow" class="follow"><i />following</span>
+        <span v-else class="follow paused">paused</span>
+
+        <template v-if="exit">
+          <span v-if="exit.crash" class="badge danger">{{ exit.crash.kind }}</span>
+          <span v-else class="badge ok">exit {{ exit.exit_code ?? "?" }}</span>
+          <span class="duration mono">{{ formatDuration(exit.duration_ms) }}</span>
+        </template>
+
+        <div v-if="exit?.crash" class="crash">
           <p>{{ exit.crash.summary }}</p>
           <p v-for="hint in exit.crash.hints" :key="hint">• {{ hint }}</p>
         </div>
@@ -69,60 +90,106 @@ function onScroll() {
 .overlay {
   position: fixed;
   inset: 0;
-  background: rgba(5, 7, 10, 0.62);
+  background: rgba(4, 6, 9, 0.66);
+  backdrop-filter: blur(6px);
   display: grid;
   place-items: center;
-  padding: 40px;
+  padding: 36px;
   z-index: 20;
 }
 
 .console {
-  width: min(940px, 100%);
-  height: min(620px, 100%);
-  background: #0c0f13;
-  border: 1px solid var(--border);
-  border-radius: 12px;
+  width: min(980px, 100%);
+  height: min(640px, 100%);
+  background: rgba(9, 13, 18, 0.97);
+  border: 1px solid var(--border-strong);
+  border-radius: 18px;
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  box-shadow: 0 24px 70px rgba(0, 0, 0, 0.5);
+  box-shadow: 0 30px 80px rgba(0, 0, 0, 0.6);
+  animation: rise 180ms ease both;
 }
 
 header {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  padding: 12px 16px;
+  padding: 14px 18px;
+  gap: 12px;
   border-bottom: 1px solid var(--border);
-  gap: 10px;
+  background: rgba(255, 255, 255, 0.015);
+}
+
+.head-left {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  min-width: 0;
+}
+
+.terminal-badge {
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  color: var(--accent);
+  background: rgba(92, 224, 140, 0.1);
+  border: 1px solid rgba(92, 224, 140, 0.2);
 }
 
 header strong {
-  margin-right: 8px;
+  display: block;
+  font-size: 13.5px;
+  margin-bottom: 3px;
+  word-break: break-all;
+}
+
+.live {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: currentColor;
+  animation: pulse 1.8s ease-in-out infinite;
 }
 
 .buttons {
   display: flex;
   gap: 8px;
+  align-items: center;
 }
 
-.buttons button {
+.buttons .danger {
   font-size: 12px;
-  padding: 6px 11px;
+  padding: 7px 12px;
 }
 
 .body {
   flex: 1;
-  padding: 12px 16px;
+  padding: 14px 18px;
   font-size: 11.5px;
-  line-height: 1.55;
+  line-height: 1.62;
+  background: #080b0f;
 }
 
 .line {
   margin: 0;
   white-space: pre-wrap;
   word-break: break-all;
-  color: #c9d1d9;
+  color: #b9c4d4;
+}
+
+.line.err {
+  color: #ff9a96;
+}
+
+.line.warn {
+  color: #ffd38a;
+}
+
+.line.ok {
+  color: #8fe6ad;
 }
 
 .note {
@@ -131,23 +198,43 @@ header strong {
 
 footer {
   border-top: 1px solid var(--border);
-  padding: 10px 16px;
+  padding: 11px 18px;
   display: flex;
   gap: 10px;
   align-items: center;
   flex-wrap: wrap;
+  background: rgba(255, 255, 255, 0.015);
 }
 
-.muted {
+.follow {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--accent);
+}
+
+.follow i {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.follow.paused {
+  color: var(--muted-2);
+}
+
+.duration {
+  font-size: 11px;
   color: var(--muted);
-  font-size: 12px;
 }
 
 .crash {
   width: 100%;
-  color: #d8b4b0;
+  color: #ffb4b1;
   font-size: 12px;
-  line-height: 1.5;
+  line-height: 1.55;
 }
 
 .crash p {

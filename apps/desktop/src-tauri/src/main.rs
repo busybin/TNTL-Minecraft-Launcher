@@ -289,7 +289,21 @@ fn timestamp() -> u64 {
         .unwrap_or_default()
 }
 
+/// WebKitGTK renders through GBM buffers by default. On the NVIDIA proprietary
+/// driver that allocation fails ("Failed to create GBM buffer of size ..."),
+/// which leaves the whole webview blank, so fall back to the shared memory path.
+/// An explicit environment value always wins.
+#[cfg(target_os = "linux")]
+fn configure_webview() {
+    if std::env::var_os("WEBKIT_DISABLE_DMABUF_RENDERER").is_none() {
+        std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
+    }
+}
+
 fn main() {
+    #[cfg(target_os = "linux")]
+    configure_webview();
+
     let launcher = Launcher::from_root(
         std::env::var_os("MLC_ROOT")
             .map(PathBuf::from)

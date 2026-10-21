@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from "vue";
 import { api, events, type Bootstrap, type GameExit, type InstanceView, type UnlistenFn } from "./api";
+import Icon from "./components/Icon.vue";
 import InstancesView from "./views/InstancesView.vue";
 import InstallView from "./views/InstallView.vue";
 import SettingsView from "./views/SettingsView.vue";
@@ -26,10 +27,23 @@ const logLoading = ref(false);
 const editorOpen = ref(false);
 const editorInstance = ref<string | null>(null);
 
-const title = computed(() => {
-  if (page.value === "install") return "Install versions";
-  if (page.value === "settings") return "Settings";
-  return "Instances";
+const nav = [
+  { id: "instances" as Page, label: "Instances", icon: "grid" },
+  { id: "install" as Page, label: "Install", icon: "download" },
+  { id: "settings" as Page, label: "Settings", icon: "settings" },
+];
+
+const titles: Record<Page, { title: string; subtitle: string }> = {
+  instances: { title: "Library", subtitle: "Your worlds, one click away" },
+  install: { title: "Install", subtitle: "Official Mojang releases, straight from the source" },
+  settings: { title: "Settings", subtitle: "Runtime, storage and diagnostics" },
+};
+
+const heading = computed(() => titles[page.value]);
+const root = computed(() => bootstrap.value?.root ?? "…");
+const shortRoot = computed(() => {
+  const value = root.value;
+  return value.length > 34 ? `…${value.slice(-33)}` : value;
 });
 
 async function refresh() {
@@ -124,14 +138,21 @@ const unlisteners: UnlistenFn[] = [];
 
 onMounted(async () => {
   await refresh();
-  unlisteners.push(
-    await events.onGameLine((line) => pushLine(line)),
-    await events.onGameExit((exit) => {
-      consoleExit.value = exit;
-      if (running.value === exit.instance) running.value = null;
-      refresh();
-    }),
-  );
+  for (const listen of [
+    () => events.onGameLine((line) => pushLine(line)),
+    () =>
+      events.onGameExit((exit) => {
+        consoleExit.value = exit;
+        if (running.value === exit.instance) running.value = null;
+        refresh();
+      }),
+  ]) {
+    try {
+      unlisteners.push(await listen());
+    } catch (cause) {
+      error.value = String(cause);
+    }
+  }
 });
 
 onUnmounted(() => {
@@ -141,58 +162,81 @@ onUnmounted(() => {
 
 <template>
   <div class="shell">
-    <aside class="sidebar">
-      <div class="brand">
-        <span class="mark">⛏</span>
-        <div>
-          <strong>MC Launcher</strong>
-          <small>Windows · Linux</small>
-        </div>
+    <aside class="rail">
+      <div class="logo" title="MC Launcher">
+        <Icon name="cube" :size="22" />
       </div>
+
       <nav>
-        <button :class="{ active: page === 'instances' }" @click="page = 'instances'">Instances</button>
-        <button :class="{ active: page === 'install' }" @click="page = 'install'">Install</button>
-        <button :class="{ active: page === 'settings' }" @click="page = 'settings'">Settings</button>
+        <button
+          v-for="item in nav"
+          :key="item.id"
+          class="nav-item"
+          :class="{ active: page === item.id }"
+          :title="item.label"
+          @click="page = item.id"
+        >
+          <Icon :name="item.icon" :size="20" />
+          <span>{{ item.label }}</span>
+        </button>
       </nav>
-      <div class="sidebar-foot">
-        <span class="mono">{{ bootstrap?.root ?? "…" }}</span>
-        <button class="ghost small" @click="refresh">Refresh</button>
+
+      <div class="rail-foot">
+        <button class="icon" title="Refresh" @click="refresh">
+          <Icon name="refresh" />
+        </button>
       </div>
     </aside>
 
     <main>
-      <header>
-        <h1>{{ title }}</h1>
-        <p v-if="running" class="running" @click="consoleOpen = true">
-          <span class="dot" /> {{ running }} is running
-        </p>
-        <p v-else-if="instances.length" class="muted">{{ instances.length }} instance(s)</p>
+      <header class="topbar">
+        <div class="titles">
+          <h1>{{ heading.title }}</h1>
+          <p class="sub">{{ heading.subtitle }}</p>
+        </div>
+        <div class="top-actions">
+          <span class="root mono" :title="root"><Icon name="folder" :size="13" />{{ shortRoot }}</span>
+          <button v-if="running" class="running-pill" @click="consoleOpen = true">
+            <i class="dot" />
+            {{ running }}
+          </button>
+        </div>
       </header>
 
       <p v-if="error" class="error" @click="error = null">{{ error }}</p>
 
-      <InstancesView
-        v-if="page === 'instances'"
-        :instances="instances"
-        :running="running"
-        :busy="busy"
-        @launch="launch"
-        @stop="stop"
-        @log="showLog"
-        @edit="edit"
-        @remove="remove"
-        @new="page = 'install'"
-        @refresh="refresh"
-      />
+      <Transition name="page" mode="out-in">
+        <InstancesView
+          v-if="page === 'instances'"
+          key="instances"
+          :instances="instances"
+          :running="running"
+          :busy="busy"
+          @launch="launch"
+          @stop="stop"
+          @log="showLog"
+          @edit="edit"
+          @remove="remove"
+          @new="page = 'install'"
+          @refresh="refresh"
+        />
 
-      <InstallView
-        v-else-if="page === 'install'"
-        :installed="bootstrap?.installed_versions ?? []"
-        @installed="refresh"
-        @console="showLog"
-      />
+        <InstallView
+          v-else-if="page === 'install'"
+          key="install"
+          :installed="bootstrap?.installed_versions ?? []"
+          @installed="refresh"
+          @console="showLog"
+        />
 
-      <SettingsView v-else :root="bootstrap?.root ?? ''" :java="bootstrap?.java ?? []" :instances="instances" />
+        <SettingsView
+          v-else
+          key="settings"
+          :root="root"
+          :java="bootstrap?.java ?? []"
+          :instances="instances"
+        />
+      </Transition>
     </main>
 
     <GameConsole
@@ -213,156 +257,207 @@ onUnmounted(() => {
       @saved="onSaved"
     />
 
-    <div v-if="toast" class="toast">{{ toast }}</div>
+    <Transition name="toast">
+      <div v-if="toast" class="toast">{{ toast }}</div>
+    </Transition>
   </div>
 </template>
 
 <style scoped>
 .shell {
   display: grid;
-  grid-template-columns: 220px 1fr;
+  grid-template-columns: 88px 1fr;
   height: 100%;
+  position: relative;
+  z-index: 1;
 }
 
-.sidebar {
+.rail {
   display: flex;
   flex-direction: column;
-  border-right: 1px solid var(--border);
-  background: #12151b;
-  padding: 18px 14px;
-  gap: 18px;
-}
-
-.brand {
-  display: flex;
-  gap: 10px;
   align-items: center;
+  gap: 18px;
+  padding: 18px 0 16px;
+  border-right: 1px solid var(--border);
+  background: rgba(9, 13, 18, 0.72);
+  backdrop-filter: blur(16px);
 }
 
-.mark {
+.logo {
   display: grid;
   place-items: center;
-  width: 34px;
-  height: 34px;
-  border-radius: 9px;
-  background: var(--accent-weak);
-  color: var(--accent);
-  font-size: 18px;
-}
-
-.brand strong {
-  display: block;
-  font-size: 14px;
-}
-
-.brand small {
-  color: var(--muted);
-  font-size: 11px;
+  width: 44px;
+  height: 44px;
+  border-radius: 14px;
+  color: #06210f;
+  background: linear-gradient(145deg, #7cf0a5, #43cf7c);
+  box-shadow: 0 10px 26px rgba(92, 224, 140, 0.3);
 }
 
 nav {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 6px;
+  width: 100%;
+  padding: 0 10px;
 }
 
-nav button {
-  text-align: left;
-  background: transparent;
-  border-color: transparent;
-  color: var(--muted);
-  padding: 9px 10px;
-}
-
-nav button.active {
-  background: var(--panel-2);
-  border-color: var(--border);
-  color: var(--text);
-}
-
-.sidebar-foot {
-  margin-top: auto;
-  display: flex;
+.nav-item {
   flex-direction: column;
-  gap: 8px;
-}
-
-.sidebar-foot .mono {
-  font-size: 10px;
+  gap: 5px;
+  width: 100%;
+  padding: 10px 4px 8px;
+  border-color: transparent;
+  background: transparent;
   color: var(--muted);
-  word-break: break-all;
+  font-size: 10.5px;
+  letter-spacing: 0.02em;
+  border-radius: 12px;
 }
 
-.small {
-  font-size: 12px;
-  padding: 5px 9px;
+.nav-item:hover:not(:disabled) {
+  color: var(--text);
+  background: rgba(255, 255, 255, 0.045);
+  border-color: transparent;
+}
+
+.nav-item.active {
+  color: var(--text);
+  background: linear-gradient(180deg, rgba(92, 224, 140, 0.16), rgba(92, 224, 140, 0.05));
+  border-color: rgba(92, 224, 140, 0.22);
+  box-shadow: inset 0 0 0 1px rgba(92, 224, 140, 0.05);
+}
+
+.nav-item.active svg {
+  color: var(--accent);
+  filter: drop-shadow(0 0 8px rgba(92, 224, 140, 0.5));
+}
+
+.rail-foot {
+  margin-top: auto;
+}
+
+.rail-foot .icon {
+  width: 38px;
+  height: 38px;
 }
 
 main {
   display: flex;
   flex-direction: column;
-  padding: 22px 26px;
+  padding: 26px 30px 22px;
   min-width: 0;
   overflow: hidden;
 }
 
-header {
+.topbar {
   display: flex;
-  align-items: baseline;
-  gap: 14px;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 18px;
   margin-bottom: 18px;
 }
 
 h1 {
-  font-size: 20px;
+  font-size: 26px;
+  line-height: 1.1;
   margin: 0;
-  font-weight: 600;
+  font-weight: 680;
+  letter-spacing: -0.02em;
 }
 
-.muted {
+.sub {
+  margin: 5px 0 0;
+  font-size: 12.5px;
   color: var(--muted);
-  font-size: 12px;
-  margin: 0;
 }
 
-.running {
-  color: var(--accent);
-  font-size: 12px;
-  margin: 0;
-  cursor: pointer;
+.top-actions {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 10px;
+  padding-top: 4px;
+}
+
+.root {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  max-width: 330px;
+  font-size: 11px;
+  color: var(--muted-2);
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid var(--border);
+  padding: 6px 10px;
+  border-radius: 999px;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.root svg {
+  flex: none;
+  color: var(--muted);
+}
+
+.running-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 11.5px;
+  color: var(--accent);
+  background: var(--accent-soft);
+  border: 1px solid rgba(92, 224, 140, 0.3);
+  border-radius: 999px;
+  padding: 6px 12px;
 }
 
 .dot {
-  width: 7px;
-  height: 7px;
+  width: 6px;
+  height: 6px;
   border-radius: 50%;
   background: var(--accent);
-  box-shadow: 0 0 8px var(--accent);
-}
-
-.error {
-  background: #2a1717;
-  border: 1px solid #5a2a2a;
-  color: #f0b4b0;
-  padding: 9px 12px;
-  border-radius: 8px;
-  font-size: 12px;
-  cursor: pointer;
-  margin: 0 0 14px;
-  white-space: pre-wrap;
+  box-shadow: 0 0 10px var(--accent);
+  animation: pulse 2s ease-in-out infinite;
 }
 
 .toast {
   position: fixed;
-  right: 22px;
-  bottom: 22px;
-  background: var(--panel-2);
-  border: 1px solid var(--border);
-  padding: 10px 14px;
-  border-radius: 8px;
-  font-size: 12px;
+  left: 50%;
+  bottom: 26px;
+  transform: translateX(-50%);
+  background: rgba(22, 30, 40, 0.96);
+  border: 1px solid var(--border-strong);
+  color: var(--text);
+  padding: 10px 18px;
+  border-radius: 999px;
+  font-size: 12.5px;
+  box-shadow: var(--shadow);
+  z-index: 30;
+}
+
+.page-enter-active,
+.page-leave-active {
+  transition: opacity 160ms ease, transform 160ms ease;
+}
+
+.page-enter-from {
+  opacity: 0;
+  transform: translateY(6px);
+}
+
+.page-leave-to {
+  opacity: 0;
+  transform: translateY(-4px);
+}
+
+.toast-enter-active,
+.toast-leave-active {
+  transition: opacity 180ms ease, transform 180ms ease;
+}
+
+.toast-enter-from,
+.toast-leave-to {
+  opacity: 0;
+  transform: translate(-50%, 8px);
 }
 </style>

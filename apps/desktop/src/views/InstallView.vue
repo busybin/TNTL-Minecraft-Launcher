@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from "vue";
 import { api, events, formatBytes, type InstallEvent, type UnlistenFn, type VersionView } from "../api";
+import Icon from "../components/Icon.vue";
 
 const props = defineProps<{ installed: string[] }>();
 const emit = defineEmits<{ installed: []; console: [name: string] }>();
@@ -19,7 +20,6 @@ const stage = ref<InstallEvent | null>(null);
 const progress = ref(0);
 const result = ref<string | null>(null);
 const installError = ref<string | null>(null);
-const el = ref<HTMLElement | null>(null);
 
 const unlisteners: UnlistenFn[] = [];
 
@@ -30,6 +30,8 @@ const filtered = computed(() => {
 });
 
 const installedSet = computed(() => new Set(props.installed));
+
+const picked = computed(() => versions.value.find((version) => version.id === selected.value) ?? null);
 
 const stageLabel = computed(() => {
   switch (stage.value?.stage) {
@@ -73,7 +75,6 @@ async function start() {
   installError.value = null;
   result.value = null;
   progress.value = 0;
-  el.value?.scrollIntoView({ behavior: "smooth", block: "nearest" });
   try {
     await api.installVersion(selected.value, withAssets.value, instanceName.value.trim() || null);
   } catch (cause) {
@@ -84,102 +85,156 @@ async function start() {
 
 onMounted(async () => {
   await load();
-  unlisteners.push(
-    await events.onInstallStart((payload) => {
-      stage.value = null;
-      progress.value = 0;
-      result.value = null;
-      installError.value = null;
-      installing.value = true;
-      if (!instanceName.value) instanceName.value = payload.instance ?? payload.version;
-    }),
-    await events.onInstallProgress((event) => {
-      stage.value = event;
-      const total = event.bytes_total && event.bytes_total > 0 ? event.bytes_total : event.total;
-      const done = event.bytes_total && event.bytes_total > 0 ? event.bytes : event.done;
-      if (total > 0) progress.value = Math.min(100, (done / total) * 100);
-    }),
-    await events.onInstallDone((done) => {
-      installing.value = false;
-      progress.value = 100;
-      result.value = `Installed ${done.version} · ${done.downloaded} files downloaded (${formatBytes(done.bytes)}), ${done.skipped} already valid`;
-      selected.value = null;
-      emit("installed");
-      load();
-    }),
-    await events.onInstallFailed((error) => {
-      installing.value = false;
-      installError.value = error;
-    }),
-  );
+  for (const listen of [
+    () =>
+      events.onInstallStart((payload) => {
+        stage.value = null;
+        progress.value = 0;
+        result.value = null;
+        installError.value = null;
+        installing.value = true;
+        if (!instanceName.value) instanceName.value = payload.instance ?? payload.version;
+      }),
+    () =>
+      events.onInstallProgress((event) => {
+        stage.value = event;
+        const total = event.bytes_total && event.bytes_total > 0 ? event.bytes_total : event.total;
+        const done = event.bytes_total && event.bytes_total > 0 ? event.bytes : event.done;
+        if (total > 0) progress.value = Math.min(100, (done / total) * 100);
+      }),
+    () =>
+      events.onInstallDone((done) => {
+        installing.value = false;
+        progress.value = 100;
+        result.value = `Installed ${done.version} · ${done.downloaded} files (${formatBytes(done.bytes)}), ${done.skipped} already valid`;
+        selected.value = null;
+        emit("installed");
+        load();
+      }),
+    () =>
+      events.onInstallFailed((error) => {
+        installing.value = false;
+        installError.value = error;
+      }),
+  ]) {
+    try {
+      unlisteners.push(await listen());
+    } catch (cause) {
+      installError.value = String(cause);
+    }
+  }
 });
 
 onUnmounted(() => unlisteners.forEach((unlisten) => unlisten()));
 </script>
 
 <template>
-  <div class="page scroll" ref="el">
-    <section class="filters">
-      <input v-model="search" placeholder="Search versions…" spellcheck="false" />
-      <label class="toggle">
-        <input v-model="snapshots" type="checkbox" @change="load" />
-        Show snapshots
-      </label>
-      <button class="ghost" :disabled="loading" @click="load">{{ loading ? "Loading…" : "Reload" }}</button>
-      <span class="muted">{{ versions.length }} versions</span>
-    </section>
+  <div class="page">
+    <section class="list-pane">
+      <div class="toolbar">
+        <label class="search">
+          <Icon name="search" :size="15" />
+          <input v-model="search" placeholder="Search versions" spellcheck="false" />
+        </label>
 
-    <p v-if="loadError" class="error">{{ loadError }}</p>
-    <p v-if="result" class="ok banner">{{ result }}</p>
-
-    <section v-if="selected" class="install-card">
-      <div class="install-head">
-        <div>
-          <strong>{{ selected }}</strong>
-          <span class="badge">official Mojang</span>
+        <div class="segmented">
+          <button :class="{ active: !snapshots }" @click="snapshots = false; load()">Releases</button>
+          <button :class="{ active: snapshots }" @click="snapshots = true; load()">Snapshots</button>
         </div>
-        <button class="ghost" :disabled="installing" @click="selected = null">Cancel</button>
+
+        <button class="icon" title="Reload version list" :disabled="loading" @click="load">
+          <Icon name="refresh" />
+        </button>
+
+        <span class="count">{{ filtered.length }}</span>
       </div>
 
-      <div class="install-form">
-        <label>
+      <p v-if="loadError" class="error">{{ loadError }}</p>
+
+      <div class="rows scroll">
+        <template v-if="loading && !versions.length">
+          <div v-for="index in 6" :key="index" class="row skeleton">
+            <span class="sk-id" /><span class="sk-chip" /><span class="sk-date" />
+          </div>
+        </template>
+
+        <button
+          v-for="version in filtered"
+          :key="version.id"
+          class="row"
+          :class="{ selected: selected === version.id }"
+          @click="pick(version)"
+        >
+          <span class="id mono">{{ version.id }}</span>
+          <span class="kind" :class="version.version_type">{{ version.version_type }}</span>
+          <span class="date">{{ version.release_time.slice(0, 10) }}</span>
+          <span v-if="installedSet.has(version.id) || version.installed" class="badge ok">
+            <Icon name="check" :size="11" />installed
+          </span>
+          <Icon v-else name="chevron" :size="15" class="chev" />
+        </button>
+
+        <p v-if="!loading && !filtered.length && versions.length" class="empty-note">No version matches “{{ search }}”.</p>
+      </div>
+    </section>
+
+    <aside class="detail card">
+      <template v-if="picked">
+        <span class="eyebrow"><Icon name="download" :size="13" />Selected version</span>
+        <h2 class="mono">{{ picked.id }}</h2>
+
+        <div class="chips">
+          <span class="kind" :class="picked.version_type">{{ picked.version_type }}</span>
+          <span class="badge"><Icon name="info" :size="12" />{{ picked.release_time.slice(0, 10) }}</span>
+          <span v-if="installedSet.has(picked.id) || picked.installed" class="badge ok">
+            <Icon name="check" :size="11" />installed
+          </span>
+        </div>
+
+        <label class="field">
           <span>Instance name</span>
           <input v-model="instanceName" spellcheck="false" :disabled="installing" />
         </label>
-        <label class="toggle">
+
+        <label class="switch">
           <input v-model="withAssets" type="checkbox" :disabled="installing" />
-          Download assets (~700 MB, needed for sound and languages)
-        </label>
-        <button class="primary" :disabled="installing" @click="start">Install</button>
-      </div>
-
-      <div v-if="installing || progress" class="progress-block">
-        <div class="progress-head">
-          <span>{{ stageLabel }}</span>
-          <span class="mono">
-            {{ stage ? `${stage.done}/${stage.total} files · ${formatBytes(stage.bytes)}` : "" }}
+          <span class="track"><span class="knob" /></span>
+          <span class="switch-text">
+            <strong>Download assets</strong>
+            <small>Sound and languages, about 700 MB</small>
           </span>
+        </label>
+
+        <button class="primary install" :disabled="installing" @click="start">
+          <Icon name="download" :size="16" />
+          {{ installing ? "Installing…" : "Install" }}
+        </button>
+
+        <div v-if="installing || progress" class="progress-block">
+          <div class="progress-head">
+            <span>{{ stageLabel }}</span>
+            <span class="mono">
+              {{ stage ? `${stage.done}/${stage.total}` : "" }}
+            </span>
+          </div>
+          <div class="bar"><div class="fill" :style="{ width: `${progress}%` }" /></div>
+          <div class="progress-foot mono">
+            <span>{{ stage ? formatBytes(stage.bytes) : "0 B" }}</span>
+            <span>{{ Math.round(progress) }}%</span>
+          </div>
         </div>
-        <div class="bar"><div class="fill" :style="{ width: `${progress}%` }" /></div>
+
+        <p v-if="installError" class="error">{{ installError }}</p>
+      </template>
+
+      <div v-else class="placeholder">
+        <div class="placeholder-art"><Icon name="cube" :size="34" /></div>
+        <p>Pick a version from the list to install it.</p>
+        <small>Everything comes straight from Mojang — no mirrors, no region checks.</small>
       </div>
 
-      <p v-if="installError" class="error">{{ installError }}</p>
-    </section>
-
-    <div class="versions">
-      <button
-        v-for="version in filtered"
-        :key="version.id"
-        class="row"
-        :class="{ selected: selected === version.id }"
-        @click="pick(version)"
-      >
-        <span class="id mono">{{ version.id }}</span>
-        <span class="badge" :class="{ warn: version.version_type !== 'release' }">{{ version.version_type }}</span>
-        <span class="date">{{ version.release_time.slice(0, 10) }}</span>
-        <span v-if="installedSet.has(version.id) || version.installed" class="badge ok">installed</span>
-      </button>
-    </div>
+      <p v-if="result" class="ok banner"><Icon name="check" :size="14" />{{ result }}</p>
+    </aside>
   </div>
 </template>
 
@@ -187,173 +242,431 @@ onUnmounted(() => unlisteners.forEach((unlisten) => unlisten()));
 .page {
   flex: 1;
   min-height: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 330px;
+  gap: 18px;
 }
 
-.filters {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-}
-
-.filters input[type="text"],
-.filters > input {
-  width: 260px;
-}
-
-.toggle {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  font-size: 12px;
-  color: var(--muted);
-}
-
-.toggle input {
-  accent-color: var(--accent);
-}
-
-.muted {
-  color: var(--muted);
-  font-size: 12px;
-  margin-left: auto;
-}
-
-.install-card {
-  background: var(--panel);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  padding: 16px;
+.list-pane {
   display: flex;
   flex-direction: column;
   gap: 12px;
+  min-width: 0;
 }
 
-.install-head {
+.toolbar {
   display: flex;
-  justify-content: space-between;
   align-items: center;
   gap: 10px;
 }
 
-.install-head strong {
-  font-size: 15px;
-  margin-right: 8px;
+.search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1;
+  max-width: 320px;
+  background: rgba(6, 9, 13, 0.72);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 0 12px;
+  color: var(--muted-2);
+  transition: border-color 140ms ease;
 }
 
-.install-form {
-  display: flex;
-  align-items: flex-end;
-  gap: 16px;
-  flex-wrap: wrap;
+.search:focus-within {
+  border-color: rgba(92, 224, 140, 0.55);
 }
 
-.install-form > label:first-child {
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-  font-size: 12px;
+.search input {
+  border: 0;
+  background: transparent;
+  padding: 9px 0;
+  width: 100%;
+}
+
+.search input:focus {
+  background: transparent;
+}
+
+.segmented {
+  display: inline-flex;
+  padding: 3px;
+  gap: 2px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+
+.segmented button {
+  border: 0;
+  background: transparent;
   color: var(--muted);
-}
-
-.install-form input[type="text"],
-.install-form > label > input:not([type]) {
-  width: 220px;
-}
-
-.progress-block {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.progress-head {
-  display: flex;
-  justify-content: space-between;
   font-size: 12px;
-  color: var(--muted);
+  padding: 6px 12px;
+  border-radius: 7px;
 }
 
-.bar {
-  height: 6px;
+.segmented button:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.05);
+}
+
+.segmented button.active {
+  background: rgba(92, 224, 140, 0.14);
+  color: var(--text);
+  box-shadow: inset 0 0 0 1px rgba(92, 224, 140, 0.22);
+}
+
+.count {
+  margin-left: auto;
+  font-size: 11.5px;
+  color: var(--muted);
+  background: rgba(255, 255, 255, 0.05);
+  padding: 4px 10px;
   border-radius: 999px;
-  background: #232833;
-  overflow: hidden;
 }
 
-.fill {
-  height: 100%;
-  background: linear-gradient(90deg, #4fae63, var(--accent));
-  transition: width 160ms ease;
-}
-
-.ok {
-  color: var(--accent);
-  font-size: 12px;
-  margin: 0;
-}
-
-.ok.banner {
-  background: #16241a;
-  border: 1px solid var(--accent-weak);
-  border-radius: 8px;
-  padding: 8px 12px;
-}
-
-.error {
-  background: #2a1717;
-  border: 1px solid #5a2a2a;
-  color: #f0b4b0;
-  padding: 8px 10px;
-  border-radius: 8px;
-  font-size: 12px;
-  margin: 0;
-  white-space: pre-wrap;
-}
-
-.versions {
-  display: flex;
-  flex-direction: column;
+.rows {
+  flex: 1;
+  min-height: 0;
   border: 1px solid var(--border);
   border-radius: var(--radius);
-  overflow: hidden;
+  background: rgba(12, 17, 23, 0.62);
+  overflow-y: auto;
 }
 
 .row {
   display: grid;
-  grid-template-columns: 1fr auto 110px 90px;
+  grid-template-columns: 1fr auto 92px 92px;
   align-items: center;
   gap: 14px;
-  padding: 9px 14px;
-  background: transparent;
+  width: 100%;
+  padding: 10px 16px;
   border: 0;
-  border-bottom: 1px solid #1e222b;
   border-radius: 0;
+  background: transparent;
   text-align: left;
+  color: var(--text);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.04);
 }
 
 .row:last-child {
   border-bottom: 0;
 }
 
-.row:hover {
-  background: var(--panel);
+.row:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.035);
 }
 
 .row.selected {
-  background: #1c2a20;
+  background: linear-gradient(90deg, rgba(92, 224, 140, 0.14), rgba(92, 224, 140, 0.03));
   box-shadow: inset 2px 0 0 var(--accent);
 }
 
 .row .id {
-  font-size: 12.5px;
+  font-size: 13px;
+  font-weight: 500;
 }
 
 .row .date {
-  color: var(--muted);
-  font-size: 11px;
+  color: var(--muted-2);
+  font-size: 11.5px;
   text-align: right;
+}
+
+.row .chev {
+  color: var(--muted-2);
+  justify-self: end;
+}
+
+.kind {
+  display: inline-flex;
+  align-items: center;
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  padding: 4px 8px;
+  border-radius: 999px;
+  border: 1px solid rgba(92, 224, 140, 0.26);
+  color: var(--accent);
+  background: var(--accent-soft);
+  justify-self: start;
+}
+
+.kind.snapshot,
+.kind.old_alpha,
+.kind.old_beta {
+  color: var(--warning);
+  border-color: rgba(255, 200, 87, 0.28);
+  background: rgba(255, 200, 87, 0.1);
+}
+
+.kind.release {
+  color: var(--muted-2);
+  border-color: transparent;
+  background: transparent;
+  padding-left: 0;
+  padding-right: 0;
+}
+
+.row:hover .chev {
+  transform: translateX(2px);
+  color: var(--text);
+}
+
+.chev {
+  transition: transform 140ms ease, color 140ms ease;
+}
+
+.skeleton {
+  pointer-events: none;
+}
+
+.sk-id,
+.sk-chip,
+.sk-date {
+  height: 12px;
+  border-radius: 6px;
+  background: linear-gradient(90deg, rgba(255, 255, 255, 0.05), rgba(255, 255, 255, 0.12), rgba(255, 255, 255, 0.05));
+  background-size: 200% 100%;
+  animation: shimmer 1.2s linear infinite;
+}
+
+.sk-id {
+  width: 40%;
+}
+
+.sk-chip {
+  width: 54px;
+}
+
+.sk-date {
+  width: 70px;
+  justify-self: end;
+}
+
+@keyframes shimmer {
+  to {
+    background-position: -200% 0;
+  }
+}
+
+.empty-note {
+  color: var(--muted);
+  font-size: 12.5px;
+  padding: 18px;
+  text-align: center;
+}
+
+.detail {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 20px;
+  align-self: start;
+  max-height: 100%;
+  overflow-y: auto;
+  position: relative;
+  overflow-x: hidden;
+}
+
+.detail::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 auto;
+  height: 150px;
+  background: radial-gradient(120% 100% at 15% 0%, rgba(92, 224, 140, 0.16), transparent 72%);
+  pointer-events: none;
+}
+
+.eyebrow {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 10.5px;
+  font-weight: 650;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--accent);
+}
+
+.detail h2 {
+  margin: 0;
+  font-size: 22px;
+  letter-spacing: -0.01em;
+  word-break: break-all;
+}
+
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 11.5px;
+  color: var(--muted);
+  margin-top: 4px;
+}
+
+.switch {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  cursor: pointer;
+  padding: 10px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.02);
+}
+
+.switch input {
+  position: absolute;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.track {
+  position: relative;
+  width: 34px;
+  height: 20px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.12);
+  transition: background 140ms ease;
+  flex: none;
+}
+
+.knob {
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: #cbd5e1;
+  transition: transform 140ms ease, background 140ms ease;
+}
+
+.switch input:checked + .track {
+  background: rgba(92, 224, 140, 0.85);
+}
+
+.switch input:checked + .track .knob {
+  transform: translateX(14px);
+  background: #06210f;
+}
+
+.switch-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  line-height: 1.3;
+}
+
+.switch-text strong {
+  font-size: 12.5px;
+  font-weight: 550;
+  color: var(--text);
+}
+
+.switch-text small {
+  font-size: 11px;
+  color: var(--muted-2);
+}
+
+.install {
+  height: 42px;
+  justify-content: center;
+  margin-top: 2px;
+}
+
+.progress-block {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 12px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: rgba(6, 9, 13, 0.5);
+}
+
+.progress-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.bar {
+  height: 6px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  overflow: hidden;
+}
+
+.fill {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, var(--teal), var(--accent));
+  box-shadow: 0 0 14px rgba(92, 224, 140, 0.5);
+  transition: width 160ms ease;
+}
+
+.progress-foot {
+  display: flex;
+  justify-content: space-between;
+  font-size: 10.5px;
+  color: var(--muted-2);
+}
+
+.placeholder {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 10px;
+  padding: 34px 10px;
+  color: var(--muted);
+}
+
+.placeholder-art {
+  display: grid;
+  place-items: center;
+  width: 72px;
+  height: 72px;
+  border-radius: 20px;
+  color: var(--accent);
+  background: rgba(92, 224, 140, 0.08);
+  border: 1px solid rgba(92, 224, 140, 0.18);
+}
+
+.placeholder p {
+  margin: 0;
+  font-size: 13px;
+  color: var(--text);
+}
+
+.placeholder small {
+  font-size: 11.5px;
+  line-height: 1.55;
+  color: var(--muted-2);
+}
+
+.banner {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  background: rgba(24, 42, 30, 0.7);
+  border: 1px solid rgba(92, 224, 140, 0.28);
+  color: #b8f5cd;
+  border-radius: 12px;
+  padding: 10px 12px;
+  font-size: 11.5px;
+  line-height: 1.5;
 }
 </style>

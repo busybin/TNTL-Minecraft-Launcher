@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { onMounted, ref } from "vue";
 import { api, type InstanceConfig, type JavaView } from "../api";
+import Icon from "../components/Icon.vue";
 
 const props = defineProps<{ name: string }>();
 const emit = defineEmits<{ close: []; saved: [] }>();
@@ -56,54 +57,66 @@ async function save() {
   <div class="overlay" @click.self="$emit('close')">
     <section class="dialog">
       <header>
-        <h2>{{ name }}</h2>
-        <button class="ghost" @click="$emit('close')">Close</button>
+        <span class="chip"><Icon name="edit" :size="16" /></span>
+        <div class="head-text">
+          <h2>{{ name }}</h2>
+          <p>Instance settings</p>
+        </div>
+        <button class="icon" title="Close" @click="$emit('close')"><Icon name="close" /></button>
       </header>
 
       <p v-if="error" class="error">{{ error }}</p>
 
-      <template v-if="config">
-        <label>
-          <span>Version</span>
-          <input v-model="config.version_id" class="mono" spellcheck="false" />
-        </label>
+      <div v-if="config" class="body scroll">
+        <div class="group">
+          <h3>Game</h3>
+          <div class="grid">
+            <label>
+              <span>Version</span>
+              <input v-model="config.version_id" class="mono" spellcheck="false" />
+            </label>
+            <label>
+              <span>Player name</span>
+              <input v-model="config.username" spellcheck="false" maxlength="16" />
+            </label>
+            <label>
+              <span>Maximum memory (MB)</span>
+              <input v-model.number="config.max_memory_mb" type="number" min="512" step="512" />
+            </label>
+            <label>
+              <span>Java runtime</span>
+              <select v-model="config.java">
+                <option :value="null">Automatic</option>
+                <option v-for="runtime in java" :key="runtime.path" :value="runtime.path">
+                  Java {{ runtime.major }} — {{ runtime.path }}
+                </option>
+              </select>
+            </label>
+          </div>
+        </div>
 
-        <label>
-          <span>Player name</span>
-          <input v-model="config.username" spellcheck="false" maxlength="16" />
-        </label>
+        <div class="group">
+          <h3>Arguments</h3>
+          <label>
+            <span>Extra JVM arguments <small>one per line</small></span>
+            <textarea v-model="jvmArgs" rows="3" spellcheck="false" placeholder="-XX:+UseG1GC" />
+          </label>
+          <label>
+            <span>Extra game arguments <small>one per line</small></span>
+            <textarea v-model="gameArgs" rows="2" spellcheck="false" placeholder="--fullscreen" />
+          </label>
+        </div>
 
-        <label>
-          <span>Maximum memory (MB)</span>
-          <input v-model.number="config.max_memory_mb" type="number" min="512" step="512" />
-        </label>
-
-        <label>
-          <span>Java</span>
-          <select v-model="config.java">
-            <option :value="null">Automatic</option>
-            <option v-for="runtime in java" :key="runtime.path" :value="runtime.path">
-              Java {{ runtime.major }} — {{ runtime.path }}
-            </option>
-          </select>
-        </label>
-
-        <label>
-          <span>Extra JVM arguments (one per line)</span>
-          <textarea v-model="jvmArgs" rows="3" spellcheck="false" />
-        </label>
-
-        <label>
-          <span>Extra game arguments (one per line)</span>
-          <textarea v-model="gameArgs" rows="2" spellcheck="false" />
-        </label>
-
-        <p v-if="config.game_dir" class="hint mono">{{ config.game_dir }}</p>
-      </template>
+        <p v-if="config.game_dir" class="hint">
+          <Icon name="folder" :size="13" /><span class="mono">{{ config.game_dir }}</span>
+        </p>
+      </div>
 
       <footer>
         <button class="ghost" @click="$emit('close')">Cancel</button>
-        <button class="primary" :disabled="saving || !config" @click="save">Save</button>
+        <button class="primary" :disabled="saving || !config" @click="save">
+          {{ saving ? "Saving…" : "Save changes" }}
+        </button>
       </footer>
     </section>
   </div>
@@ -113,85 +126,128 @@ async function save() {
 .overlay {
   position: fixed;
   inset: 0;
-  background: rgba(5, 7, 10, 0.62);
+  background: rgba(4, 6, 9, 0.66);
+  backdrop-filter: blur(6px);
   display: grid;
   place-items: center;
-  padding: 40px;
+  padding: 36px;
   z-index: 21;
 }
 
 .dialog {
-  width: min(560px, 100%);
+  width: min(640px, 100%);
   max-height: 100%;
-  overflow-y: auto;
-  background: var(--panel);
-  border: 1px solid var(--border);
-  border-radius: 12px;
-  padding: 18px 20px 16px;
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  background: linear-gradient(180deg, rgba(24, 32, 42, 0.98), rgba(15, 21, 29, 0.98));
+  border: 1px solid var(--border-strong);
+  border-radius: 18px;
+  box-shadow: 0 30px 80px rgba(0, 0, 0, 0.6);
+  overflow: hidden;
+  animation: rise 180ms ease both;
 }
 
 header {
   display: flex;
-  justify-content: space-between;
   align-items: center;
+  gap: 12px;
+  padding: 16px 18px;
+  border-bottom: 1px solid var(--border);
+}
+
+.chip {
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  color: var(--accent);
+  background: rgba(92, 224, 140, 0.1);
+  border: 1px solid rgba(92, 224, 140, 0.2);
+}
+
+.head-text {
+  flex: 1;
+  min-width: 0;
 }
 
 h2 {
   margin: 0;
-  font-size: 16px;
+  font-size: 15px;
   word-break: break-all;
+}
+
+.head-text p {
+  margin: 2px 0 0;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.body {
+  padding: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  min-height: 0;
+}
+
+.group {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+h3 {
+  margin: 0;
+  font-size: 11px;
+  font-weight: 650;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
 }
 
 label {
   display: flex;
   flex-direction: column;
-  gap: 5px;
-  font-size: 12px;
+  gap: 6px;
+  font-size: 11.5px;
   color: var(--muted);
 }
 
-textarea {
-  font: inherit;
-  font-family: "JetBrains Mono", ui-monospace, monospace;
-  font-size: 12px;
-  color: var(--text);
-  background: var(--bg);
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  padding: 8px 10px;
-  resize: vertical;
-  outline: none;
+label small {
+  color: var(--muted-2);
+  font-size: 10.5px;
+  margin-left: 4px;
 }
 
-textarea:focus {
-  border-color: var(--accent);
+textarea {
+  font-family: var(--mono);
+  font-size: 12px;
+  resize: vertical;
+}
+
+.hint {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin: 0;
+  font-size: 11px;
+  color: var(--muted-2);
+  word-break: break-all;
 }
 
 footer {
   display: flex;
   justify-content: flex-end;
   gap: 8px;
-  margin-top: 4px;
-}
-
-.hint {
-  color: var(--muted);
-  font-size: 11px;
-  margin: 0;
-  word-break: break-all;
-}
-
-.error {
-  background: #2a1717;
-  border: 1px solid #5a2a2a;
-  color: #f0b4b0;
-  padding: 8px 10px;
-  border-radius: 8px;
-  font-size: 12px;
-  margin: 0;
-  white-space: pre-wrap;
+  padding: 14px 18px;
+  border-top: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.015);
 }
 </style>

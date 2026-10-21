@@ -9,6 +9,9 @@ publish = false
 # built by `cargo build --workspace` or CI.
 [workspace]
 
+[features]
+custom-protocol = ["tauri/custom-protocol"]
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
