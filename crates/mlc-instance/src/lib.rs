@@ -9,6 +9,8 @@ use mlc_store::{RootLayout, StoreError};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+pub mod mods;
+
 pub const INSTANCE_FILE: &str = "instance.json";
 
 #[derive(Debug, Error)]

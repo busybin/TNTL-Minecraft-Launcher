@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { onMounted, ref } from "vue";
-import { api, type InstanceConfig, type JavaView } from "../api";
+import { api, formatBytes, type InstanceConfig, type JavaView, type ModInfo } from "../api";
 import Icon from "../components/Icon.vue";
 
 const props = defineProps<{ name: string }>();
@@ -13,6 +13,8 @@ const saving = ref(false);
 const jvmArgs = ref("");
 const gameArgs = ref("");
 const name = ref("");
+const mods = ref<ModInfo[]>([]);
+const toggling = ref<string | null>(null);
 
 onMounted(async () => {
   try {
@@ -22,10 +24,23 @@ onMounted(async () => {
     gameArgs.value = config.value.game_args.join("\n");
     const boot = await api.bootstrap();
     java.value = boot.java;
+    mods.value = await api.listMods(props.name);
   } catch (cause) {
     error.value = String(cause);
   }
 });
+
+async function toggleMod(mod: ModInfo) {
+  toggling.value = mod.file;
+  error.value = null;
+  try {
+    mods.value = await api.setModEnabled(props.name, mod.file, !mod.enabled);
+  } catch (cause) {
+    error.value = String(cause);
+  } finally {
+    toggling.value = null;
+  }
+}
 
 function splitArgs(text: string): string[] {
   return text
@@ -116,6 +131,29 @@ async function save() {
             <span>Extra game arguments <small>one per line</small></span>
             <textarea v-model="gameArgs" rows="2" spellcheck="false" placeholder="--fullscreen" />
           </label>
+        </div>
+
+        <div class="group">
+          <h3>Mods <span v-if="mods.length" class="count">{{ mods.length }}</span></h3>
+          <p v-if="!mods.length" class="mods-empty">
+            No mods yet. Drop jars into the <span class="mono">mods</span> directory and reopen this dialog.
+          </p>
+          <ul v-else class="mods">
+            <li v-for="mod in mods" :key="mod.file" :class="{ off: !mod.enabled }">
+              <div class="mod-text">
+                <strong>{{ mod.name }}</strong>
+                <small class="mono">{{ mod.version }} · {{ mod.loader }} · {{ formatBytes(mod.size) }}</small>
+              </div>
+              <button
+                class="toggle"
+                :class="{ on: mod.enabled }"
+                :disabled="toggling === mod.file"
+                @click="toggleMod(mod)"
+              >
+                {{ mod.enabled ? "Enabled" : "Disabled" }}
+              </button>
+            </li>
+          </ul>
         </div>
 
         <p v-if="config.game_dir" class="hint">
@@ -251,6 +289,81 @@ textarea {
   font-size: 11px;
   color: var(--muted-2);
   word-break: break-all;
+}
+
+.count {
+  margin-left: 6px;
+  font-size: 10.5px;
+  color: var(--muted-2);
+}
+
+.mods-empty {
+  margin: 0;
+  font-size: 11.5px;
+  color: var(--muted-2);
+  line-height: 1.5;
+}
+
+.mods {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 190px;
+  overflow-y: auto;
+}
+
+.mods li {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: rgba(8, 12, 17, 0.55);
+}
+
+.mods li.off {
+  opacity: 0.62;
+}
+
+.mod-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.mod-text strong {
+  font-size: 12.5px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mod-text small {
+  font-size: 10.5px;
+  color: var(--muted-2);
+}
+
+.toggle {
+  margin-left: auto;
+  flex: none;
+  border: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--muted);
+  border-radius: 999px;
+  font-size: 11px;
+  padding: 5px 12px;
+}
+
+.toggle.on {
+  color: var(--accent);
+  border-color: rgba(92, 224, 140, 0.4);
+  background: rgba(92, 224, 140, 0.12);
 }
 
 footer {

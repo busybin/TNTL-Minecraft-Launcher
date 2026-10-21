@@ -34,6 +34,7 @@ cargo run -p mlc-cli -- verify 1.20.1      # every file is present and hashed
 cargo run -p mlc-cli -- launch 1.20.1
 cargo run -p mlc-cli -- loaders 1.20.1     # Fabric builds published for 1.20.1
 cargo run -p mlc-cli -- install 1.20.1 --loader fabric   # instance 1.20.1-fabric
+cargo run -p mlc-cli -- mods 1.20.1-fabric               # list, --disable / --enable
 ```
 
 The data directory defaults to the platform data dir (`~/.local/share/mc-launcher`

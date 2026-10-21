@@ -35,6 +35,16 @@ export interface LoaderView {
 
 export type LoaderKind = "fabric" | "quilt";
 
+export interface ModInfo {
+  file: string;
+  id: string;
+  name: string;
+  version: string;
+  loader: "fabric" | "quilt" | "forge" | "neoforge" | "unknown";
+  enabled: boolean;
+  size: number;
+}
+
 export interface Bootstrap {
   root: string;
   instances: InstanceView[];
@@ -108,6 +118,9 @@ export const api = {
   renameInstance: (name: string, newName: string) => invoke<string>("rename_instance", { name, newName }),
   importInstance: (path: string, name: string | null, version: string | null) =>
     invoke<string>("import_instance", { path, name, version }),
+  listMods: (name: string) => invoke<ModInfo[]>("list_mods", { name }),
+  setModEnabled: (name: string, file: string, enabled: boolean) =>
+    invoke<ModInfo[]>("set_mod_enabled", { name, file, enabled }),
   launchInstance: (name: string) => invoke<number>("launch_instance", { name }),
   stopGame: () => invoke<boolean>("stop_game"),
   runningInstance: () => invoke<string | null>("running_instance"),

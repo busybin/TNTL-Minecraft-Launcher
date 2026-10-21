@@ -198,6 +198,23 @@ fn rename_instance(state: State<'_, AppState>, name: String, new_name: String) -
 }
 
 #[tauri::command]
+fn list_mods(state: State<'_, AppState>, name: String) -> Result<Vec<mlc_instance::mods::ModInfo>, String> {
+    state_launcher(&state).mods(&name).map_err(message)
+}
+
+#[tauri::command]
+fn set_mod_enabled(
+    state: State<'_, AppState>,
+    name: String,
+    file: String,
+    enabled: bool,
+) -> Result<Vec<mlc_instance::mods::ModInfo>, String> {
+    state_launcher(&state)
+        .set_mod_enabled(&name, &file, enabled)
+        .map_err(message)
+}
+
+#[tauri::command]
 fn import_instance(
     state: State<'_, AppState>,
     path: String,
@@ -373,6 +390,8 @@ fn main() {
             delete_instance,
             rename_instance,
             import_instance,
+            list_mods,
+            set_mod_enabled,
             launch_instance,
             stop_game,
             running_instance,

@@ -423,6 +423,28 @@ impl Launcher {
         Ok((id, profile.bytes))
     }
 
+    /// Mods found in the instance's `mods` directory.
+    pub fn mods(&self, name: &str) -> Result<Vec<mlc_instance::mods::ModInfo>> {
+        let instance = self.load_instance(name)?;
+        let dir = mlc_instance::mods::mods_dir(&instance.game_dir(&self.instance_dir(name)?));
+        Ok(mlc_instance::mods::scan(&dir)?)
+    }
+
+    /// Enable or disable one mod file and return the refreshed list.
+    pub fn set_mod_enabled(&self, name: &str, file: &str, enabled: bool) -> Result<Vec<mlc_instance::mods::ModInfo>> {
+        let instance = self.load_instance(name)?;
+        let dir = mlc_instance::mods::mods_dir(&instance.game_dir(&self.instance_dir(name)?));
+        if file.contains('/') || file.contains('\\') || file == ".." {
+            bail!("invalid mod file name: {file}");
+        }
+        let path = dir.join(file);
+        if !path.is_file() {
+            bail!("mod {file} is not installed in {}", dir.display());
+        }
+        mlc_instance::mods::set_enabled(&path, enabled)?;
+        Ok(mlc_instance::mods::scan(&dir)?)
+    }
+
     pub fn java_list(&self) -> Vec<JavaView> {
         mlc_java::discover()
             .into_iter()

@@ -100,6 +100,18 @@ enum Command {
     },
     /// Verify every file an instance needs.
     Verify { instance: String },
+    /// List an instance's mods, or enable/disable one.
+    Mods {
+        instance: String,
+        /// Disable this mod (file name, with or without `.disabled`).
+        #[arg(long)]
+        disable: Option<String>,
+        /// Enable this mod.
+        #[arg(long)]
+        enable: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
     /// Show environment and installation information.
     Doctor,
 }
@@ -150,6 +162,12 @@ fn run(cli: Cli) -> Result<i32> {
             java,
         } => cmd_launch(&launcher, &instance, dry_run, timeout, echo, java.as_deref()),
         Command::Verify { instance } => cmd_verify(&launcher, &instance),
+        Command::Mods {
+            instance,
+            disable,
+            enable,
+            json,
+        } => cmd_mods(&launcher, &instance, disable, enable, json),
         Command::Doctor => cmd_doctor(&launcher),
     }
 }
@@ -385,6 +403,34 @@ fn cmd_launch(
             println!("check the log: {}", outcome.log_path.display());
         }
         return Ok(1);
+    }
+    Ok(0)
+}
+
+fn cmd_mods(
+    launcher: &Launcher,
+    instance: &str,
+    disable: Option<String>,
+    enable: Option<String>,
+    json: bool,
+) -> Result<i32> {
+    let mods = match (enable, disable) {
+        (Some(file), None) => launcher.set_mod_enabled(instance, &file, true)?,
+        (None, Some(file)) => launcher.set_mod_enabled(instance, &file, false)?,
+        (Some(_), Some(_)) => bail!("pick either --enable or --disable"),
+        (None, None) => launcher.mods(instance)?,
+    };
+    if json {
+        println!("{}", serde_json::to_string_pretty(&mods)?);
+        return Ok(0);
+    }
+    if mods.is_empty() {
+        println!("no mods installed for {instance}");
+        return Ok(0);
+    }
+    for entry in mods {
+        let state = if entry.enabled { "on" } else { "off" };
+        println!("{state:<4} {:<28} {:<12} {}", entry.name, entry.version, entry.file);
     }
     Ok(0)
 }
