@@ -1,4 +1,4 @@
-//! Fabric and Quilt loader metadata.
+//! Fabric, Quilt and Legacy Fabric loader metadata.
 //!
 //! A loader is installed by writing its profile JSON into `versions/<id>/`
 //! and letting `inheritsFrom` pull the vanilla version underneath it. The
@@ -16,14 +16,16 @@ use crate::http::{Http, SourceError};
 pub enum LoaderKind {
     Fabric,
     Quilt,
+    LegacyFabric,
     Forge,
     NeoForge,
 }
 
 impl LoaderKind {
-    pub const ALL: [LoaderKind; 4] = [
+    pub const ALL: [LoaderKind; 5] = [
         LoaderKind::Fabric,
         LoaderKind::Quilt,
+        LoaderKind::LegacyFabric,
         LoaderKind::Forge,
         LoaderKind::NeoForge,
     ];
@@ -32,6 +34,7 @@ impl LoaderKind {
         match self {
             Self::Fabric => "fabric",
             Self::Quilt => "quilt",
+            Self::LegacyFabric => "legacyfabric",
             Self::Forge => "forge",
             Self::NeoForge => "neoforge",
         }
@@ -41,6 +44,7 @@ impl LoaderKind {
         match value.trim().to_ascii_lowercase().as_str() {
             "fabric" => Some(Self::Fabric),
             "quilt" => Some(Self::Quilt),
+            "legacyfabric" => Some(Self::LegacyFabric),
             "forge" => Some(Self::Forge),
             "neoforge" => Some(Self::NeoForge),
             _ => None,
@@ -56,6 +60,7 @@ impl LoaderKind {
         match self {
             Self::Fabric => Some(endpoints::FABRIC_META),
             Self::Quilt => Some(endpoints::QUILT_META),
+            Self::LegacyFabric => Some(endpoints::LEGACY_FABRIC_META),
             _ => None,
         }
     }
@@ -64,6 +69,7 @@ impl LoaderKind {
         match self {
             Self::Fabric => Some(endpoints::FABRIC_MAVEN),
             Self::Quilt => Some(endpoints::QUILT_MAVEN),
+            Self::LegacyFabric => Some(endpoints::LEGACY_FABRIC_MAVEN),
             _ => None,
         }
     }
@@ -119,7 +125,7 @@ impl Http {
         let url = format!("{meta}/versions/loader/{game}");
         let body = self.get_bytes(&url, 4 * 1024 * 1024)?;
         let versions = match kind {
-            LoaderKind::Fabric => serde_json::from_slice::<Vec<Entry<FabricLoader>>>(&body)
+            LoaderKind::Fabric | LoaderKind::LegacyFabric => serde_json::from_slice::<Vec<Entry<FabricLoader>>>(&body)
                 .map_err(|error| decode_error(&url, error))?
                 .into_iter()
                 .map(|entry| LoaderVersion {

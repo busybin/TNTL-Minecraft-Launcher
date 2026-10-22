@@ -6,10 +6,12 @@ pub mod endpoints;
 mod http;
 pub mod install;
 pub mod loaders;
+pub mod network;
 
 pub use http::{DownloadOutcome, DownloadRequest, Http, SourceError};
 pub use install::{InstallEvent, InstallOptions, InstallReport, Installer};
 pub use loaders::{LoaderKind, LoaderProfile, LoaderVersion};
+pub use network::{NetworkConfig, ProxyMode, network_config, set_network_config};
 
 use mlc_model::{VersionJson, VersionManifest, VersionSummary};
 

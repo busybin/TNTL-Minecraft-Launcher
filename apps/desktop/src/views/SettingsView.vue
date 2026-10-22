@@ -323,6 +323,48 @@ async function copyRoot() {
 
     <section class="card panel">
       <header>
+        <span class="chip"><Icon name="server" :size="16" /></span>
+        <div>
+          <h2>{{ t("settings.network") }}</h2>
+          <p>{{ t("settings.networkHint") }}</p>
+        </div>
+      </header>
+
+      <div class="setting-row">
+        <div class="setting-label">
+          <strong>{{ t("settings.proxy") }}</strong>
+          <small>{{ t("settings.proxyHint") }}</small>
+        </div>
+        <select v-model="local.proxy_mode">
+          <option value="system">{{ t("settings.proxySystem") }}</option>
+          <option value="none">{{ t("settings.proxyNone") }}</option>
+          <option value="http">{{ t("settings.proxyHttp") }}</option>
+          <option value="socks5">{{ t("settings.proxySocks5") }}</option>
+        </select>
+      </div>
+
+      <div v-if="local.proxy_mode === 'http' || local.proxy_mode === 'socks5'" class="setting-row">
+        <div class="setting-label">
+          <strong>{{ t("settings.proxyUrl") }}</strong>
+          <small>{{ t("settings.proxyUrlHint") }}</small>
+        </div>
+        <input
+          v-model="local.proxy_url"
+          type="text"
+          :placeholder="local.proxy_mode === 'socks5' ? 'socks5://127.0.0.1:1080' : 'http://127.0.0.1:8080'"
+        />
+      </div>
+
+      <div class="setting-actions">
+        <button class="primary small" :disabled="savingSettings" @click="saveSettings">
+          {{ savingSettings ? t("editor.working") : t("settings.save") }}
+        </button>
+        <span v-if="settingsStatus" class="hint">{{ settingsStatus }}</span>
+      </div>
+    </section>
+
+    <section class="card panel">
+      <header>
         <span class="chip"><Icon name="folder" :size="16" /></span>
         <div>
           <h2>{{ t("settings.dataDir") }}</h2>

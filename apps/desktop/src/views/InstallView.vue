@@ -52,6 +52,7 @@ const picked = computed(() => versions.value.find((version) => version.id === se
 const LOADER_LABELS: Record<LoaderKind, string> = {
   fabric: "Fabric",
   quilt: "Quilt",
+  legacyfabric: "Legacy Fabric",
   forge: "Forge",
   neoforge: "NeoForge",
 };
@@ -295,6 +296,13 @@ onUnmounted(() => unlisteners.forEach((unlisten) => unlisten()));
             </button>
             <button :class="{ active: loaderKind === 'quilt' }" :disabled="installing" @click="loaderKind = 'quilt'">
               Quilt
+            </button>
+            <button
+              :class="{ active: loaderKind === 'legacyfabric' }"
+              :disabled="installing"
+              @click="loaderKind = 'legacyfabric'"
+            >
+              Legacy Fabric
             </button>
             <button :class="{ active: loaderKind === 'forge' }" :disabled="installing" @click="loaderKind = 'forge'">
               Forge

@@ -3,8 +3,9 @@
 A Minecraft launcher for **Windows and Linux**, built from scratch. Rust core,
 headless CLI and a Tauri 2 desktop shell.
 
-Status: the core installs vanilla, Fabric, Quilt, Forge and NeoForge versions
-from the official upstreams and launches them. Mods and their required
+Status: the core installs vanilla, Fabric, Quilt, Legacy Fabric, Forge and
+NeoForge versions from the official upstreams and launches them, including
+legacy versions before 1.13. Mods and their required
 dependencies can be installed from Modrinth; modpacks, resource packs and
 shaders are supported too. The desktop shell also manages worlds, servers,
 crash reports, screenshots, instance archives and per-instance settings.
@@ -40,6 +41,9 @@ cargo run -p mlc-cli -- loaders 1.20.1     # Fabric builds published for 1.20.1
 cargo run -p mlc-cli -- install 1.20.1 --loader fabric   # instance 1.20.1-fabric
 cargo run -p mlc-cli -- install 1.20.1 --loader forge    # installer based loaders too
 cargo run -p mlc-cli -- install 1.21.1 --loader neoforge # needs Java 21
+cargo run -p mlc-cli -- install 1.8.9 --loader legacyfabric
+cargo run -p mlc-cli -- java --offers                     # Mojang runtimes and Temurin JDKs
+cargo run -p mlc-cli -- java --install adoptium-21
 cargo run -p mlc-cli -- mods 1.20.1-fabric               # list, --disable / --enable
 cargo run -p mlc-cli -- search sodium --instance 1.20.1-fabric
 cargo run -p mlc-cli -- add iris 1.20.1-fabric           # also installs required dependencies

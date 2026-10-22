@@ -55,6 +55,8 @@ const settings = ref<LauncherSettings>({
   quit_on_launch: false,
   theme: "dark",
   background: null,
+  proxy_mode: "system",
+  proxy_url: null,
   onboarded: true,
 });
 const backgroundUrl = ref<string | null>(null);

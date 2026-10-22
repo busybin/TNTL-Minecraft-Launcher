@@ -334,29 +334,36 @@ impl<'a> Planner<'a> {
                 .as_ref()
                 .and_then(|extract| extract.exclude.clone())
                 .unwrap_or_else(|| vec!["META-INF/".to_string()]);
-            if let Some(artifact) = library
+            let Some(name) = MavenName::parse(&library.name) else {
+                continue;
+            };
+            let native = library
                 .downloads
                 .as_ref()
                 .and_then(|downloads| downloads.classifiers.as_ref())
-                .and_then(|classifiers| classifiers.get(&classifier))
-            {
-                let relative = artifact.path.clone().unwrap_or_else(|| {
-                    MavenName::parse(&library.name)
-                        .map(|name| name.with_classifier(&classifier).path())
-                        .unwrap_or_else(|| library.name.clone())
-                });
-                let path = self.input.roots.library(&relative);
-                if !self.probe(&path, artifact.sha1.as_deref(), artifact.size) {
-                    self.missing(
-                        MissingKind::Native,
-                        path.clone(),
-                        artifact.sha1.clone(),
-                        artifact.size,
-                        Some(artifact.url.clone()),
-                    );
-                }
-                self.natives.push(NativeJar { path, excludes });
+                .and_then(|classifiers| classifiers.get(&classifier));
+            let relative = native
+                .and_then(|artifact| artifact.path.clone())
+                .unwrap_or_else(|| name.with_classifier(&classifier).path());
+            let sha1 = native
+                .and_then(|artifact| artifact.sha1.clone())
+                .or_else(|| library.sha1.clone());
+            let size = native.and_then(|artifact| artifact.size).or(library.size);
+            let url = native
+                .map(|artifact| artifact.url.clone())
+                .filter(|url| !url.is_empty())
+                .or_else(|| {
+                    library
+                        .url
+                        .as_ref()
+                        .map(|base| format!("{}{relative}", ensure_slash(base)))
+                })
+                .unwrap_or_else(|| format!("{}{relative}", ensure_slash(&self.input.library_base_url)));
+            let path = self.input.roots.library(&relative);
+            if !self.probe(&path, sha1.as_deref(), size) {
+                self.missing(MissingKind::Native, path.clone(), sha1, size, Some(url));
             }
+            self.natives.push(NativeJar { path, excludes });
         }
         self.merged.libraries = libraries;
     }
@@ -429,6 +436,17 @@ pub fn plan(input: &ResolveInput) -> Result<LaunchPlan, ResolveError> {
     let libraries = std::mem::take(&mut planner.merged.libraries);
     for library in &libraries {
         if !allowed(library.rules.as_deref().unwrap_or_default(), &input.env) {
+            continue;
+        }
+        // Natives-only libraries (LWJGL 2 platform jars) have no plain
+        // artifact; the classifier jar is all the game needs.
+        let natives_only = library
+            .downloads
+            .as_ref()
+            .and_then(|downloads| downloads.artifact.as_ref())
+            .is_none()
+            && classifier_for(input.env.os_name(), input.env.arch.native_bits(), library).is_some();
+        if natives_only {
             continue;
         }
         let Some((path, sha1, size, url)) = planner.library_path(library) else {
@@ -606,6 +624,11 @@ pub fn plan(input: &ResolveInput) -> Result<LaunchPlan, ResolveError> {
         jvm_args.push(classpath.clone());
     }
     jvm_args.extend(input.options.extra_jvm_args.iter().cloned());
+    // Versions before 1.13 list no JVM arguments at all, so nothing points the
+    // JVM at the extracted natives.
+    if !jvm_args.iter().any(|arg| arg.starts_with("-Djava.library.path")) {
+        jvm_args.push(format!("-Djava.library.path={}", input.options.natives_dir.display()));
+    }
 
     Ok(LaunchPlan {
         version_id,

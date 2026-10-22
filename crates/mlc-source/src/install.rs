@@ -180,9 +180,10 @@ impl<'a> Installer<'a> {
                 source: std::io::Error::new(std::io::ErrorKind::InvalidData, error),
             })?;
             let mut assets = Vec::new();
+            let mut queued = HashSet::new();
             for object in index.objects.values() {
                 let dest = self.roots.asset_object(&object.hash);
-                if dest.exists() {
+                if !queued.insert(dest.clone()) || dest.exists() {
                     continue;
                 }
                 let prefix = object.hash.get(..2).unwrap_or("00");
@@ -373,21 +374,25 @@ fn library_requests(env: &Environment, roots: &RootLayout, library: &Library) ->
         .unwrap_or_else(|| name.path());
 
     let mut requests = Vec::new();
+    let native = classifier_for(env.os_name(), env.arch.native_bits(), library);
+    // A natives-only library (Legacy Fabric's patched LWJGL is one) publishes
+    // nothing at the plain coordinate; only the classifier jars exist.
+    let natives_only = native.is_some() && artifact.is_none();
     let url = base.unwrap_or_else(|| join_maven(library.url.as_deref().unwrap_or(endpoints::LIBRARIES), &relative));
-    let request = artifact_request(
-        url,
-        &relative,
-        artifact
-            .and_then(|artifact| artifact.sha1.clone())
-            .or_else(|| library.sha1.clone()),
-        artifact.and_then(|artifact| artifact.size).or(library.size),
-        roots,
-    );
-    requests.push(request);
+    if !natives_only {
+        let request = artifact_request(
+            url,
+            &relative,
+            artifact
+                .and_then(|artifact| artifact.sha1.clone())
+                .or_else(|| library.sha1.clone()),
+            artifact.and_then(|artifact| artifact.size).or(library.size),
+            roots,
+        );
+        requests.push(request);
+    }
 
-    let os = env.os_name();
-    let bits = env.arch.native_bits();
-    if let Some(classifier) = classifier_for(os, bits, library) {
+    if let Some(classifier) = native {
         let native = library
             .downloads
             .as_ref()

@@ -42,7 +42,7 @@ enum Command {
     /// Install a vanilla version, or a version with a mod loader on top.
     Install {
         version: String,
-        /// Mod loader to install: `fabric`, `quilt`, `forge` or `neoforge`.
+        /// Mod loader to install: `fabric`, `quilt`, `legacyfabric`, `forge` or `neoforge`.
         #[arg(long, value_name = "LOADER")]
         loader: Option<String>,
         /// Loader build; defaults to the newest stable one.
@@ -193,7 +193,7 @@ enum Command {
         /// Game version, when no instance is given.
         #[arg(long)]
         version: Option<String>,
-        /// Loader key, when no instance is given: `fabric`, `quilt`, `forge` or `neoforge`.
+        /// Loader key, when no instance is given: `fabric`, `quilt`, `legacyfabric`, `forge` or `neoforge`.
         #[arg(long)]
         loader: Option<String>,
         #[arg(long, default_value = "mod", value_name = "KIND")]
@@ -579,8 +579,9 @@ fn cmd_install(
     let mut request = InstallRequest::new(version);
     request.assets = !no_assets;
     if let Some(loader) = loader {
-        let kind = LoaderKind::from_key(loader)
-            .with_context(|| format!("unknown loader {loader}; expected fabric, quilt, forge or neoforge"))?;
+        let kind = LoaderKind::from_key(loader).with_context(|| {
+            format!("unknown loader {loader}; expected fabric, quilt, legacyfabric, forge or neoforge")
+        })?;
         request.loader = Some(kind);
         request.loader_version = loader_version;
     } else if loader_version.is_some() {
@@ -617,7 +618,7 @@ fn cmd_install(
 
 fn cmd_loaders(launcher: &Launcher, version: &str, loader: &str, limit: usize) -> Result<i32> {
     let kind = LoaderKind::from_key(loader)
-        .with_context(|| format!("unknown loader {loader}; expected fabric, quilt, forge or neoforge"))?;
+        .with_context(|| format!("unknown loader {loader}; expected fabric, quilt, legacyfabric, forge or neoforge"))?;
     let versions = launcher.loader_versions(version, kind)?;
     if versions.is_empty() {
         println!("no {kind} build is published for {version}");
@@ -1519,6 +1520,13 @@ fn cmd_doctor(launcher: &Launcher) -> Result<i32> {
     println!("  resources {}", endpoints::RESOURCES);
     println!("  fabric {}", endpoints::FABRIC_META);
     println!("  quilt {}", endpoints::QUILT_META);
+    println!("  legacyfabric {}", endpoints::LEGACY_FABRIC_META);
+    println!("  adoptium {}", endpoints::ADOPTIUM_API);
+    let network = mlc_source::network_config();
+    println!("proxy: {}", network.mode.key());
+    if let Some(url) = network.url {
+        println!("  {url}");
+    }
     Ok(0)
 }
 

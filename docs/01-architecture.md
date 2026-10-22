@@ -94,7 +94,8 @@ main debugging and testing surface.
   support.
 - No request is made at startup except the explicit update check (opt-in) and
   the version list the user opens.
-- HTTP proxy comes from the system/environment; there is no proxy UI.
+- The proxy is launcher-wide: direct, environment variables, HTTP or
+  SOCKS5, chosen in the settings page and applied to every client.
 
 ## Security
 

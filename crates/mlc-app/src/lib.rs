@@ -56,6 +56,10 @@ pub struct LauncherSettings {
     pub theme: String,
     /// Background image drawn behind the interface, if any.
     pub background: Option<String>,
+    /// `none`, `system`, `http` or `socks5`.
+    pub proxy_mode: String,
+    /// Proxy URL for the `http` and `socks5` modes.
+    pub proxy_url: Option<String>,
     /// Cleared after the first-run guide has been shown.
     pub onboarded: bool,
 }
@@ -68,6 +72,8 @@ impl Default for LauncherSettings {
             quit_on_launch: false,
             theme: "dark".to_string(),
             background: None,
+            proxy_mode: "system".to_string(),
+            proxy_url: None,
             onboarded: false,
         }
     }
@@ -269,7 +275,18 @@ impl Launcher {
                 .unwrap_or_else(|| PathBuf::from("."))
                 .join("mc-launcher")
         });
-        Self { root }
+        let launcher = Self { root };
+        launcher.apply_network();
+        launcher
+    }
+
+    /// Push the saved proxy settings into the shared HTTP stack.
+    pub fn apply_network(&self) {
+        let settings = self.settings();
+        mlc_source::set_network_config(mlc_source::NetworkConfig::from_parts(
+            &settings.proxy_mode,
+            settings.proxy_url.as_deref(),
+        ));
     }
 
     pub fn layout(&self) -> RootLayout {
@@ -353,6 +370,7 @@ impl Launcher {
     pub fn save_settings(&self, settings: &LauncherSettings) -> Result<LauncherSettings> {
         let settings = settings.clone().normalized();
         mlc_store::atomic_write_json(&self.root.join(SETTINGS_FILE), &settings)?;
+        self.apply_network();
         Ok(settings)
     }
 
@@ -1030,10 +1048,19 @@ impl Launcher {
     /// Java runtimes Mojang publishes for this platform.
     pub fn java_offers(&self) -> Result<Vec<RuntimeOffer>> {
         let http = Http::new()?;
-        Ok(mlc_runtime::offers(&http)?)
+        let mut offers = mlc_runtime::offers(&http)?;
+        for offer in mlc_runtime::adoptium::offers(&http).unwrap_or_default() {
+            offers.push(RuntimeOffer {
+                component: offer.component,
+                version: offer.version,
+                released: None,
+            });
+        }
+        Ok(offers)
     }
 
-    /// Download a Mojang runtime into the launcher's own `java/` directory.
+    /// Download a runtime into the launcher's own `java/` directory. Mojang
+    /// components (`java-runtime-*`) and `adoptium-<major>` both work.
     pub fn install_java_runtime(
         &self,
         component: &str,
@@ -1041,6 +1068,11 @@ impl Launcher {
     ) -> Result<InstalledRuntime> {
         let http = Http::new()?;
         let home = self.java_dir().join(sanitize_name(component));
+        if let Some(major) = mlc_runtime::adoptium::major_of(component) {
+            return Ok(mlc_runtime::adoptium::install(&http, &home, major, &mut |event| {
+                progress(event)
+            })?);
+        }
         Ok(mlc_runtime::install(&http, &home, component, &mut |event| {
             progress(event)
         })?)
@@ -1954,6 +1986,17 @@ impl LauncherSettings {
         if self.background.as_deref().is_some_and(str::is_empty) {
             self.background = None;
         }
+        if mlc_source::ProxyMode::from_key(&self.proxy_mode).is_none() {
+            self.proxy_mode = "system".to_string();
+        } else {
+            self.proxy_mode = self.proxy_mode.trim().to_ascii_lowercase();
+        }
+        self.proxy_url = self
+            .proxy_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|url| !url.is_empty())
+            .map(str::to_string);
         self
     }
 }
@@ -1972,6 +2015,49 @@ mod tests {
         .normalized();
         assert_eq!(settings.concurrency, 1);
         assert_eq!(settings.theme, "dark");
+    }
+
+    #[test]
+    fn settings_normalize_proxy() {
+        let settings = LauncherSettings {
+            proxy_mode: "SOCKS5".to_string(),
+            proxy_url: Some("  127.0.0.1:1080  ".to_string()),
+            ..LauncherSettings::default()
+        }
+        .normalized();
+        assert_eq!(settings.proxy_mode, "socks5");
+        assert_eq!(settings.proxy_url.as_deref(), Some("127.0.0.1:1080"));
+
+        let settings = LauncherSettings {
+            proxy_mode: "bogus".to_string(),
+            proxy_url: Some("  ".to_string()),
+            ..LauncherSettings::default()
+        }
+        .normalized();
+        assert_eq!(settings.proxy_mode, "system");
+        assert!(settings.proxy_url.is_none());
+    }
+
+    #[test]
+    fn saving_settings_applies_the_proxy() {
+        let dir = std::env::temp_dir().join(format!("mlc-proxy-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let launcher = Launcher::from_root(Some(dir.clone()));
+        let saved = launcher
+            .save_settings(&LauncherSettings {
+                proxy_mode: "http".to_string(),
+                proxy_url: Some("127.0.0.1:8080".to_string()),
+                ..LauncherSettings::default()
+            })
+            .unwrap();
+        assert_eq!(saved.proxy_mode, "http");
+        let config = mlc_source::network_config();
+        assert_eq!(config.mode, mlc_source::ProxyMode::Http);
+        assert_eq!(config.url.as_deref(), Some("http://127.0.0.1:8080"));
+        let loaded = launcher.settings();
+        assert_eq!(loaded.proxy_url.as_deref(), Some("127.0.0.1:8080"));
+        mlc_source::set_network_config(mlc_source::NetworkConfig::default());
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

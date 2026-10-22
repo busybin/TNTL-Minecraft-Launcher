@@ -11,8 +11,7 @@ instances.
 
 - Vanilla install: version manifest, version JSON, client jar, libraries,
   assets, logging config, Java runtime selection.
-- Loaders: Fabric, Quilt, NeoForge, Forge (modern versions first), Legacy
-  Fabric later.
+- Loaders: Fabric, Quilt, Legacy Fabric, NeoForge, Forge.
 - Content: mods, resource packs, shader packs, datapacks, worlds.
 - Repositories: Modrinth and CurseForge.
 - Accounts: Microsoft (OAuth device code / loopback), offline accounts.
@@ -33,7 +32,7 @@ instances.
 - an external service / built-in LAN relay.
 - Telemetry and crash uploads.
 - OptiFine auto-install (manual install may be supported later).
-- Legacy versions before 1.13 at launch; add them after the core is stable.
+- Legacy Forge (classic installer, 1.12 and older).
 - Feature parity with any existing launcher.
 
 ## Supported platforms

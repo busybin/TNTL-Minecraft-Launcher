@@ -7,8 +7,9 @@ document and `scripts/check-endpoints.sh`.
 
 - Official sources only. There is no mirror list, no source picker and no
   region detection.
-- The launcher must work from a normal internet connection. Proxy settings come
-  from the OS or the standard environment variables; there is no proxy UI.
+- The launcher must work from a normal internet connection. Proxy settings are
+  user-selectable (direct, environment, HTTP or SOCKS5) and apply to every
+  request the launcher makes.
 - Every artifact is verified against the hash published by its source.
 - No request is made before the user asks for it, except the optional update
   check.
@@ -41,6 +42,7 @@ document and `scripts/check-endpoints.sh`.
 | Host | Purpose |
 |---|---|
 | `meta.fabricmc.net`, `maven.fabricmc.net` | Fabric |
+| `meta.legacyfabric.net`, `maven.legacyfabric.net` | Legacy Fabric (1.8–1.13.2) |
 | `meta.quiltmc.org`, `maven.quiltmc.org` | Quilt |
 | `maven.minecraftforge.net`, `files.minecraftforge.net` | Forge |
 | `maven.neoforged.net` | NeoForge |
@@ -61,7 +63,7 @@ hosts and mojmaps from the Mojang hosts listed above.
 
 | Host | Purpose |
 |---|---|
-| `api.adoptium.net` | optional JRE download (vendor-neutral) |
+| `api.adoptium.net` | Eclipse Temurin JDK download (optional runtimes) |
 | `api.github.com`, `github.com`, `objects.githubusercontent.com` | release metadata and self-update |
 
 ## Forbidden

@@ -59,7 +59,7 @@ export interface LoaderView {
   stable: boolean;
 }
 
-export type LoaderKind = "fabric" | "quilt" | "forge" | "neoforge";
+export type LoaderKind = "fabric" | "quilt" | "legacyfabric" | "forge" | "neoforge";
 
 export interface ModInfo {
   file: string;
@@ -217,6 +217,10 @@ export interface LauncherSettings {
   theme: string;
   /** Path of the background image, or null. */
   background: string | null;
+  /** `none`, `system`, `http` or `socks5`. */
+  proxy_mode: string;
+  /** Proxy URL for the `http` and `socks5` modes. */
+  proxy_url: string | null;
   onboarded: boolean;
 }
 

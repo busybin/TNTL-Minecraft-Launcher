@@ -34,6 +34,8 @@ pub enum SourceError {
     Retries { attempts: u32, url: String },
     #[error("download body was cut off: {0}")]
     Body(String),
+    #[error("invalid proxy {url}: {message}")]
+    Proxy { url: String, message: String },
     #[error("{0}")]
     Loader(String),
     #[error(transparent)]
@@ -93,12 +95,12 @@ pub struct Http {
 
 impl Http {
     pub fn new() -> Result<Self, SourceError> {
-        let client = reqwest::blocking::Client::builder()
+        let builder = reqwest::blocking::Client::builder()
             .user_agent(endpoints::user_agent())
             .connect_timeout(Duration::from_secs(15))
             .dns_resolver(std::sync::Arc::new(PreferIpv4))
-            .pool_max_idle_per_host(8)
-            .build()?;
+            .pool_max_idle_per_host(8);
+        let client = crate::network::configure(builder)?.build()?;
         Ok(Self { client })
     }
 

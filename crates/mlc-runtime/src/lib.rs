@@ -3,6 +3,8 @@
 
 #![forbid(unsafe_code)]
 
+pub mod adoptium;
+
 use std::collections::BTreeMap;
 use std::fs;
 use std::io;
@@ -35,6 +37,14 @@ pub enum RuntimeError {
     Unknown(String),
     #[error("unsafe runtime entry: {0}")]
     UnsafeEntry(String),
+    #[error("checksum mismatch for {path}: expected {expected}, got {actual}")]
+    Checksum {
+        path: PathBuf,
+        expected: String,
+        actual: String,
+    },
+    #[error("cannot unpack runtime archive: {0}")]
+    Archive(String),
 }
 
 fn io_error(path: &Path, source: io::Error) -> RuntimeError {
@@ -318,7 +328,7 @@ struct Marker {
 }
 
 #[cfg(unix)]
-fn make_executable(path: &Path) -> Result<(), RuntimeError> {
+pub(crate) fn make_executable(path: &Path) -> Result<(), RuntimeError> {
     use std::os::unix::fs::PermissionsExt;
     let mut permissions = fs::metadata(path).map_err(|error| io_error(path, error))?.permissions();
     permissions.set_mode(0o755);
@@ -326,7 +336,7 @@ fn make_executable(path: &Path) -> Result<(), RuntimeError> {
 }
 
 #[cfg(not(unix))]
-fn make_executable(_path: &Path) -> Result<(), RuntimeError> {
+pub(crate) fn make_executable(_path: &Path) -> Result<(), RuntimeError> {
     Ok(())
 }
 
