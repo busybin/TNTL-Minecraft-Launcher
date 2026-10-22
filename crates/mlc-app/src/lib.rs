@@ -1255,7 +1255,8 @@ impl Launcher {
             assets: true,
             concurrency: self.settings().concurrency,
         };
-        Installer::new(&http, instance.layout(&self.root), Environment::current()).install(&game, &options, progress)?;
+        Installer::new(&http, instance.layout(&self.root), Environment::current())
+            .install(&game, &options, progress)?;
 
         if let Some((kind, build)) = detected.and_then(|found| found.loader) {
             self.install_loader(&instance_name, kind, build.as_deref(), progress)?;
@@ -2009,7 +2010,7 @@ impl Launcher {
             let Some(relative) = mlc_store::safe_relative(&file.path) else {
                 continue;
             };
-            let path = game_dir.join(relative);
+            let path = mlc_store::target_respecting_disabled(&game_dir.join(relative));
             if !path.is_file() {
                 continue;
             }
@@ -2934,7 +2935,7 @@ fn remove_stale_pack_files(game_dir: &Path, old: &PackIndex, new: &PackIndex) ->
         let Some(relative) = mlc_store::safe_relative(&file.path) else {
             continue;
         };
-        let path = game_dir.join(relative);
+        let path = mlc_store::target_respecting_disabled(&game_dir.join(relative));
         if !path.is_file() {
             continue;
         }
@@ -3736,10 +3737,12 @@ mod tests {
         fs::create_dir_all(dir.join("mods")).unwrap();
         fs::write(dir.join("mods/old.jar"), b"old").unwrap();
         fs::write(dir.join("mods/edited.jar"), b"edited").unwrap();
+        fs::write(dir.join("mods/off.jar.disabled"), b"off").unwrap();
         let old = PackIndex {
             files: vec![
                 pack_file("mods/old.jar", &mlc_store::sha1_bytes(b"old")),
                 pack_file("mods/edited.jar", "nope"),
+                pack_file("mods/off.jar", &mlc_store::sha1_bytes(b"off")),
             ],
             ..PackIndex::default()
         };
@@ -3747,9 +3750,10 @@ mod tests {
             files: vec![pack_file("mods/keep.jar", "aa")],
             ..PackIndex::default()
         };
-        assert_eq!(remove_stale_pack_files(&dir, &old, &new), 1);
+        assert_eq!(remove_stale_pack_files(&dir, &old, &new), 2);
         assert!(!dir.join("mods/old.jar").exists());
         assert!(dir.join("mods/edited.jar").exists());
+        assert!(!dir.join("mods/off.jar.disabled").exists());
         fs::remove_dir_all(dir).unwrap();
     }
 }

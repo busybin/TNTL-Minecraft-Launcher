@@ -115,6 +115,18 @@ pub fn installer_url(kind: ForgeKind, game: &str, version: &str) -> String {
     )
 }
 
+/// Maven versions to try for one build. Forge also republishes some 1.7.10 and
+/// 1.8.9 builds with a trailing game suffix (`1.7.10-10.13.4.1614-1.7.10`), and
+/// hand-typed build numbers do not carry it.
+pub fn installer_versions(game: &str, version: &str) -> Vec<String> {
+    let suffix = format!("-{game}");
+    if version.ends_with(&suffix) {
+        vec![version.to_string()]
+    } else {
+        vec![version.to_string(), format!("{version}{suffix}")]
+    }
+}
+
 impl std::fmt::Display for ForgeKind {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.write_str(self.key())
@@ -278,6 +290,22 @@ mod tests {
         assert!(build_key("1.7.10-10.13.4.1614-1.7.10", prefix) > build_key("1.7.10-10.13.0.1156", prefix));
         assert!(build_key("21.1.264", "21.1.") > build_key("21.1.80", "21.1."));
         assert_eq!(build_key("1.7.10-10.13.4.1614-1.7.10", prefix), [10, 13, 4, 1614]);
+    }
+
+    #[test]
+    fn tries_the_trailing_game_suffix() {
+        assert_eq!(
+            installer_versions("1.7.10", "1.7.10-10.13.4.1614"),
+            ["1.7.10-10.13.4.1614", "1.7.10-10.13.4.1614-1.7.10"]
+        );
+        assert_eq!(
+            installer_versions("1.7.10", "1.7.10-10.13.4.1614-1.7.10"),
+            ["1.7.10-10.13.4.1614-1.7.10"]
+        );
+        assert_eq!(
+            installer_versions("1.20.1", "1.20.1-47.2.0"),
+            ["1.20.1-47.2.0", "1.20.1-47.2.0-1.20.1"]
+        );
     }
 
     #[test]

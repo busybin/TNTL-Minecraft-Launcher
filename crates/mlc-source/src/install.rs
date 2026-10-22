@@ -196,6 +196,9 @@ impl<'a> Installer<'a> {
             let (asset_downloaded, asset_skipped, asset_bytes) =
                 self.download_all("assets", &assets, options.concurrency, progress)?;
             bytes += asset_bytes;
+            if index.r#virtual == Some(true) {
+                self.materialize_virtual_assets(&index_ref.id, &index)?;
+            }
             return Ok(InstallReport {
                 version_id: id.to_string(),
                 downloaded: downloaded + asset_downloaded,
@@ -210,6 +213,37 @@ impl<'a> Installer<'a> {
             skipped,
             bytes,
         })
+    }
+
+    /// Unpack a virtual asset index into a plain name tree. Hard links keep the
+    /// copy cheap; a filesystem without them falls back to copying.
+    fn materialize_virtual_assets(&self, id: &str, index: &AssetIndex) -> Result<usize, SourceError> {
+        let dir = self.roots.assets_virtual_dir(id);
+        let mut written = 0;
+        for (name, object) in &index.objects {
+            let Some(relative) = mlc_store::safe_relative(name) else {
+                continue;
+            };
+            let target = dir.join(relative);
+            if target.metadata().is_ok_and(|meta| meta.len() == object.size) {
+                continue;
+            }
+            let source = self.roots.asset_object(&object.hash);
+            if let Some(parent) = target.parent() {
+                std::fs::create_dir_all(parent).map_err(|error| SourceError::Io {
+                    path: parent.to_path_buf(),
+                    source: error,
+                })?;
+            }
+            if std::fs::hard_link(&source, &target).is_err() {
+                std::fs::copy(&source, &target).map_err(|error| SourceError::Io {
+                    path: target.clone(),
+                    source: error,
+                })?;
+            }
+            written += 1;
+        }
+        Ok(written)
     }
 
     /// Read a version JSON that is already installed (vanilla or a loader

@@ -11,7 +11,7 @@ use mlc_source::{DownloadRequest, Http, InstallEvent, SourceError};
 use mlc_store::{RootLayout, atomic_write, sha1_bytes, sha1_file};
 use serde::Deserialize;
 
-use crate::{ForgeError, ForgeInstaller, ForgeKind, NEOFORGE_MAVEN, installer_url};
+use crate::{ForgeError, ForgeInstaller, ForgeKind, NEOFORGE_MAVEN, installer_url, installer_versions};
 
 /// Result of a successful installer run.
 pub struct ForgeInstall {
@@ -330,24 +330,32 @@ fn download_installer(
     version: &str,
     progress: &(dyn Fn(InstallEvent) + Send + Sync),
 ) -> Result<PathBuf, ForgeError> {
-    let url = installer_url(kind, game, version);
-    let name = url.rsplit('/').next().unwrap_or("installer.jar");
     let dir = installer.roots.root.join("cache").join("installers");
     fs::create_dir_all(&dir).map_err(|source| io(&dir, source))?;
-    let path = dir.join(name);
 
     progress(event("installer", 0, 1, 0));
-    installer
-        .http
-        .download(&DownloadRequest::new(&url, &path), &mut |_| {})?;
-    verify_sidecar(installer.http, &url, &path)?;
-    progress(event(
-        "installer",
-        1,
-        1,
-        fs::metadata(&path).map(|meta| meta.len()).unwrap_or(0),
-    ));
-    Ok(path)
+    let mut missing = None;
+    for candidate in installer_versions(game, version) {
+        let url = installer_url(kind, game, &candidate);
+        let name = url.rsplit('/').next().unwrap_or("installer.jar");
+        let path = dir.join(name);
+        match installer.http.download(&DownloadRequest::new(&url, &path), &mut |_| {}) {
+            Ok(_) => {
+                verify_sidecar(installer.http, &url, &path)?;
+                progress(event(
+                    "installer",
+                    1,
+                    1,
+                    fs::metadata(&path).map(|meta| meta.len()).unwrap_or(0),
+                ));
+                return Ok(path);
+            }
+            Err(SourceError::Status { status: 404, .. }) => missing = Some(url),
+            Err(error) => return Err(error.into()),
+        }
+    }
+    let url = missing.unwrap_or_else(|| installer_url(kind, game, version));
+    Err(SourceError::Status { url, status: 404 }.into())
 }
 
 /// Maven publishes `<file>.sha1` next to every artifact; check it when present.
@@ -861,7 +869,10 @@ mod tests {
             infos[0].entry,
             "maven/net/minecraftforge/forge/1.12.2-14.23.5.2860/forge-1.12.2-14.23.5.2860.jar"
         );
-        assert_eq!(infos[0].sha1.as_deref(), Some("029250575d3aa2cf80b56dffb66238a1eeaea2ac"));
+        assert_eq!(
+            infos[0].sha1.as_deref(),
+            Some("029250575d3aa2cf80b56dffb66238a1eeaea2ac")
+        );
         assert!(installer_provides(&profile, &profile.libraries[0]));
     }
 

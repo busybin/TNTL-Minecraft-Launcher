@@ -542,6 +542,13 @@ pub fn plan(input: &ResolveInput) -> Result<LaunchPlan, ResolveError> {
         .collect::<Vec<_>>()
         .join(classpath_separator);
 
+    let virtual_assets = virtual_assets_dir(
+        &input.roots,
+        planner.merged.asset_index.as_ref(),
+        asset_index.as_deref(),
+    );
+    let assets_root = virtual_assets.clone().unwrap_or_else(|| input.roots.assets_dir());
+
     let mut game_args = if planner.merged.legacy_args.is_some() {
         planner
             .merged
@@ -562,6 +569,7 @@ pub fn plan(input: &ResolveInput) -> Result<LaunchPlan, ResolveError> {
                 &input.account,
                 &input.roots,
                 &planner.merged,
+                &assets_root,
                 &classpath,
                 classpath_separator,
                 &input.launcher_version,
@@ -608,6 +616,7 @@ pub fn plan(input: &ResolveInput) -> Result<LaunchPlan, ResolveError> {
                     &input.account,
                     &input.roots,
                     &planner.merged,
+                    &assets_root,
                     &classpath,
                     classpath_separator,
                     &input.launcher_version,
@@ -629,6 +638,19 @@ pub fn plan(input: &ResolveInput) -> Result<LaunchPlan, ResolveError> {
     if !jvm_args.iter().any(|arg| arg.starts_with("-Djava.library.path")) {
         jvm_args.push(format!("-Djava.library.path={}", input.options.natives_dir.display()));
     }
+    // FML 1.6 and older check the certificate of the client jar. JDK builds
+    // that refuse SHA-1 signed jars report no certificates at all, so the
+    // check has to be relaxed or Forge refuses to start.
+    if virtual_assets.is_some()
+        && planner.merged.main_class.as_deref() == Some("net.minecraft.launchwrapper.Launch")
+        && planner
+            .merged
+            .legacy_args
+            .as_deref()
+            .is_some_and(|args| args.contains("cpw.mods.fml.common.launcher.FMLTweaker"))
+    {
+        jvm_args.push("-Dfml.ignoreInvalidMinecraftCertificates=true".to_string());
+    }
 
     Ok(LaunchPlan {
         version_id,
@@ -642,7 +664,7 @@ pub fn plan(input: &ResolveInput) -> Result<LaunchPlan, ResolveError> {
         working_dir: input.options.game_dir.clone(),
         env: input.options.env.clone(),
         asset_index,
-        asset_dir: input.roots.assets_dir(),
+        asset_dir: assets_root,
         warnings: planner.warnings,
         missing: planner.missing,
     })
@@ -655,6 +677,17 @@ fn logging_config(input: &ResolveInput, logging: &Logging) -> Option<LoggingInfo
     Some((id, path, file.sha1.clone(), file.size, file.url.clone()))
 }
 
+/// Directory the game reads assets from. Pre-1.7 indexes are virtual: the game
+/// wants a plain name tree, which the installer unpacks next to the objects.
+fn virtual_assets_dir(roots: &RootLayout, index: Option<&AssetRef>, index_path: Option<&Path>) -> Option<PathBuf> {
+    let (Some(reference), Some(path)) = (index, index_path) else {
+        return None;
+    };
+    let bytes = std::fs::read(path).ok()?;
+    let parsed: AssetIndex = serde_json::from_slice(&bytes).ok()?;
+    (parsed.r#virtual == Some(true)).then(|| roots.assets_virtual_dir(&reference.id))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn lookup_variable(
     key: &str,
@@ -662,6 +695,7 @@ fn lookup_variable(
     account: &Account,
     roots: &RootLayout,
     merged: &MergedVersion,
+    assets_root: &Path,
     classpath: &str,
     classpath_separator: &str,
     launcher_version: &str,
@@ -675,7 +709,7 @@ fn lookup_variable(
         "version_name" => merged.id.clone(),
         "version_type" => merged.version_type.clone().unwrap_or_else(|| "release".to_string()),
         "game_directory" => options.game_dir.display().to_string(),
-        "assets_root" | "game_assets" => roots.assets_dir().display().to_string(),
+        "assets_root" | "game_assets" => assets_root.display().to_string(),
         "assets_index_name" => merged
             .asset_index
             .as_ref()
@@ -746,6 +780,58 @@ mod tests {
             .unwrap();
         assert!(classpath.contains(';'));
         assert!(plan.natives[0].path.to_string_lossy().contains("natives-windows"));
+    }
+
+    #[test]
+    fn virtual_asset_index_points_the_game_at_the_name_tree() {
+        let dir = std::env::temp_dir().join(format!("mlc-virtual-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let roots = RootLayout::new(&dir);
+        std::fs::create_dir_all(roots.assets_dir().join("indexes")).unwrap();
+        let index = roots.asset_index("legacy");
+        std::fs::write(&index, r#"{"virtual":true,"objects":{}}"#).unwrap();
+        let reference = AssetRef {
+            id: "legacy".to_string(),
+            ..AssetRef::default()
+        };
+        assert_eq!(
+            virtual_assets_dir(&roots, Some(&reference), Some(&index)),
+            Some(roots.assets_virtual_dir("legacy"))
+        );
+        std::fs::write(&index, r#"{"objects":{}}"#).unwrap();
+        assert_eq!(virtual_assets_dir(&roots, Some(&reference), Some(&index)), None);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn legacy_forge_ignores_the_jar_certificate() {
+        let dir = std::env::temp_dir().join(format!("mlc-legacy-forge-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let roots = RootLayout::new(&dir);
+        std::fs::create_dir_all(roots.assets_dir().join("indexes")).unwrap();
+        std::fs::write(roots.asset_index("legacy"), r#"{"virtual":true,"objects":{}}"#).unwrap();
+        let forge: VersionJson = serde_json::from_str(
+            r#"{"id":"1.6.4-Forge9.11.1.1345","inheritsFrom":"1.6.4",
+                "mainClass":"net.minecraft.launchwrapper.Launch",
+                "minecraftArguments":"--username ${auth_player_name} --tweakClass cpw.mods.fml.common.launcher.FMLTweaker",
+                "assetIndex":{"id":"legacy"}}"#,
+        )
+        .unwrap();
+        let parent: VersionJson = serde_json::from_str(
+            r#"{"id":"1.6.4","mainClass":"net.minecraft.client.main.Main","assetIndex":{"id":"legacy"}}"#,
+        )
+        .unwrap();
+        let mut input = input(OsName::Linux);
+        input.chain = vec![forge, parent];
+        input.roots = roots;
+        let plan = super::plan(&input).unwrap();
+        assert!(
+            plan.jvm_args
+                .iter()
+                .any(|arg| arg == "-Dfml.ignoreInvalidMinecraftCertificates=true")
+        );
+        assert_eq!(plan.asset_dir, input.roots.assets_virtual_dir("legacy"));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

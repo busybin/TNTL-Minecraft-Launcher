@@ -415,7 +415,7 @@ impl Modpack {
         for (files_done, file) in files.into_iter().enumerate() {
             let relative = safe_relative(&file.path)
                 .ok_or_else(|| ModpackError::Invalid(format!("unsafe file path: {}", file.path)))?;
-            let dest = game_dir.join(&relative);
+            let dest = mlc_store::target_respecting_disabled(&game_dir.join(&relative));
             if !dest.starts_with(game_dir) {
                 return Err(ModpackError::Invalid(format!("unsafe file path: {}", file.path)));
             }
@@ -485,7 +485,7 @@ impl Modpack {
                 };
                 let relative = safe_relative(stripped)
                     .ok_or_else(|| ModpackError::Invalid(format!("unsafe archive entry: {name}")))?;
-                let target = game_dir.join(&relative);
+                let target = mlc_store::target_respecting_disabled(&game_dir.join(&relative));
                 if !target.starts_with(game_dir) {
                     return Err(ModpackError::Invalid(format!("unsafe archive entry: {name}")));
                 }
@@ -745,6 +745,48 @@ mod tests {
             .unwrap();
         assert_eq!(downloaded, (0, length as u64));
         assert!(seen.iter().any(|event| matches!(event, PackEvent::Installed { .. })));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn updates_files_the_user_disabled() {
+        use std::io::Read;
+        use std::net::TcpListener;
+
+        let body = b"new jar".to_vec();
+        let expected = body.clone();
+        let sha1 = mlc_store::sha1_bytes(&body);
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let length = body.len();
+        let server = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            let mut head = [0_u8; 4096];
+            let _ = socket.read(&mut head);
+            let response = format!("HTTP/1.1 200 OK\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n");
+            std::io::Write::write_all(&mut socket, response.as_bytes()).unwrap();
+            std::io::Write::write_all(&mut socket, &body).unwrap();
+        });
+
+        let dir = std::env::temp_dir().join(format!("mlc-modpack-disabled-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let index = index_json(
+            &format!(
+                r#"{{"path":"mods/a.jar","hashes":{{"sha1":"{sha1}"}},
+                    "downloads":["http://{address}/a.jar"],"fileSize":{length}}}"#
+            ),
+            r#""minecraft":"1.20.1""#,
+        );
+        let path = build_pack(&dir, &index);
+        let pack = Modpack::open(&path).unwrap();
+        let game_dir = dir.join("game");
+        fs::create_dir_all(game_dir.join("mods")).unwrap();
+        fs::write(game_dir.join("mods/a.jar.disabled"), b"old").unwrap();
+        let http = Http::new().unwrap();
+        pack.install(&http, &game_dir, &mut |_| {}).unwrap();
+        server.join().unwrap();
+        assert_eq!(fs::read(game_dir.join("mods/a.jar.disabled")).unwrap(), expected);
+        assert!(!game_dir.join("mods/a.jar").exists());
         fs::remove_dir_all(&dir).unwrap();
     }
 }

@@ -73,6 +73,12 @@ impl RootLayout {
         self.assets_dir().join("indexes").join(format!("{id}.json"))
     }
 
+    /// Pre-1.7 indexes are virtual: the game reads a plain tree of asset names
+    /// instead of the hashed object store.
+    pub fn assets_virtual_dir(&self, id: &str) -> PathBuf {
+        self.assets_dir().join("virtual").join(id)
+    }
+
     pub fn asset_object(&self, hash: &str) -> PathBuf {
         let prefix = hash.get(..2).unwrap_or("00");
         self.assets_dir().join("objects").join(prefix).join(hash)
@@ -185,6 +191,24 @@ pub fn safe_relative(name: &str) -> Option<PathBuf> {
     if out.as_os_str().is_empty() { None } else { Some(out) }
 }
 
+/// Where a file should be written when the user may have switched it off.
+///
+/// `mods/example.jar.disabled` wins over `mods/example.jar` as long as the
+/// enabled file is missing, so downloads and pack updates keep the toggle.
+pub fn target_respecting_disabled(path: &Path) -> PathBuf {
+    if path.is_file() {
+        return path.to_path_buf();
+    }
+    let mut name = path.as_os_str().to_os_string();
+    name.push(".disabled");
+    let disabled = PathBuf::from(name);
+    if disabled.is_file() {
+        disabled
+    } else {
+        path.to_path_buf()
+    }
+}
+
 /// Extract a natives jar into `dest`, skipping excluded prefixes.
 pub fn extract_natives(jar: &Path, dest: &Path, excludes: &[String]) -> Result<usize, StoreError> {
     let file = File::open(jar).map_err(|error| io_err(jar, error))?;
@@ -241,6 +265,23 @@ mod tests {
             Verify::Sha1Mismatch { .. }
         ));
         assert_eq!(verify_file(&dir.join("missing"), None, None), Verify::Missing);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn keeps_a_disabled_file_as_the_target() {
+        let dir = std::env::temp_dir().join(format!("mlc-disabled-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("mods")).unwrap();
+        let enabled = dir.join("mods/a.jar");
+        assert_eq!(target_respecting_disabled(&enabled), enabled);
+        fs::write(dir.join("mods/a.jar.disabled"), b"off").unwrap();
+        assert_eq!(
+            target_respecting_disabled(&enabled),
+            dir.join("mods/a.jar.disabled")
+        );
+        fs::write(&enabled, b"on").unwrap();
+        assert_eq!(target_respecting_disabled(&enabled), enabled);
         fs::remove_dir_all(&dir).unwrap();
     }
 
