@@ -4,6 +4,7 @@ import {
   api,
   events,
   formatBytes,
+  formatSpeed,
   type InstallEvent,
   type LoaderKind,
   type LoaderView,
@@ -12,6 +13,8 @@ import {
 } from "../api";
 import Icon from "../components/Icon.vue";
 import { t } from "../i18n";
+import { maybePromptJava } from "../javaPrompt";
+import { useTransfer } from "../progress";
 
 const props = defineProps<{ installed: string[] }>();
 const emit = defineEmits<{ installed: []; console: [name: string] }>();
@@ -28,6 +31,7 @@ const withAssets = ref(true);
 const installing = ref(false);
 const stage = ref<InstallEvent | null>(null);
 const progress = ref(0);
+const { speed, track, reset: resetTransfer } = useTransfer();
 const result = ref<string | null>(null);
 const installError = ref<string | null>(null);
 
@@ -161,7 +165,8 @@ async function start() {
       loaderKind.value === "vanilla" ? null : loaderVersion.value,
     );
   } catch (cause) {
-    installError.value = String(cause);
+    const message = String(cause);
+    if (!maybePromptJava(message, () => void start())) installError.value = message;
     installing.value = false;
   }
 }
@@ -173,6 +178,7 @@ onMounted(async () => {
       events.onInstallStart((payload) => {
         stage.value = null;
         progress.value = 0;
+        resetTransfer();
         result.value = null;
         installError.value = null;
         installing.value = true;
@@ -185,6 +191,7 @@ onMounted(async () => {
         stage.value = event;
         const total = event.bytes_total && event.bytes_total > 0 ? event.bytes_total : event.total;
         const done = event.bytes_total && event.bytes_total > 0 ? event.bytes : event.done;
+        track(done, total || null);
         if (total > 0) progress.value = Math.min(100, (done / total) * 100);
       }),
     () =>
@@ -374,6 +381,7 @@ onUnmounted(() => unlisteners.forEach((unlisten) => unlisten()));
           <div class="bar"><div class="fill" :style="{ width: `${progress}%` }" /></div>
           <div class="progress-foot mono">
             <span>{{ stage ? formatBytes(stage.bytes) : "0 B" }}</span>
+            <span v-if="speed" class="speed">{{ formatSpeed(speed) }}</span>
             <span>{{ Math.round(progress) }}%</span>
           </div>
         </div>
@@ -776,6 +784,10 @@ onUnmounted(() => unlisteners.forEach((unlisten) => unlisten()));
   justify-content: space-between;
   font-size: 10.5px;
   color: var(--muted-2);
+}
+
+.progress-foot .speed {
+  color: var(--text);
 }
 
 .placeholder {

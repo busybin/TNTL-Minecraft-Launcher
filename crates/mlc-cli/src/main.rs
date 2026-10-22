@@ -77,6 +77,9 @@ enum Command {
         /// Instance name for the install.
         #[arg(long)]
         name: Option<String>,
+        /// Ordering: relevance, downloads, follows, newest or updated.
+        #[arg(long, default_value = "downloads", value_name = "SORT")]
+        sort: String,
         #[arg(long, default_value_t = 15)]
         limit: usize,
     },
@@ -285,6 +288,9 @@ enum Command {
         loader: Option<String>,
         #[arg(long, default_value = "mod", value_name = "KIND")]
         kind: String,
+        /// Ordering: relevance, downloads, follows, newest or updated.
+        #[arg(long, default_value = "relevance", value_name = "SORT")]
+        sort: String,
         #[arg(long, default_value_t = 20)]
         limit: u32,
         #[arg(long, default_value_t = 0)]
@@ -473,8 +479,9 @@ fn run(cli: Cli) -> Result<i32> {
             query,
             install,
             name,
+            sort,
             limit,
-        } => cmd_packs(&launcher, query.as_deref(), install.as_deref(), name, limit),
+        } => cmd_packs(&launcher, query.as_deref(), install.as_deref(), name, &sort, limit),
         Command::Ftb {
             query,
             pack,
@@ -562,6 +569,7 @@ fn run(cli: Cli) -> Result<i32> {
             version,
             loader,
             kind,
+            sort,
             limit,
             offset,
             json,
@@ -573,6 +581,7 @@ fn run(cli: Cli) -> Result<i32> {
                 version: version.as_deref(),
                 loader: loader.as_deref(),
                 kind: &kind,
+                sort: &sort,
                 limit,
                 offset,
                 json,
@@ -757,6 +766,7 @@ fn cmd_packs(
     query: Option<&str>,
     install: Option<&str>,
     name: Option<String>,
+    sort: &str,
     limit: usize,
 ) -> Result<i32> {
     if let Some(project) = install {
@@ -777,7 +787,7 @@ fn cmd_packs(
         );
         return Ok(0);
     }
-    let page = launcher.search_modpacks(query.unwrap_or(""), limit as u32, 0)?;
+    let page = launcher.search_modpacks(query.unwrap_or(""), sort, limit as u32, 0)?;
     for hit in &page.hits {
         println!("{:<40} {:<12} {}", hit.title, hit.project_id, hit.downloads);
     }
@@ -1662,6 +1672,7 @@ struct SearchArgs<'a> {
     version: Option<&'a str>,
     loader: Option<&'a str>,
     kind: &'a str,
+    sort: &'a str,
     limit: u32,
     offset: u32,
     json: bool,
@@ -1676,7 +1687,7 @@ fn cmd_search(launcher: &Launcher, args: SearchArgs<'_>) -> Result<i32> {
     })?;
     let (game, loader, hits, total) = match args.instance {
         Some(name) => {
-            let page = launcher.search_projects(name, kind, args.query, args.limit, args.offset)?;
+            let page = launcher.search_projects(name, kind, args.query, args.sort, args.limit, args.offset)?;
             (page.game_version, page.loader, page.hits, page.total_hits)
         }
         None => {
@@ -1690,7 +1701,9 @@ fn cmd_search(launcher: &Launcher, args: SearchArgs<'_>) -> Result<i32> {
                 Filter::any_loader(game)
             };
             let http = mlc_source::Http::new()?;
-            let page = Modrinth::new(&http).search(args.query, &filter, kind, args.limit, args.offset)?;
+            let index = mlc_modrinth::SearchIndex::from_key(args.sort)
+                .with_context(|| format!("unknown sort order {}", args.sort))?;
+            let page = Modrinth::new(&http).search(args.query, &filter, kind, index, args.limit, args.offset)?;
             (game.to_string(), loader.to_string(), page.hits, page.total_hits)
         }
     };
@@ -1858,6 +1871,7 @@ fn cmd_pack(launcher: &Launcher, instance: &str, apply: bool, version: Option<St
                     println!("copied {entries} file(s) from {prefix}/");
                 }
                 PackEvent::Downloading { .. } => {}
+                PackEvent::Archive { .. } => {}
             },
         )?;
         if json {
@@ -1938,6 +1952,7 @@ fn cmd_modpack(launcher: &Launcher, path: &Path, name: Option<String>, json: boo
                 println!("copied {entries} file(s) from {prefix}/");
             }
             PackEvent::Downloading { .. } => {}
+            PackEvent::Archive { .. } => {}
         },
     )?;
     if json {

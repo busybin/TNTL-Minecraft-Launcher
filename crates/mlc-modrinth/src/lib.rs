@@ -63,6 +63,41 @@ impl Filter {
     }
 }
 
+/// Ordering of a search page, mirroring Modrinth's `index` query parameter.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SearchIndex {
+    #[default]
+    Relevance,
+    Downloads,
+    Follows,
+    Newest,
+    Updated,
+}
+
+impl SearchIndex {
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Relevance => "relevance",
+            Self::Downloads => "downloads",
+            Self::Follows => "follows",
+            Self::Newest => "newest",
+            Self::Updated => "updated",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<Self> {
+        match key.trim().to_ascii_lowercase().as_str() {
+            "relevance" => Some(Self::Relevance),
+            "downloads" => Some(Self::Downloads),
+            "follows" => Some(Self::Follows),
+            "newest" | "new" => Some(Self::Newest),
+            "updated" => Some(Self::Updated),
+            _ => None,
+        }
+    }
+}
+
 /// Kinds of Modrinth projects this launcher installs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -305,10 +340,11 @@ impl<'a> Modrinth<'a> {
         query: &str,
         filter: &Filter,
         kind: ProjectKind,
+        index: SearchIndex,
         limit: u32,
         offset: u32,
     ) -> Result<SearchPage, ModrinthError> {
-        let url = search_url(query, filter, kind, limit, offset);
+        let url = search_url(query, filter, kind, index, limit, offset);
         let body = self.http.get_bytes(&url, 8 * 1024 * 1024)?;
         serde_json::from_slice(&body).map_err(|source| decode_error(&url, source))
     }
@@ -381,14 +417,21 @@ impl<'a> Modrinth<'a> {
 
     /// Modrinth modpacks matching `query`, most downloaded first. No game
     /// version or loader filter: the pack itself decides what it needs.
-    pub fn search_packs(&self, query: &str, limit: u32, offset: u32) -> Result<SearchPage, ModrinthError> {
+    pub fn search_packs(
+        &self,
+        query: &str,
+        index: SearchIndex,
+        limit: u32,
+        offset: u32,
+    ) -> Result<SearchPage, ModrinthError> {
         let facets = serde_json::json!([["project_type:modpack"]]).to_string();
         let url = format!(
-            "{}/search?query={}&limit={}&offset={}&index=downloads&facets={}",
+            "{}/search?query={}&limit={}&offset={}&index={}&facets={}",
             endpoints::MODRINTH_API,
             encode(query),
             limit.min(100),
             offset,
+            index.key(),
             encode(&facets),
         );
         self.get_json(&url)
@@ -754,7 +797,7 @@ fn validate_filename(name: &str, kind: ProjectKind) -> Result<(), ModrinthError>
     Ok(())
 }
 
-fn search_url(query: &str, filter: &Filter, kind: ProjectKind, limit: u32, offset: u32) -> String {
+fn search_url(query: &str, filter: &Filter, kind: ProjectKind, index: SearchIndex, limit: u32, offset: u32) -> String {
     let mut facets = vec![
         vec![format!("project_type:{}", kind.key())],
         vec![format!("versions:{}", filter.game_version)],
@@ -769,11 +812,12 @@ fn search_url(query: &str, filter: &Filter, kind: ProjectKind, limit: u32, offse
         ]);
     }
     format!(
-        "{}/search?query={}&limit={}&offset={}&index=relevance&facets={}",
+        "{}/search?query={}&limit={}&offset={}&index={}&facets={}",
         endpoints::MODRINTH_API,
         encode(query),
         limit.min(100),
         offset,
+        index.key(),
         encode(&serde_json::to_string(&facets).unwrap_or_else(|_| "[]".to_string())),
     )
 }
@@ -824,7 +868,14 @@ mod tests {
 
     #[test]
     fn builds_search_facets() {
-        let url = search_url("jei", &Filter::new("1.20.1", "fabric"), ProjectKind::Mod, 20, 0);
+        let url = search_url(
+            "jei",
+            &Filter::new("1.20.1", "fabric"),
+            ProjectKind::Mod,
+            SearchIndex::Relevance,
+            20,
+            0,
+        );
         let facets = url.split("facets=").nth(1).unwrap();
         let decoded = facets
             .replace("%5B", "[")

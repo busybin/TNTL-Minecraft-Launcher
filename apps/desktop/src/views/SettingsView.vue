@@ -13,7 +13,9 @@ import {
   type UnlistenFn,
 } from "../api";
 import Icon from "../components/Icon.vue";
+import TransferBar from "../components/TransferBar.vue";
 import { LOCALES, locale, setLocale, t } from "../i18n";
+import { useTransfer } from "../progress";
 
 const props = defineProps<{
   root: string;
@@ -130,6 +132,13 @@ const selectedOffer = ref<string | null>(null);
 const installingJava = ref(false);
 const javaStage = ref<RuntimeProgress | null>(null);
 const javaPercent = ref(0);
+const {
+  bytes: javaBytes,
+  total: javaTotal,
+  speed: javaSpeed,
+  track: trackJava,
+  reset: resetJava,
+} = useTransfer();
 const javaResult = ref<string | null>(null);
 const javaError = ref<string | null>(null);
 
@@ -155,6 +164,7 @@ async function installJava() {
   javaResult.value = null;
   javaPercent.value = 0;
   javaStage.value = null;
+  resetJava();
   try {
     const runtime = await api.installJava(selectedOffer.value);
     javaResult.value = runtime.skipped
@@ -175,10 +185,14 @@ onMounted(async () => {
     unlisteners.push(
       await events.onJavaProgress((event) => {
         javaStage.value = event;
-        if (event.stage === "downloading" && event.total) {
-          javaPercent.value = Math.min(100, (event.done / event.total) * 100);
+        if (event.stage === "downloading") {
+          trackJava(event.done, event.total);
+          if (event.total) javaPercent.value = Math.min(100, (event.done / event.total) * 100);
         }
-        if (event.stage === "manifest") javaPercent.value = 0;
+        if (event.stage === "manifest") {
+          resetJava();
+          javaPercent.value = 0;
+        }
         if (event.stage === "installed") javaPercent.value = 100;
       }),
     );
@@ -492,23 +506,19 @@ async function copyRoot() {
           </button>
         </div>
         <p v-if="offerError" class="error">{{ offerError }}</p>
-        <div v-if="installingJava" class="progress-block">
-          <div class="progress-head">
-            <span>
-              {{
-                javaStage?.stage === "manifest"
-                  ? t("settings.javaReading", { component: selectedOfferInfo?.component ?? "" })
-                  : t("settings.javaDownloading")
-              }}
-            </span>
-            <span class="mono">{{ Math.round(javaPercent) }}%</span>
-          </div>
-          <div class="bar"><div class="fill" :style="{ width: `${javaPercent}%` }" /></div>
-          <div class="progress-foot mono">
-            <span>{{ javaStage && "path" in javaStage ? javaStage.path : "" }}</span>
-            <span v-if="javaStage && 'bytes' in javaStage">{{ formatBytes(javaStage.bytes) }}</span>
-          </div>
-        </div>
+        <TransferBar
+          v-if="installingJava"
+          :label="
+            javaStage?.stage === 'manifest'
+              ? t('settings.javaReading', { component: selectedOfferInfo?.component ?? '' })
+              : t('settings.javaDownloading')
+          "
+          :done="javaBytes"
+          :total="javaTotal"
+          :speed="javaSpeed"
+          :detail="javaStage && 'path' in javaStage ? javaStage.path : ''"
+          :indeterminate="javaStage?.stage === 'manifest'"
+        />
         <p v-if="javaResult" class="ok banner"><Icon name="check" :size="14" />{{ javaResult }}</p>
         <p v-if="javaError" class="error">{{ javaError }}</p>
       </div>

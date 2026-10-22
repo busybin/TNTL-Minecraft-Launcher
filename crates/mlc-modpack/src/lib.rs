@@ -165,10 +165,21 @@ impl PackFile {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "stage", rename_all = "snake_case")]
 pub enum PackEvent {
+    /// The `.mrpack` archive itself is coming down, before its index is read.
+    Archive {
+        done: u64,
+        total: Option<u64>,
+    },
     Downloading {
         path: String,
         done: u64,
         total: Option<u64>,
+        /// Files finished so far, and how many the pack ships.
+        files_done: usize,
+        files_total: usize,
+        /// Bytes over the whole pack, so the UI can draw one bar.
+        bytes_done: u64,
+        bytes_total: u64,
     },
     Installed {
         path: String,
@@ -397,7 +408,11 @@ impl Modpack {
     ) -> Result<PackReport, ModpackError> {
         fs::create_dir_all(game_dir).map_err(|error| io_error(game_dir, error))?;
         let mut report = PackReport::default();
-        for file in self.client_files() {
+        let files: Vec<&PackFile> = self.client_files().collect();
+        let files_total = files.len();
+        let bytes_total: u64 = files.iter().map(|file| file.file_size).sum();
+        let mut bytes_done = 0_u64;
+        for (files_done, file) in files.into_iter().enumerate() {
             let relative = safe_relative(&file.path)
                 .ok_or_else(|| ModpackError::Invalid(format!("unsafe file path: {}", file.path)))?;
             let dest = game_dir.join(&relative);
@@ -416,15 +431,21 @@ impl Modpack {
                 request = request.with_size(file.file_size);
             }
             let total = (file.file_size > 0).then_some(file.file_size);
+            let base = bytes_done;
             let mut sink = |done: u64| {
                 progress(PackEvent::Downloading {
                     path: file.path.clone(),
                     done,
                     total,
+                    files_done,
+                    files_total,
+                    bytes_done: base + done.min(file.file_size),
+                    bytes_total,
                 });
             };
             let outcome = http.download(&request, &mut sink)?;
             report.files += 1;
+            bytes_done += file.file_size;
             if matches!(outcome, DownloadOutcome::AlreadyValid) {
                 report.skipped += 1;
                 progress(PackEvent::Skipped {
@@ -661,6 +682,69 @@ mod tests {
         assert_eq!(fs::read(target.join("mods/example.jar")).unwrap(), b"jar");
         assert!(target.join("config/options.txt").exists());
         assert!(!target.join("logs").exists());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn reports_overall_bytes_and_file_counts() {
+        use std::io::Read;
+        use std::net::TcpListener;
+
+        let body = vec![7_u8; 256 * 1024];
+        let sha1 = mlc_store::sha1_bytes(&body);
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let length = body.len();
+        let server = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            let mut head = [0_u8; 4096];
+            let _ = socket.read(&mut head);
+            let response = format!("HTTP/1.1 200 OK\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n");
+            std::io::Write::write_all(&mut socket, response.as_bytes()).unwrap();
+            std::io::Write::write_all(&mut socket, &body).unwrap();
+        });
+
+        let dir = std::env::temp_dir().join(format!("mlc-modpack-bytes-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let index = index_json(
+            &format!(
+                r#"{{"path":"mods/a.jar","hashes":{{"sha1":"{sha1}"}},
+                    "downloads":["http://{address}/a.jar"],"fileSize":{length}}}"#
+            ),
+            r#""minecraft":"1.20.1""#,
+        );
+        let path = build_pack(&dir, &index);
+        let pack = Modpack::open(&path).unwrap();
+        let game_dir = dir.join("game");
+        let http = Http::new().unwrap();
+        let mut seen = Vec::new();
+        pack.install(&http, &game_dir, &mut |event| seen.push(event)).unwrap();
+        server.join().unwrap();
+        let last = seen
+            .iter()
+            .rev()
+            .find_map(|event| match event {
+                PackEvent::Downloading {
+                    files_total,
+                    bytes_total,
+                    ..
+                } => Some((*files_total, *bytes_total)),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(last, (1, length as u64));
+        let downloaded = seen
+            .iter()
+            .rev()
+            .find_map(|event| match event {
+                PackEvent::Downloading {
+                    files_done, bytes_done, ..
+                } => Some((*files_done, *bytes_done)),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(downloaded, (0, length as u64));
+        assert!(seen.iter().any(|event| matches!(event, PackEvent::Installed { .. })));
         fs::remove_dir_all(&dir).unwrap();
     }
 }

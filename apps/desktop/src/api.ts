@@ -429,10 +429,23 @@ export interface InstallDone {
 }
 
 export type PackProgress =
-  | { stage: "downloading"; path: string; done: number; total: number | null }
+  | { stage: "archive"; done: number; total: number | null }
+  | {
+      stage: "downloading";
+      path: string;
+      done: number;
+      total: number | null;
+      files_done: number;
+      files_total: number;
+      bytes_done: number;
+      bytes_total: number;
+    }
   | { stage: "installed"; path: string; bytes: number }
   | { stage: "skipped"; path: string }
   | { stage: "extracting"; prefix: string; entries: number };
+
+/** Modrinth search order. */
+export type SearchIndex = "relevance" | "downloads" | "follows" | "newest" | "updated";
 
 export interface PackReport {
   files: number;
@@ -497,6 +510,7 @@ export const api = {
     invoke<void>("create_instance", { name, versionId, username, maxMemoryMb }),
   loadInstance: (name: string) => invoke<InstanceConfig>("load_instance", { name }),
   saveInstance: (instance: InstanceConfig) => invoke<void>("save_instance", { instance }),
+  clearInstanceJava: (name: string) => invoke<void>("clear_instance_java", { name }),
   deleteInstance: (name: string) => invoke<void>("delete_instance", { name }),
   renameInstance: (name: string, newName: string) => invoke<string>("rename_instance", { name, newName }),
   duplicateInstance: (name: string, newName: string) =>
@@ -555,10 +569,10 @@ export const api = {
   listMods: (name: string) => invoke<ModInfo[]>("list_mods", { name }),
   setModEnabled: (name: string, file: string, enabled: boolean) =>
     invoke<ModInfo[]>("set_mod_enabled", { name, file, enabled }),
-  searchMods: (instance: string, query: string, limit: number, offset: number) =>
-    invoke<ModSearchPage>("search_mods", { instance, query, limit, offset }),
-  searchProjects: (instance: string, kind: ProjectKind, query: string, limit: number, offset: number) =>
-    invoke<ModSearchPage>("search_projects", { instance, kind, query, limit, offset }),
+  searchMods: (instance: string, query: string, sort: SearchIndex, limit: number, offset: number) =>
+    invoke<ModSearchPage>("search_mods", { instance, query, sort, limit, offset }),
+  searchProjects: (instance: string, kind: ProjectKind, query: string, sort: SearchIndex, limit: number, offset: number) =>
+    invoke<ModSearchPage>("search_projects", { instance, kind, query, sort, limit, offset }),
   installProjects: (instance: string, kind: ProjectKind, projects: string[]) =>
     invoke<InstalledMod[]>("install_projects", { instance, kind, projects }),
   listContent: (name: string, kind: ProjectKind) =>
@@ -579,8 +593,8 @@ export const api = {
   installModpack: (path: string, instanceName: string | null) =>
     invoke<ModpackReport>("install_modpack", { path, instanceName }),
   modpackInfo: (path: string) => invoke<ModpackInfo>("modpack_info", { path }),
-  searchModpacks: (query: string, limit: number, offset: number) =>
-    invoke<PackPage>("search_modpacks", { query, limit, offset }),
+  searchModpacks: (query: string, sort: SearchIndex, limit: number, offset: number) =>
+    invoke<PackPage>("search_modpacks", { query, sort, limit, offset }),
   installModpackProject: (project: string, instanceName: string | null) =>
     invoke<ModpackReport>("install_modpack_project", { project, instanceName }),
   searchFtbPacks: (query: string, limit: number) =>
@@ -644,6 +658,12 @@ export function formatBytes(bytes: number): string {
   const units = ["B", "KiB", "MiB", "GiB"];
   const index = Math.min(units.length - 1, Math.floor(Math.log(bytes) / Math.log(1024)));
   return `${(bytes / 1024 ** index).toFixed(index === 0 ? 0 : 1)} ${units[index]}`;
+}
+
+/// Transfer rate, e.g. `8.4 MiB/s`.
+export function formatSpeed(bytesPerSecond: number): string {
+  if (!Number.isFinite(bytesPerSecond) || bytesPerSecond <= 0) return "";
+  return `${formatBytes(bytesPerSecond)}/s`;
 }
 
 /// Compact play time: `3h 12m`, `12m`, `40s`.

@@ -11,7 +11,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 use mlc_modpack::{PackEvent, PackLoader, PackReport};
 use mlc_source::{DownloadOutcome, DownloadRequest, Http, SourceError, endpoints};
@@ -242,11 +242,18 @@ impl Ftb {
             source,
         })?;
         let files: Vec<&PackFile> = version.client_files().collect();
+        let files_total = files.len();
+        let bytes_total: u64 = files.iter().map(|file| file.size).sum();
         let workers = concurrency.clamp(1, 32).min(files.len().max(1));
         let next = AtomicUsize::new(0);
         let downloaded = AtomicUsize::new(0);
         let skipped = AtomicUsize::new(0);
         let bytes = AtomicUsize::new(0);
+        let files_done = AtomicUsize::new(0);
+        let bytes_done = AtomicU64::new(0);
+        // Per-file progress of the downloads still running, so the pack bar
+        // moves smoothly while several files arrive at once.
+        let inflight: Mutex<HashMap<String, u64>> = Mutex::new(HashMap::new());
         let failure: Mutex<Option<FtbError>> = Mutex::new(None);
 
         std::thread::scope(|scope| {
@@ -280,17 +287,36 @@ impl Ftb {
                         }
                         let total = (file.size > 0).then_some(file.size);
                         let mut last_done = 0u64;
-                        let mut sink = |done: u64| {
-                            if done == 0 || done.saturating_sub(last_done) >= 256 * 1024 {
-                                last_done = done;
-                                progress(PackEvent::Downloading {
-                                    path: file.path.clone(),
-                                    done,
-                                    total,
-                                });
-                            }
+                        let result = {
+                            let mut sink = |done: u64| {
+                                if done == 0 || done.saturating_sub(last_done) >= 256 * 1024 {
+                                    last_done = done;
+                                    let overall = {
+                                        let mut map = inflight.lock().unwrap_or_else(|poison| poison.into_inner());
+                                        map.insert(file.path.clone(), done.min(file.size));
+                                        bytes_done.load(Ordering::Relaxed) + map.values().copied().sum::<u64>()
+                                    };
+                                    progress(PackEvent::Downloading {
+                                        path: file.path.clone(),
+                                        done,
+                                        total,
+                                        files_done: files_done.load(Ordering::Relaxed),
+                                        files_total,
+                                        bytes_done: overall.min(bytes_total),
+                                        bytes_total,
+                                    });
+                                }
+                            };
+                            self.http.download(&request, &mut sink)
                         };
-                        let result = self.http.download(&request, &mut sink);
+                        if result.is_ok() {
+                            inflight
+                                .lock()
+                                .unwrap_or_else(|poison| poison.into_inner())
+                                .remove(&file.path);
+                            bytes_done.fetch_add(file.size, Ordering::Relaxed);
+                            files_done.fetch_add(1, Ordering::Relaxed);
+                        }
                         match result {
                             Ok(DownloadOutcome::AlreadyValid) => {
                                 skipped.fetch_add(1, Ordering::Relaxed);

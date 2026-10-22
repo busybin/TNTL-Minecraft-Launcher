@@ -7,10 +7,13 @@ import {
   type ModProgress,
   type ModSearchHit,
   type ProjectKind,
+  type SearchIndex,
   type UnlistenFn,
 } from "../api";
 import Icon from "../components/Icon.vue";
+import TransferBar from "../components/TransferBar.vue";
 import { t } from "../i18n";
+import { useTransfer } from "../progress";
 
 const props = defineProps<{ instance: string; kind?: ProjectKind }>();
 const emit = defineEmits<{ close: []; installed: [] }>();
@@ -23,11 +26,22 @@ const total = ref(0);
 const game = ref("");
 const loader = ref("");
 const kind = ref<ProjectKind>(props.kind ?? "mod");
+const sort = ref<SearchIndex>("relevance");
+const SORTS: SearchIndex[] = ["relevance", "downloads", "follows", "newest", "updated"];
 const searching = ref(false);
 const loadingMore = ref(false);
 const installing = ref<string | null>(null);
+const activeTitle = ref("");
+const activeFile = ref("");
 const status = ref<string | null>(null);
 const error = ref<string | null>(null);
+const {
+  bytes: transferBytes,
+  total: transferTotal,
+  speed: transferSpeed,
+  track: trackTransfer,
+  reset: resetTransfer,
+} = useTransfer();
 let unlisten: UnlistenFn | null = null;
 
 onMounted(async () => {
@@ -46,7 +60,7 @@ async function search(more: boolean) {
   }
   error.value = null;
   try {
-    const page = await api.searchProjects(props.instance, kind.value, query.value.trim(), 20, offset);
+    const page = await api.searchProjects(props.instance, kind.value, query.value.trim(), sort.value, 20, offset);
     game.value = page.game_version;
     loader.value = page.loader;
     total.value = page.total_hits;
@@ -67,15 +81,28 @@ function pickKind(next: ProjectKind) {
   void search(false);
 }
 
+function pickSort(next: SearchIndex) {
+  if (sort.value === next || searching.value) return;
+  sort.value = next;
+  hits.value = [];
+  total.value = 0;
+  void search(false);
+}
+
 function onProgress(event: ModProgress) {
   switch (event.stage) {
     case "resolving":
+      activeTitle.value = event.project;
+      resetTransfer();
       status.value = t("modrinth.resolving", { name: event.project });
       break;
     case "downloading": {
       const size = event.total
         ? `${formatBytes(event.done)} / ${formatBytes(event.total)}`
         : formatBytes(event.done);
+      activeTitle.value = event.project;
+      activeFile.value = event.file;
+      trackTransfer(event.done, event.total);
       status.value = t("modrinth.progress", { name: event.project, size });
       break;
     }
@@ -93,6 +120,9 @@ function onProgress(event: ModProgress) {
 async function install(hit: ModSearchHit) {
   installing.value = hit.slug;
   error.value = null;
+  activeTitle.value = hit.title;
+  activeFile.value = "";
+  resetTransfer();
   status.value = t("modrinth.preparing", { name: hit.title });
   try {
     const mods = await api.installProjects(props.instance, kind.value, [hit.project_id]);
@@ -151,6 +181,15 @@ function formatDownloads(value: number): string {
           :placeholder="t('modrinth.searchPlaceholder')"
           :disabled="searching || installing !== null"
         />
+        <select
+          class="sort mono"
+          :value="sort"
+          :disabled="searching || installing !== null"
+          :title="t('modrinth.sortBy')"
+          @change="pickSort(($event.target as HTMLSelectElement).value as SearchIndex)"
+        >
+          <option v-for="key in SORTS" :key="key" :value="key">{{ t(`modrinth.sort.${key}`) }}</option>
+        </select>
         <button class="ghost" type="submit" :disabled="searching || installing !== null">
           {{ searching ? t("modrinth.searching") : t("modrinth.search") }}
         </button>
@@ -190,6 +229,15 @@ function formatDownloads(value: number): string {
           {{ loadingMore ? t("modrinth.loadingMore") : t("modrinth.loadMore") }}
         </button>
       </div>
+
+      <TransferBar
+        v-if="installing"
+        :label="activeTitle ? t('modrinth.installingName', { name: activeTitle }) : t('modrinth.installing')"
+        :done="transferBytes"
+        :total="transferTotal"
+        :speed="transferSpeed"
+        :detail="activeFile"
+      />
 
       <footer>
         <span v-if="status" class="status">{{ status }}</span>
@@ -308,6 +356,12 @@ header .icon {
   border: 0;
   background: transparent;
   padding: 6px 0;
+}
+
+.search .sort {
+  width: auto;
+  max-width: 130px;
+  font-size: 11.5px;
 }
 
 .results {

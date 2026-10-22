@@ -9,10 +9,14 @@ import {
   type ModpackInfo,
   type PackSummary,
   type PackProgress,
+  type SearchIndex,
   type UnlistenFn,
 } from "../api";
 import Icon from "../components/Icon.vue";
+import TransferBar from "../components/TransferBar.vue";
 import { t } from "../i18n";
+import { maybePromptJava } from "../javaPrompt";
+import { useTransfer } from "../progress";
 
 const emit = defineEmits<{ close: []; installed: [name: string] }>();
 
@@ -25,12 +29,14 @@ const inspecting = ref(false);
 const installing = ref(false);
 const error = ref<string | null>(null);
 const stage = ref<InstallEvent | null>(null);
-const phase = ref<"idle" | "version" | "pack">("idle");
+const phase = ref<"idle" | "archive" | "version" | "pack" | "extract">("idle");
 const packFile = ref<string | null>(null);
 const packDone = ref(0);
-const packBytes = ref(0);
-const packFileTotal = ref<number | null>(null);
+const packFilesTotal = ref(0);
 const packOverrides = ref(0);
+const transfer = useTransfer();
+const stageTransfer = useTransfer();
+let stageName = "";
 
 const unlisteners: UnlistenFn[] = [];
 
@@ -44,6 +50,8 @@ const packError = ref<string | null>(null);
 const browsing = ref(false);
 
 const source = ref<"modrinth" | "ftb">("modrinth");
+const sort = ref<SearchIndex>("downloads");
+const SORTS: SearchIndex[] = ["downloads", "follows", "newest", "updated", "relevance"];
 const ftbPacks = ref<FtbPack[]>([]);
 const ftbLoading = ref(false);
 const ftbError = ref<string | null>(null);
@@ -71,17 +79,13 @@ async function installFtb(pack: FtbPack) {
   if (installing.value) return;
   installing.value = true;
   error.value = null;
-  phase.value = "idle";
-  stage.value = null;
-  packDone.value = 0;
-  packBytes.value = 0;
-  packFileTotal.value = null;
-  packOverrides.value = 0;
+  resetProgress();
   try {
     const report = await api.installFtbPack(pack.id, ftbVersion(pack), name.value.trim() || null);
     emit("installed", report.instance);
   } catch (cause) {
-    error.value = String(cause);
+    const message = String(cause);
+    if (!maybePromptJava(message, () => void installFtb(pack))) error.value = message;
     installing.value = false;
   }
 }
@@ -99,12 +103,30 @@ function versionLabel(pack: FtbPack, id: number): string {
   return `${version.name} · MC ${version.game_version}${loader} · ${version.kind}`;
 }
 
+function resetProgress() {
+  phase.value = "idle";
+  stage.value = null;
+  stageName = "";
+  packFile.value = null;
+  packDone.value = 0;
+  packFilesTotal.value = 0;
+  packOverrides.value = 0;
+  transfer.reset();
+  stageTransfer.reset();
+}
+
+function pickSort(next: SearchIndex) {
+  if (sort.value === next || installing.value) return;
+  sort.value = next;
+  void searchPacks(0);
+}
+
 async function searchPacks(next = 0) {
   browsing.value = true;
   packLoading.value = true;
   packError.value = null;
   try {
-    const page = await api.searchModpacks(query.value, 20, next);
+    const page = await api.searchModpacks(query.value, sort.value, 20, next);
     packs.value = page.hits;
     packTotal.value = page.total_hits;
     packOffset.value = page.offset;
@@ -119,17 +141,13 @@ async function installProject(hit: PackSummary) {
   if (installing.value) return;
   installing.value = true;
   error.value = null;
-  phase.value = "idle";
-  stage.value = null;
-  packDone.value = 0;
-  packBytes.value = 0;
-  packFileTotal.value = null;
-  packOverrides.value = 0;
+  resetProgress();
   try {
     const report = await api.installModpackProject(hit.project_id, name.value.trim() || null);
     emit("installed", report.instance);
   } catch (cause) {
-    error.value = String(cause);
+    const message = String(cause);
+    if (!maybePromptJava(message, () => void installProject(hit))) error.value = message;
     installing.value = false;
   }
 }
@@ -147,26 +165,25 @@ function switchMode(next: "file" | "browse") {
 
 const packCount = computed(() => info.value?.files ?? 0);
 
-const versionPercent = computed(() => {
-  const event = stage.value;
-  if (!event) return 0;
-  const total = event.bytes_total && event.bytes_total > 0 ? event.bytes_total : event.total;
-  const done = event.bytes_total && event.bytes_total > 0 ? event.bytes : event.done;
-  return total > 0 ? Math.min(100, (done / total) * 100) : 0;
-});
+const activeTransfer = computed(() => (phase.value === "version" ? stageTransfer : transfer));
+const percent = computed(() => (phase.value === "idle" ? 0 : activeTransfer.value.percent.value));
+const activeBytes = computed(() => activeTransfer.value.bytes.value);
+const activeTotal = computed(() => activeTransfer.value.total.value);
+const activeSpeed = computed(() => activeTransfer.value.speed.value);
 
-const percent = computed(() => {
+const progressDetail = computed(() => {
+  if (phase.value === "extract") return packFile.value ?? "";
   if (phase.value === "pack") {
-    if (!packCount.value) return 0;
-    const partial = packFileTotal.value ? Math.min(1, packBytes.value / packFileTotal.value) : 0;
-    return Math.min(100, ((packDone.value + partial) / packCount.value) * 100);
+    const total = packFilesTotal.value || packCount.value;
+    return total ? `${packDone.value}/${total}` : (packFile.value ?? "");
   }
-  return versionPercent.value;
+  if (phase.value === "version" && stage.value) return `${stage.value.done}/${stage.value.total}`;
+  return "";
 });
-
-const packIndeterminate = computed(() => installing.value && phase.value === "pack" && !packCount.value);
 
 const phaseLabel = computed(() => {
+  if (phase.value === "extract") return t("modpack.phaseOverrides");
+  if (phase.value === "archive") return t("modpack.phaseArchive");
   if (phase.value === "pack") return t("modpack.phasePack");
   if (phase.value === "version") {
     const stageName = stage.value?.stage;
@@ -213,54 +230,59 @@ async function run() {
   if (!info.value) return;
   installing.value = true;
   error.value = null;
-  phase.value = "idle";
-  stage.value = null;
-  packDone.value = 0;
-  packBytes.value = 0;
-  packFileTotal.value = null;
+  resetProgress();
   try {
     const report = await api.installModpack(target, name.value.trim() || null);
     emit("installed", report.instance);
   } catch (cause) {
-    error.value = String(cause);
+    const message = String(cause);
+    if (!maybePromptJava(message, () => void run())) error.value = message;
     installing.value = false;
   }
 }
 
 function onPack(event: PackProgress) {
-  phase.value = "pack";
   switch (event.stage) {
+    case "archive":
+      phase.value = "archive";
+      transfer.track(event.done, event.total);
+      break;
     case "downloading":
+      phase.value = "pack";
       packFile.value = event.path;
-      packBytes.value = event.done;
-      packFileTotal.value = event.total;
+      packDone.value = event.files_done;
+      packFilesTotal.value = event.files_total;
+      transfer.track(event.bytes_done, event.bytes_total || null);
       break;
     case "installed":
-      packFile.value = event.path;
-      packDone.value += 1;
-      packBytes.value = 0;
-      packFileTotal.value = null;
-      break;
     case "skipped":
+      phase.value = "pack";
       packFile.value = event.path;
-      packDone.value += 1;
-      packBytes.value = 0;
-      packFileTotal.value = null;
+      packDone.value = Math.min(packDone.value + 1, packFilesTotal.value || Number.MAX_SAFE_INTEGER);
       break;
     case "extracting":
+      phase.value = "extract";
       packOverrides.value += event.entries;
-      packFile.value = `${event.prefix}/ · ${event.entries}`;
+      packFile.value = `${event.prefix}/ · ${packOverrides.value}`;
       break;
   }
 }
 
+function onInstall(event: InstallEvent) {
+  if (phase.value === "idle" || phase.value === "archive") phase.value = "version";
+  if (event.stage !== stageName) {
+    stageName = event.stage;
+    stageTransfer.reset();
+  }
+  stage.value = event;
+  const total = event.bytes_total && event.bytes_total > 0 ? event.bytes_total : event.total;
+  const done = event.bytes_total && event.bytes_total > 0 ? event.bytes : event.done;
+  stageTransfer.track(done, total || null);
+}
+
 onMounted(async () => {
   for (const listen of [
-    () =>
-      events.onInstallProgress((event) => {
-        if (phase.value === "idle") phase.value = "version";
-        stage.value = event;
-      }),
+    () => events.onInstallProgress(onInstall),
     () => events.onPackProgress(onPack),
   ]) {
     try {
@@ -326,6 +348,17 @@ onUnmounted(() => {
           >
             {{ packLoading || ftbLoading ? t("modpack.checking") : t("modpack.search") }}
           </button>
+        </div>
+        <div v-if="source === 'modrinth'" class="row sort-row">
+          <span class="hint">{{ t("modrinth.sortBy") }}</span>
+          <select
+            class="mono"
+            :value="sort"
+            :disabled="installing || packLoading"
+            @change="pickSort(($event.target as HTMLSelectElement).value as SearchIndex)"
+          >
+            <option v-for="key in SORTS" :key="key" :value="key">{{ t(`modrinth.sort.${key}`) }}</option>
+          </select>
         </div>
         <p v-if="packError || ftbError" class="error">{{ packError || ftbError }}</p>
 
@@ -393,19 +426,15 @@ onUnmounted(() => {
           <input v-model="name" spellcheck="false" :placeholder="t('modpack.optional')" :disabled="installing" />
         </label>
 
-        <div v-if="installing || percent" class="progress-block">
-          <div class="progress-head">
-            <span>{{ phaseLabel }}</span>
-            <span v-if="!packIndeterminate" class="mono">{{ Math.round(percent) }}%</span>
-          </div>
-          <div class="bar">
-            <div class="fill" :class="{ pulse: packIndeterminate }" :style="packIndeterminate ? undefined : { width: `${percent}%` }" />
-          </div>
-          <div class="progress-foot mono">
-            <span>{{ packFile ?? (stage ? `${stage.done}/${stage.total}` : "") }}</span>
-            <span v-if="phase === 'pack'">{{ packDone }}</span>
-          </div>
-        </div>
+        <TransferBar
+          v-if="installing || percent"
+          :label="phaseLabel"
+          :done="activeBytes"
+          :total="activeTotal"
+          :speed="activeSpeed"
+          :detail="progressDetail"
+          :indeterminate="phase === 'extract'"
+        />
       </div>
 
       <div v-else class="body">
@@ -441,18 +470,15 @@ onUnmounted(() => {
           <input v-model="name" spellcheck="false" :placeholder="t('modpack.optional')" :disabled="installing" />
         </label>
 
-        <div v-if="installing || percent" class="progress-block">
-          <div class="progress-head">
-            <span>{{ phaseLabel }}</span>
-            <span class="mono">{{ Math.round(percent) }}%</span>
-          </div>
-          <div class="bar"><div class="fill" :style="{ width: `${percent}%` }" /></div>
-          <div class="progress-foot mono">
-            <span>{{ packFile ?? (stage ? `${stage.done}/${stage.total}` : "") }}</span>
-            <span v-if="phase === 'pack'">{{ packDone }}/{{ packCount }}</span>
-            <span v-else-if="stage">{{ formatBytes(stage.bytes) }}</span>
-          </div>
-        </div>
+        <TransferBar
+          v-if="installing || percent"
+          :label="phaseLabel"
+          :done="activeBytes"
+          :total="activeTotal"
+          :speed="activeSpeed"
+          :detail="progressDetail"
+          :indeterminate="phase === 'extract'"
+        />
       </div>
 
       <footer>
@@ -672,6 +698,14 @@ header .icon {
 .row {
   display: flex;
   gap: 8px;
+}
+
+.sort-row {
+  align-items: center;
+}
+
+.sort-row select {
+  width: auto;
 }
 
 .row input {

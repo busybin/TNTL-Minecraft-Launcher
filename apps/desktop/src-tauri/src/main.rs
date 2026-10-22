@@ -6,7 +6,7 @@
 use std::path::PathBuf;
 use std::sync::Mutex;
 
-use mlc_app::{InstanceView, InstalledMod, JavaView, Launcher, ModSearchPage, VersionView};
+use mlc_app::{InstalledMod, InstanceView, JavaView, Launcher, ModSearchPage, VersionView};
 use mlc_instance::Instance;
 use mlc_launch::{GameHandle, GameProcess, LaunchOptions};
 use mlc_resolve::{MissingKind, VerifyMode};
@@ -64,9 +64,7 @@ fn state_launcher(state: &State<'_, AppState>) -> Launcher {
 fn ensure_stopped(state: &State<'_, AppState>, name: &str) -> Result<(), String> {
     let running = state.game.lock().unwrap_or_else(|poison| poison.into_inner());
     match running.as_ref() {
-        Some(game) if game.name == name => Err(format!(
-            "instance {name} is running; close the game before editing it"
-        )),
+        Some(game) if game.name == name => Err(format!("instance {name} is running; close the game before editing it")),
         _ => Ok(()),
     }
 }
@@ -132,7 +130,9 @@ async fn install_loader(
         let progress = |event: InstallEvent| {
             let _ = app.emit("install-progress", &event);
         };
-        launcher.install_loader(&name, kind, version.as_deref(), &progress).map_err(message)
+        launcher
+            .install_loader(&name, kind, version.as_deref(), &progress)
+            .map_err(message)
     })
     .await
     .map_err(message)?
@@ -295,6 +295,16 @@ fn save_instance(state: State<'_, AppState>, instance: Instance) -> Result<(), S
     Ok(())
 }
 
+/// Drop the instance's Java override so the launcher picks a matching runtime.
+#[tauri::command]
+fn clear_instance_java(state: State<'_, AppState>, name: String) -> Result<(), String> {
+    ensure_stopped(&state, &name)?;
+    let launcher = state_launcher(&state);
+    let mut instance = launcher.load_instance(&name).map_err(message)?;
+    instance.java = None;
+    launcher.save_instance(&instance).map(|_| ()).map_err(message)
+}
+
 #[tauri::command]
 fn load_instance(state: State<'_, AppState>, name: String) -> Result<Instance, String> {
     state_launcher(&state).load_instance(&name).map_err(message)
@@ -368,13 +378,14 @@ async fn search_mods(
     state: State<'_, AppState>,
     instance: String,
     query: String,
+    sort: String,
     limit: u32,
     offset: u32,
 ) -> Result<ModSearchPage, String> {
     let launcher = state_launcher(&state);
     tauri::async_runtime::spawn_blocking(move || {
         launcher
-            .search_mods(&instance, &query, limit, offset)
+            .search_mods(&instance, &query, &sort, limit, offset)
             .map_err(message)
     })
     .await
@@ -421,11 +432,7 @@ async fn install_missing_deps(
 }
 
 #[tauri::command]
-fn list_content(
-    state: State<'_, AppState>,
-    name: String,
-    kind: String,
-) -> Result<mlc_app::ContentListing, String> {
+fn list_content(state: State<'_, AppState>, name: String, kind: String) -> Result<mlc_app::ContentListing, String> {
     let kind = mlc_app::ProjectKind::from_key(&kind).ok_or_else(|| format!("unknown project kind {kind}"))?;
     state_launcher(&state).content(&name, kind).map_err(message)
 }
@@ -451,6 +458,7 @@ async fn search_projects(
     instance: String,
     kind: String,
     query: String,
+    sort: String,
     limit: u32,
     offset: u32,
 ) -> Result<ModSearchPage, String> {
@@ -458,7 +466,7 @@ async fn search_projects(
     let kind = mlc_app::ProjectKind::from_key(&kind).ok_or_else(|| format!("unknown project kind {kind}"))?;
     tauri::async_runtime::spawn_blocking(move || {
         launcher
-            .search_projects(&instance, kind, &query, limit, offset)
+            .search_projects(&instance, kind, &query, &sort, limit, offset)
             .map_err(message)
     })
     .await
@@ -558,7 +566,8 @@ async fn update_pack(
 }
 
 #[tauri::command]
-fn launch_instance(app: tauri::AppHandle, state: State<'_, AppState>, name: String) -> Result<u32, String> {    let mut running = state.game.lock().unwrap_or_else(|poison| poison.into_inner());
+fn launch_instance(app: tauri::AppHandle, state: State<'_, AppState>, name: String) -> Result<u32, String> {
+    let mut running = state.game.lock().unwrap_or_else(|poison| poison.into_inner());
     if let Some(game) = running.as_ref() {
         return Err(format!("instance {} is already running", game.name));
     }
@@ -571,7 +580,14 @@ fn launch_instance(app: tauri::AppHandle, state: State<'_, AppState>, name: Stri
     if !plan.missing.is_empty() {
         let java_missing = plan.missing.iter().any(|missing| missing.kind == MissingKind::Java);
         if java_missing {
-            return Err("no usable Java runtime found".to_string());
+            let layout = instance.layout(&launcher.root);
+            let required = launcher
+                .load_chain(&layout, &instance.version_id)
+                .map(|chain| launcher.required_java(&chain))
+                .unwrap_or(8);
+            return Err(format!(
+                "no usable Java runtime found; this instance needs Java {required}"
+            ));
         }
         return Err(format!(
             "instance {name} is incomplete; install {} again",
@@ -685,10 +701,7 @@ fn read_instance_log(state: State<'_, AppState>, name: String) -> Result<String,
 }
 
 #[tauri::command]
-fn list_worlds(
-    state: State<'_, AppState>,
-    name: String,
-) -> Result<Vec<mlc_instance::worlds::WorldInfo>, String> {
+fn list_worlds(state: State<'_, AppState>, name: String) -> Result<Vec<mlc_instance::worlds::WorldInfo>, String> {
     state_launcher(&state).worlds(&name).map_err(message)
 }
 
@@ -896,11 +909,9 @@ async fn delete_datapack(
 ) -> Result<Vec<mlc_app::DatapackInfo>, String> {
     ensure_stopped(&state, &name)?;
     let launcher = state_launcher(&state);
-    tauri::async_runtime::spawn_blocking(move || {
-        launcher.delete_datapack(&name, &world, &file).map_err(message)
-    })
-    .await
-    .map_err(message)?
+    tauri::async_runtime::spawn_blocking(move || launcher.delete_datapack(&name, &world, &file).map_err(message))
+        .await
+        .map_err(message)?
 }
 
 /// Background image bytes; empty when none is configured.
@@ -965,11 +976,7 @@ async fn export_archive(
 }
 
 #[tauri::command]
-async fn import_archive(
-    state: State<'_, AppState>,
-    path: String,
-    name: String,
-) -> Result<Instance, String> {
+async fn import_archive(state: State<'_, AppState>, path: String, name: String) -> Result<Instance, String> {
     let launcher = state_launcher(&state);
     tauri::async_runtime::spawn_blocking(move || {
         launcher
@@ -995,7 +1002,9 @@ fn read_crash_report(state: State<'_, AppState>, name: String, file: String) -> 
 
 #[tauri::command]
 fn delete_crash_report(state: State<'_, AppState>, name: String, file: String) -> Result<(), String> {
-    state_launcher(&state).delete_crash_report(&name, &file).map_err(message)
+    state_launcher(&state)
+        .delete_crash_report(&name, &file)
+        .map_err(message)
 }
 
 #[tauri::command]
@@ -1008,9 +1017,7 @@ fn list_screenshots(
 
 #[tauri::command]
 fn read_screenshot(state: State<'_, AppState>, name: String, file: String) -> Result<tauri::ipc::Response, String> {
-    let bytes = state_launcher(&state)
-        .read_screenshot(&name, &file)
-        .map_err(message)?;
+    let bytes = state_launcher(&state).read_screenshot(&name, &file).map_err(message)?;
     Ok(tauri::ipc::Response::new(bytes))
 }
 
@@ -1020,10 +1027,7 @@ fn delete_screenshot(state: State<'_, AppState>, name: String, file: String) -> 
 }
 
 #[tauri::command]
-fn list_servers(
-    state: State<'_, AppState>,
-    name: String,
-) -> Result<Vec<mlc_instance::servers::ServerEntry>, String> {
+fn list_servers(state: State<'_, AppState>, name: String) -> Result<Vec<mlc_instance::servers::ServerEntry>, String> {
     state_launcher(&state).servers(&name).map_err(message)
 }
 
@@ -1053,7 +1057,6 @@ async fn cleanup_instance(state: State<'_, AppState>, name: String) -> Result<ml
         .await
         .map_err(message)?
 }
-
 
 #[tauri::command]
 fn list_accounts(state: State<'_, AppState>) -> Result<mlc_app::AccountsResponse, String> {
@@ -1138,13 +1141,9 @@ async fn set_account_cape(
     cape: Option<String>,
 ) -> Result<mlc_app::AccountView, String> {
     let launcher = state_launcher(&state);
-    tauri::async_runtime::spawn_blocking(move || {
-        launcher
-            .set_account_cape(&id, cape.as_deref())
-            .map_err(message)
-    })
-    .await
-    .map_err(message)?
+    tauri::async_runtime::spawn_blocking(move || launcher.set_account_cape(&id, cape.as_deref()).map_err(message))
+        .await
+        .map_err(message)?
 }
 
 #[tauri::command]
@@ -1169,23 +1168,22 @@ async fn poll_msa_login(
     device_code: String,
 ) -> Result<Option<mlc_app::AccountView>, String> {
     let launcher = state_launcher(&state);
-    tauri::async_runtime::spawn_blocking(move || {
-        launcher.poll_msa_login(&device_code).map_err(message)
-    })
-    .await
-    .map_err(message)?
+    tauri::async_runtime::spawn_blocking(move || launcher.poll_msa_login(&device_code).map_err(message))
+        .await
+        .map_err(message)?
 }
 
 #[tauri::command]
 async fn search_modpacks(
     state: State<'_, AppState>,
     query: String,
+    sort: String,
     limit: u32,
     offset: u32,
 ) -> Result<mlc_app::PackPage, String> {
     let launcher = state_launcher(&state);
     tauri::async_runtime::spawn_blocking(move || {
-        launcher.search_modpacks(&query, limit, offset).map_err(message)
+        launcher.search_modpacks(&query, &sort, limit, offset).map_err(message)
     })
     .await
     .map_err(message)?
@@ -1266,10 +1264,7 @@ async fn install_ftb_pack(
 }
 
 #[tauri::command]
-async fn server_status(
-    host: String,
-    port: u16,
-) -> Result<mlc_status::ServerStatus, String> {
+async fn server_status(host: String, port: u16) -> Result<mlc_status::ServerStatus, String> {
     tauri::async_runtime::spawn_blocking(move || {
         mlc_status::ping(&host, port, std::time::Duration::from_millis(4000)).map_err(message)
     })
@@ -1410,6 +1405,7 @@ fn main() {
             install_java,
             create_instance,
             save_instance,
+            clear_instance_java,
             load_instance,
             delete_instance,
             rename_instance,

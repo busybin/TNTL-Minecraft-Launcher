@@ -21,7 +21,7 @@ use mlc_model::{Environment, MavenName, VersionJson};
 pub use mlc_modpack::{ExportReport, PackEvent, PackReport};
 use mlc_modpack::{Modpack, PackIndex};
 use mlc_modrinth::{Filter, LocalMod, Modrinth, SearchHit};
-pub use mlc_modrinth::{InstallEvent as ModInstallEvent, InstalledMod, ModUpdate, ProjectKind};
+pub use mlc_modrinth::{InstallEvent as ModInstallEvent, InstalledMod, ModUpdate, ProjectKind, SearchIndex};
 use mlc_resolve::{InstanceOptions, LaunchPlan, ResolveInput, VerifyMode, plan as build_plan};
 pub use mlc_runtime::{InstalledRuntime, RuntimeEvent, RuntimeOffer};
 use mlc_source::endpoints;
@@ -767,9 +767,9 @@ impl Launcher {
     }
 
     /// Modrinth modpacks, newest and most downloaded first.
-    pub fn search_modpacks(&self, query: &str, limit: u32, offset: u32) -> Result<PackPage> {
+    pub fn search_modpacks(&self, query: &str, sort: &str, limit: u32, offset: u32) -> Result<PackPage> {
         let http = Http::new()?;
-        let page = Modrinth::new(&http).search_packs(query, limit, offset)?;
+        let page = Modrinth::new(&http).search_packs(query, parse_index(sort)?, limit, offset)?;
         Ok(PackPage {
             hits: page
                 .hits
@@ -816,7 +816,8 @@ impl Launcher {
         if let Some(sha1) = &file.hashes.sha1 {
             request = request.with_sha1(sha1);
         }
-        http.download(&request, &mut |_| {})?;
+        let total = (file.size > 0).then_some(file.size);
+        http.download(&request, &mut |done| pack_progress(PackEvent::Archive { done, total }))?;
         let report = self.install_modpack(&archive, instance, version_progress, pack_progress)?;
         let _ = fs::remove_dir_all(dir.path());
         Ok(report)
@@ -1347,7 +1348,22 @@ impl Launcher {
         let instance_dir = self.instance_dir(&instance.name)?;
         let layout = instance.layout(&self.root);
         let chain = self.load_chain(&layout, &instance.version_id)?;
-        let (java_path, _) = self.resolve_java(&chain, java.or(instance.java.as_deref()));
+        let override_path = java.or(instance.java.as_deref());
+        let (java_path, _) = self.resolve_java(&chain, override_path);
+        // A hand-picked runtime can be older than the version needs; without
+        // this the game dies with a class-file error in its own log.
+        if override_path.is_some() {
+            let required = self.required_java(&chain);
+            if let Some(install) = mlc_java::probe(&java_path)
+                && install.major < required
+            {
+                bail!(
+                    "the Java at {} is Java {} but this version needs Java {required}; pick another runtime or download it",
+                    java_path.display(),
+                    install.major
+                );
+            }
+        }
         let account = self.effective_account(instance)?;
         let mut options = InstanceOptions::new(instance.game_dir(&instance_dir), instance.natives_dir(&instance_dir));
         options.java = java_path;
@@ -1798,7 +1814,8 @@ impl Launcher {
         if file.size > 0 {
             request = request.with_size(file.size);
         }
-        http.download(&request, &mut |_| {})?;
+        let total = (file.size > 0).then_some(file.size);
+        http.download(&request, &mut |done| pack_progress(PackEvent::Archive { done, total }))?;
 
         let pack = Modpack::open(&archive)?;
         let game = pack.game_version()?;
@@ -2119,8 +2136,8 @@ impl Launcher {
     }
 
     /// Search Modrinth for mods that fit the instance.
-    pub fn search_mods(&self, name: &str, query: &str, limit: u32, offset: u32) -> Result<ModSearchPage> {
-        self.search_projects(name, ProjectKind::Mod, query, limit, offset)
+    pub fn search_mods(&self, name: &str, query: &str, sort: &str, limit: u32, offset: u32) -> Result<ModSearchPage> {
+        self.search_projects(name, ProjectKind::Mod, query, sort, limit, offset)
     }
 
     /// Search Modrinth for projects of `kind` that fit the instance. Resource
@@ -2130,6 +2147,7 @@ impl Launcher {
         name: &str,
         kind: ProjectKind,
         query: &str,
+        sort: &str,
         limit: u32,
         offset: u32,
     ) -> Result<ModSearchPage> {
@@ -2147,7 +2165,7 @@ impl Launcher {
             Filter::new(&environment.game_version, &loader)
         };
         let http = Http::new()?;
-        let mut page = Modrinth::new(&http).search(query, &filter, kind, limit, offset)?;
+        let mut page = Modrinth::new(&http).search(query, &filter, kind, parse_index(sort)?, limit, offset)?;
         let installed = self.installed_ids(name, kind)?;
         for hit in &mut page.hits {
             hit.installed = mlc_modrinth::matches_project(&hit.slug, &installed)
@@ -2250,7 +2268,7 @@ impl Launcher {
         let mut unresolved = Vec::new();
         for id in missing {
             let found = modrinth
-                .search(&id, &filter, ProjectKind::Mod, 5, 0)
+                .search(&id, &filter, ProjectKind::Mod, SearchIndex::Relevance, 5, 0)
                 .ok()
                 .and_then(|page| {
                     page.hits
@@ -2740,6 +2758,12 @@ fn ftb_pack_view(pack: mlc_ftb::Pack) -> FtbPackView {
 }
 
 /// The copy of a pack index an instance keeps.
+/// Modrinth sort order from a user-facing key.
+fn parse_index(sort: &str) -> Result<SearchIndex> {
+    SearchIndex::from_key(sort)
+        .with_context(|| format!("unknown sort order {sort}; use relevance, downloads, follows, newest or updated"))
+}
+
 fn read_pack_index(instance_dir: &Path) -> Result<PackIndex> {
     let path = instance_dir.join(PACK_FILE);
     let bytes = fs::read(&path).with_context(|| {

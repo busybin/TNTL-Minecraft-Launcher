@@ -33,9 +33,12 @@ import {
   type WorldInfo,
 } from "../api";
 import Icon from "../components/Icon.vue";
+import TransferBar from "../components/TransferBar.vue";
 import UpdateList from "../components/UpdateList.vue";
 import ModrinthDialog from "./ModrinthDialog.vue";
 import { t } from "../i18n";
+import { maybePromptJava } from "../javaPrompt";
+import { useTransfer } from "../progress";
 
 const props = defineProps<{ name: string; modpack?: string | null; running?: boolean }>();
 const emit = defineEmits<{ close: []; saved: []; duplicated: [name: string] }>();
@@ -91,6 +94,28 @@ const modStatus = ref<string | null>(null);
 const packStatus = ref<string | null>(null);
 const shaderStatus = ref<string | null>(null);
 const bundleStatus = ref<string | null>(null);
+const modFile = ref("");
+const {
+  bytes: modBytes,
+  total: modTotal,
+  speed: modSpeed,
+  track: trackMod,
+  reset: resetMod,
+} = useTransfer();
+const {
+  bytes: packBytes,
+  total: packTotalBytes,
+  speed: packSpeed,
+  track: trackPack,
+  reset: resetPack,
+} = useTransfer();
+const {
+  bytes: loaderBytes,
+  total: loaderTotal,
+  speed: loaderSpeed,
+  track: trackLoader,
+  reset: resetLoader,
+} = useTransfer();
 const iconUrl = ref<string | null>(null);
 const servers = ref<ServerEntry[]>([]);
 const serverStatus = ref<string | null>(null);
@@ -146,11 +171,6 @@ const betaLoaderVersions = computed(() => loaderVersions.value.filter((entry) =>
 const loaderLabel = computed(() =>
   loaderPick.value === "vanilla" ? "Vanilla" : LOADER_LABELS[loaderPick.value],
 );
-const loaderProgress = computed(() => {
-  const stage = loaderStage.value;
-  if (!stage || !stage.total) return 0;
-  return Math.min(100, Math.round((stage.done / stage.total) * 100));
-});
 const loaderStageLabel = computed(() => {
   const stage = loaderStage.value;
   if (!stage) return "";
@@ -206,6 +226,7 @@ async function switchLoader(kind: "vanilla" | LoaderKind, version: string | null
   }
   loaderBusy.value = true;
   loaderStage.value = null;
+  resetLoader();
   loaderStatusText.value = null;
   loaderUpdate.value = null;
   try {
@@ -220,7 +241,8 @@ async function switchLoader(kind: "vanilla" | LoaderKind, version: string | null
     loaderPick.value = (status.kind ?? "vanilla") as "vanilla" | LoaderKind;
     mods.value = await api.listMods(instance);
   } catch (cause) {
-    error.value = String(cause);
+    const message = String(cause);
+    if (!maybePromptJava(message, () => void switchLoader(kind, version))) error.value = message;
   } finally {
     loaderBusy.value = false;
     loaderStage.value = null;
@@ -267,6 +289,7 @@ async function checkLoaderUpdates() {
 function onLoaderProgress(event: InstallEvent) {
   if (!loaderBusy.value) return;
   loaderStage.value = event;
+  trackLoader(event.bytes, event.bytes_total);
 }
 
 onMounted(async () => {
@@ -520,15 +543,22 @@ async function exportArchive() {
 function onProgress(event: ModProgress) {
   if (event.stage === "downloading") {
     const size = event.total ? `${formatBytes(event.done)} / ${formatBytes(event.total)}` : formatBytes(event.done);
+    modFile.value = event.file;
+    trackMod(event.done, event.total);
     modStatus.value = t("modrinth.progress", { name: event.project, size });
   } else if (event.stage === "resolving") {
+    resetMod();
     modStatus.value = t("modrinth.resolving", { name: event.project });
   }
 }
 
 function onPackProgress(event: PackProgress) {
-  if (event.stage === "downloading") {
+  if (event.stage === "archive") {
+    trackPack(event.done, event.total);
+    bundleStatus.value = t("modpack.phaseArchive");
+  } else if (event.stage === "downloading") {
     const size = event.total ? `${formatBytes(event.done)} / ${formatBytes(event.total)}` : formatBytes(event.done);
+    trackPack(event.bytes_done, event.bytes_total || null);
     bundleStatus.value = t("editor.packDownloading", { size });
   } else if (event.stage === "extracting") {
     bundleStatus.value = t("editor.packOverrides", { prefix: event.prefix, count: event.entries });
@@ -853,6 +883,7 @@ async function checkKind(kind: ProjectKind) {
 
 async function applyUpdates(kind: ProjectKind, files: string[]) {
   updating.value = files.length === 1 ? files[0] : "*";
+  if (kind === "mod") resetMod();
   error.value = null;
   try {
     const applied = await api.updateContent(props.name, kind, files);
@@ -895,6 +926,7 @@ async function installMissingDeps() {
   if (props.running) return;
   depsBusy.value = true;
   depsStatus.value = null;
+  resetMod();
   try {
     const report = await api.installMissingDeps(props.name);
     mods.value = await api.listMods(props.name);
@@ -943,6 +975,7 @@ async function checkPackUpdate() {
 
 async function applyPackUpdate(target: PackTarget) {
   packUpdating.value = target.version_id;
+  resetPack();
   error.value = null;
   bundleStatus.value = t("editor.packUpdating", { version: target.version_number });
   try {
@@ -953,7 +986,8 @@ async function applyPackUpdate(target: PackTarget) {
     await Promise.all([reloadMods(), reloadContent()]);
     emit("saved");
   } catch (cause) {
-    error.value = String(cause);
+    const message = String(cause);
+    if (!maybePromptJava(message, () => void applyPackUpdate(target))) error.value = message;
     bundleStatus.value = null;
   } finally {
     packUpdating.value = null;
@@ -1059,6 +1093,14 @@ async function save() {
               </li>
             </ul>
           </div>
+          <TransferBar
+            v-if="packUpdating !== null"
+            :label="t('editor.packDownloading', { size: '' })"
+            :done="packBytes"
+            :total="packTotalBytes"
+            :speed="packSpeed"
+            :detail="bundleStatus ?? ''"
+          />
           <p v-else-if="bundleStatus" class="hint">{{ bundleStatus }}</p>
         </div>
 
@@ -1250,17 +1292,14 @@ async function save() {
               {{ loaderBusy ? t("editor.loaderInstalling") : t("editor.loaderApply") }}
             </button>
           </div>
-          <div v-if="loaderBusy && loaderStage" class="progress-block">
-            <div class="progress-head">
-              <span>{{ loaderStageLabel }}</span>
-              <span class="mono">{{ loaderProgress }}%</span>
-            </div>
-            <div class="bar"><div class="fill" :style="{ width: `${loaderProgress}%` }" /></div>
-            <div class="progress-foot mono">
-              <span>{{ formatBytes(loaderStage.bytes) }}</span>
-              <span>{{ formatBytes(loaderStage.bytes_total ?? 0) }}</span>
-            </div>
-          </div>
+          <TransferBar
+            v-if="loaderBusy && loaderStage"
+            :label="loaderStageLabel"
+            :done="loaderBytes"
+            :total="loaderTotal"
+            :speed="loaderSpeed"
+            :detail="`${loaderStage.done}/${loaderStage.total}`"
+          />
           <p v-if="loaderStatusText" class="hint">{{ loaderStatusText }}</p>
           <p class="hint">{{ t("editor.loaderHint") }}</p>
         </div>
@@ -1536,6 +1575,14 @@ async function save() {
             :updates="modUpdates"
             :busy="updating"
             @apply="(files) => applyUpdates('mod', files)"
+          />
+          <TransferBar
+            v-if="updating !== null || depsBusy"
+            :label="t('editor.updating')"
+            :done="modBytes"
+            :total="modTotal"
+            :speed="modSpeed"
+            :detail="modFile"
           />
           <p v-if="!modUpdates.length && modStatus" class="hint">{{ modStatus }}</p>
           <p v-if="!mods.length" class="mods-empty">

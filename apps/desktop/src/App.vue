@@ -12,6 +12,7 @@ import {
   type UnlistenFn,
 } from "./api";
 import Icon from "./components/Icon.vue";
+import JavaPrompt from "./components/JavaPrompt.vue";
 import InstancesView from "./views/InstancesView.vue";
 import InstallView from "./views/InstallView.vue";
 import SettingsView from "./views/SettingsView.vue";
@@ -22,6 +23,7 @@ import ImportDialog from "./views/ImportDialog.vue";
 import ModpackDialog from "./views/ModpackDialog.vue";
 import OnboardingDialog from "./views/OnboardingDialog.vue";
 import { t } from "./i18n";
+import { maybePromptJava } from "./javaPrompt";
 
 type Page = "instances" | "install" | "accounts" | "settings";
 
@@ -137,10 +139,21 @@ async function launch(name: string) {
       await getCurrentWindow().hide().catch(() => undefined);
     }
   } catch (cause) {
-    error.value = String(cause);
+    const message = String(cause);
+    if (!maybePromptJava(message, () => void relaunchWithNewJava(name))) error.value = message;
   } finally {
     busy.value = null;
   }
+}
+
+/** A stale Java override would keep failing, so drop it before retrying. */
+async function relaunchWithNewJava(name: string) {
+  try {
+    await api.clearInstanceJava(name);
+  } catch {
+    // The override is only a hint; a failed reset must not block the retry.
+  }
+  await launch(name);
 }
 
 async function stop() {
@@ -496,6 +509,8 @@ onUnmounted(() => {
         </div>
       </section>
     </div>
+
+    <JavaPrompt @installed="refresh" />
 
     <OnboardingDialog
       v-if="onboardingOpen"
