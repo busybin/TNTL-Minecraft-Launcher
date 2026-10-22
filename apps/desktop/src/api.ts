@@ -535,6 +535,8 @@ export const api = {
     invoke<ContentListing>("set_content_enabled", { name, kind, file, enabled }),
   installMods: (instance: string, projects: string[]) =>
     invoke<InstalledMod[]>("install_mods", { instance, projects }),
+  installMissingDeps: (instance: string) =>
+    invoke<{ installed: InstalledMod[]; unresolved: string[] }>("install_missing_deps", { instance }),
   checkUpdates: (instance: string, kind: ProjectKind) =>
     invoke<ModUpdate[]>("check_updates", { instance, kind }),
   updateContent: (instance: string, kind: ProjectKind, files: string[]) =>

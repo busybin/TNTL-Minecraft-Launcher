@@ -451,6 +451,9 @@ const en: Record<string, string> = {
   "modpack.noResults": "Nothing matches. Try another search.",
   "modpack.prev": "Previous",
   "modpack.next": "Next",
+  "editor.installDeps": "Install {count} missing",
+  "editor.depsInstalled": "Installed {count} missing dependencies.",
+  "editor.depsUnresolved": "Modrinth has no exact match for: {list}",
   "language.en": "English",
   "language.zh-CN": "简体中文",
 };

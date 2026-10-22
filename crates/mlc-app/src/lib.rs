@@ -122,6 +122,13 @@ pub struct AccountsResponse {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MissingDepsReport {
+    pub installed: Vec<InstalledMod>,
+    /// Dependency ids Modrinth has no exact project for.
+    pub unresolved: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PackSummary {
     pub project_id: String,
     pub slug: String,
@@ -1824,6 +1831,59 @@ impl Launcher {
                 progress(event)
             })?,
         )
+    }
+
+    /// Install missing mod dependencies from Modrinth. A dependency is only
+    /// installed when its id matches a project slug exactly, so a wrong mod is
+    /// never pulled in; the rest come back as `unresolved`.
+    pub fn install_missing_dependencies(
+        &self,
+        name: &str,
+        progress: &(dyn Fn(ModInstallEvent) + Send + Sync),
+    ) -> Result<MissingDepsReport> {
+        let mut missing: Vec<String> = self
+            .mods(name)?
+            .into_iter()
+            .flat_map(|entry| entry.missing_dependencies)
+            .collect();
+        missing.sort();
+        missing.dedup();
+        if missing.is_empty() {
+            return Ok(MissingDepsReport {
+                installed: Vec::new(),
+                unresolved: Vec::new(),
+            });
+        }
+        let environment = self.environment(name)?;
+        let loader = environment
+            .loader
+            .clone()
+            .with_context(|| format!("instance {name} has no mod loader"))?;
+        let filter = Filter::new(environment.game_version, loader);
+        let http = Http::new()?;
+        let modrinth = Modrinth::new(&http);
+        let mut projects = Vec::new();
+        let mut unresolved = Vec::new();
+        for id in missing {
+            let found = modrinth
+                .search(&id, &filter, ProjectKind::Mod, 5, 0)
+                .ok()
+                .and_then(|page| {
+                    page.hits
+                        .into_iter()
+                        .find(|hit| hit.slug.eq_ignore_ascii_case(&id) || hit.project_id.eq_ignore_ascii_case(&id))
+                });
+            match found {
+                Some(hit) => projects.push(hit.project_id),
+                None => unresolved.push(id),
+            }
+        }
+        let installed = if projects.is_empty() {
+            Vec::new()
+        } else {
+            self.install_projects(name, ProjectKind::Mod, &projects, progress)?
+        };
+        Ok(MissingDepsReport { installed, unresolved })
     }
 
     /// Install Modrinth mods and their required dependencies.

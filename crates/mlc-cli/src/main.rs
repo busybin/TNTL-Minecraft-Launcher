@@ -61,6 +61,8 @@ enum Command {
         #[arg(long, value_name = "CLIENT_ID")]
         client_id: Option<String>,
     },
+    /// Install missing mod dependencies from Modrinth.
+    Deps { instance: String },
     /// Query a server's status page.
     Ping {
         /// `host` or `host:port`.
@@ -443,6 +445,7 @@ fn run(cli: Cli) -> Result<i32> {
         } => cmd_accounts(&launcher, add_offline, use_account, remove, json),
         Command::Login { client_id } => cmd_login(&launcher, client_id.as_deref()),
         Command::Ping { address } => cmd_ping(&address),
+        Command::Deps { instance } => cmd_deps(&launcher, &instance),
         Command::Packs {
             query,
             install,
@@ -687,6 +690,19 @@ fn cmd_accounts(
     }
     if !response.client_id {
         println!("Microsoft sign-in is off: set msa_client_id in launcher.json or MLC_MSA_CLIENT_ID");
+    }
+    Ok(0)
+}
+
+fn cmd_deps(launcher: &Launcher, instance: &str) -> Result<i32> {
+    let report = launcher.install_missing_dependencies(instance, &|event| {
+        if let ModEvent::Installed { title, .. } = &event {
+            println!("  installed {title}");
+        }
+    })?;
+    println!("installed {} dependency project(s)", report.installed.len());
+    if !report.unresolved.is_empty() {
+        println!("no exact Modrinth match: {}", report.unresolved.join(", "));
     }
     Ok(0)
 }

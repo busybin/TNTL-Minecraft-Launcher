@@ -386,6 +386,25 @@ async fn install_mods(
 }
 
 #[tauri::command]
+async fn install_missing_deps(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    instance: String,
+) -> Result<mlc_app::MissingDepsReport, String> {
+    ensure_stopped(&state, &instance)?;
+    let launcher = state_launcher(&state);
+    tauri::async_runtime::spawn_blocking(move || {
+        launcher
+            .install_missing_dependencies(&instance, &|event| {
+                let _ = app.emit("mod-progress", event);
+            })
+            .map_err(message)
+    })
+    .await
+    .map_err(message)?
+}
+
+#[tauri::command]
 fn list_content(
     state: State<'_, AppState>,
     name: String,
@@ -1323,6 +1342,7 @@ fn main() {
             set_mod_enabled,
             search_mods,
             install_mods,
+            install_missing_deps,
             search_projects,
             install_projects,
             list_content,

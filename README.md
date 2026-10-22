@@ -48,6 +48,7 @@ cargo run -p mlc-cli -- java --install adoptium-21
 cargo run -p mlc-cli -- mods 1.20.1-fabric               # list, --disable / --enable
 cargo run -p mlc-cli -- search sodium --instance 1.20.1-fabric
 cargo run -p mlc-cli -- add iris 1.20.1-fabric           # also installs required dependencies
+cargo run -p mlc-cli -- deps 1.20.1-fabric               # install missing deps by exact Modrinth slug
 cargo run -p mlc-cli -- updates 1.20.1-fabric            # mods; --kind resourcepack|shader for the rest
 cargo run -p mlc-cli -- content 1.20.1-fabric --kind resourcepack   # list, --enable / --disable one
 cargo run -p mlc-cli -- modpack ./pack.mrpack            # new instance from a .mrpack

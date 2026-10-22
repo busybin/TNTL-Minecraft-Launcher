@@ -853,6 +853,34 @@ async function toggleMod(mod: ModInfo) {
   }
 }
 
+const depsBusy = ref(false);
+const depsStatus = ref<string | null>(null);
+
+const missingDeps = computed(() => {
+  const ids = new Set<string>();
+  for (const mod of mods.value) {
+    for (const id of mod.missing_dependencies) ids.add(id);
+  }
+  return [...ids];
+});
+
+async function installMissingDeps() {
+  if (props.running) return;
+  depsBusy.value = true;
+  depsStatus.value = null;
+  try {
+    const report = await api.installMissingDeps(props.name);
+    mods.value = await api.listMods(props.name);
+    depsStatus.value = report.unresolved.length
+      ? t("editor.depsUnresolved", { list: report.unresolved.join(", ") })
+      : t("editor.depsInstalled", { count: report.installed.length });
+  } catch (cause) {
+    error.value = String(cause);
+  } finally {
+    depsBusy.value = false;
+  }
+}
+
 async function toggleContent(kind: "resourcepack" | "shader", file: ContentFile) {
   if (props.running) return;
   togglingContent.value = file.file;
@@ -1460,7 +1488,17 @@ async function save() {
             <button class="ghost small" :disabled="localBusy !== null" @click="addLocal('mod')">
               <Icon name="plus" :size="13" /> {{ localBusy === "mod" ? t("editor.working") : t("editor.addFile") }}
             </button>
+            <button
+              v-if="missingDeps.length"
+              class="ghost small"
+              :disabled="depsBusy || running"
+              @click="installMissingDeps"
+            >
+              <Icon name="download" :size="13" />
+              {{ depsBusy ? t("editor.working") : t("editor.installDeps", { count: missingDeps.length }) }}
+            </button>
           </div>
+          <p v-if="depsStatus" class="hint">{{ depsStatus }}</p>
           <UpdateList
             :updates="modUpdates"
             :busy="updating"

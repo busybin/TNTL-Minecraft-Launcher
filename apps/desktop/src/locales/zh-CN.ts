@@ -451,6 +451,9 @@ const zh: Record<string, string> = {
   "modpack.noResults": "没有结果，换个关键词试试。",
   "modpack.prev": "上一页",
   "modpack.next": "下一页",
+  "editor.installDeps": "安装 {count} 个缺失前置",
+  "editor.depsInstalled": "已安装 {count} 个缺失前置。",
+  "editor.depsUnresolved": "Modrinth 上找不到完全对应的：{list}",
   "language.en": "English",
   "language.zh-CN": "简体中文",
 };
