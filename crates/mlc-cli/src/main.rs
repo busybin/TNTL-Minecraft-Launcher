@@ -130,7 +130,27 @@ enum Command {
         #[command(subcommand)]
         action: Option<LoaderAction>,
     },
-    /// Register an existing .minecraft directory as an instance.
+    /// Browse and install FTB modpacks from the official FTB catalogue.
+    Ftb {
+        /// Search term; empty lists the newest packs.
+        query: Option<String>,
+        /// Show this pack with its version history.
+        #[arg(long)]
+        pack: Option<u64>,
+        /// Install this pack.
+        #[arg(long)]
+        install: Option<u64>,
+        /// FTB version id to install; defaults to the newest build.
+        #[arg(long)]
+        version: Option<u64>,
+        /// Instance name; defaults to the pack name.
+        #[arg(long)]
+        name: Option<String>,
+        #[arg(long, default_value_t = 20)]
+        limit: u32,
+    },
+    /// Register an existing .minecraft directory as an instance (Prism and
+    /// MultiMC instance folders are detected and installed).
     Import {
         path: PathBuf,
         #[arg(long)]
@@ -196,6 +216,9 @@ enum Command {
         /// Delete this world.
         #[arg(long, value_name = "WORLD")]
         delete: Option<String>,
+        /// Copy this world inside the instance.
+        #[arg(long, value_name = "WORLD")]
+        duplicate: Option<String>,
         /// List world backups instead of worlds.
         #[arg(long)]
         backups: bool,
@@ -452,6 +475,14 @@ fn run(cli: Cli) -> Result<i32> {
             name,
             limit,
         } => cmd_packs(&launcher, query.as_deref(), install.as_deref(), name, limit),
+        Command::Ftb {
+            query,
+            pack,
+            install,
+            version,
+            name,
+            limit,
+        } => cmd_ftb(&launcher, query.as_deref(), pack, install, version, name, limit),
         Command::Skin {
             account,
             set,
@@ -501,10 +532,13 @@ fn run(cli: Cli) -> Result<i32> {
             backup,
             import,
             delete,
+            duplicate,
             backups,
             yes,
             json,
-        } => cmd_worlds(&launcher, &instance, backup, import, delete, backups, yes, json),
+        } => cmd_worlds(
+            &launcher, &instance, backup, import, delete, duplicate, backups, yes, json,
+        ),
         Command::Datapacks {
             instance,
             world,
@@ -751,6 +785,75 @@ fn cmd_packs(
     Ok(0)
 }
 
+fn cmd_ftb(
+    launcher: &Launcher,
+    query: Option<&str>,
+    pack: Option<u64>,
+    install: Option<u64>,
+    version: Option<u64>,
+    name: Option<String>,
+    limit: u32,
+) -> Result<i32> {
+    if let Some(pack_id) = install {
+        let report = launcher.install_ftb_pack(
+            pack_id,
+            version,
+            name.as_deref(),
+            &|event| {
+                if event.stage == "downloading" || event.stage == "assets" {
+                    print!("\r  {} {}/{}", event.stage, event.done, event.total);
+                    let _ = std::io::Write::flush(&mut std::io::stdout());
+                }
+            },
+            &|_| {},
+        )?;
+        println!(
+            "\ninstalled {} {} as {} ({} + {})",
+            report.name,
+            report.version_id,
+            report.instance,
+            report.game_version,
+            report.loader.as_deref().unwrap_or("vanilla")
+        );
+        return Ok(0);
+    }
+    if let Some(pack_id) = pack {
+        let pack = launcher.ftb_pack(pack_id)?;
+        println!("{} ({})", pack.name, pack.id);
+        if !pack.synopsis.is_empty() {
+            println!("{}", pack.synopsis);
+        }
+        if !pack.tags.is_empty() {
+            println!("tags: {}", pack.tags.join(", "));
+        }
+        for version in &pack.versions {
+            println!(
+                "{:<8} {:<9} {:<8} {:<8} {:<7} {}",
+                version.id,
+                version.name,
+                version.game_version,
+                version.loader.as_deref().unwrap_or("vanilla"),
+                version.kind,
+                version.loader_version.as_deref().unwrap_or("")
+            );
+        }
+        return Ok(0);
+    }
+    let packs = launcher.search_ftb_packs(query.unwrap_or(""), limit)?;
+    for pack in &packs {
+        let latest = pack.versions.last();
+        let game = latest.map(|version| version.game_version.as_str()).unwrap_or("-");
+        let loader = latest
+            .and_then(|version| version.loader.as_deref())
+            .unwrap_or("vanilla");
+        println!(
+            "{:<6} {:<38} {:<9} {:<8} {}",
+            pack.id, pack.name, game, loader, pack.installs
+        );
+    }
+    Ok(0)
+}
+
 fn cmd_login(launcher: &Launcher, client_id: Option<&str>) -> Result<i32> {
     let code = launcher.start_msa_login_with(client_id)?;
     if code.message.is_empty() {
@@ -975,6 +1078,21 @@ fn cmd_loader(launcher: &Launcher, instance: &str, action: Option<LoaderAction>)
 }
 
 fn cmd_import(launcher: &Launcher, path: &Path, name: Option<String>, version: Option<String>) -> Result<i32> {
+    if path.join("mmc-pack.json").is_file() || path.join("instances").is_dir() {
+        let instance = launcher.import_prism_instance(path, name.as_deref(), &|event| {
+            if event.stage == "downloading" || event.stage == "assets" {
+                print!("\r  {} {}/{}", event.stage, event.done, event.total);
+                let _ = std::io::Write::flush(&mut std::io::stdout());
+            }
+        })?;
+        println!(
+            "\nimported Prism instance {} as {} (game dir {})",
+            instance.version_id,
+            instance.name,
+            instance.game_dir(&launcher.instance_dir(&instance.name)?).display()
+        );
+        return Ok(0);
+    }
     let instance = launcher.import_instance(path, name.as_deref(), version.as_deref())?;
     println!(
         "imported {} as instance {} (root {})",
@@ -1084,6 +1202,9 @@ fn cmd_launch(
     println!("launched {} (pid {})", instance.version_id, process.id());
     println!("log: {}", log_path.display());
     let outcome = process.wait_timeout(timeout.map(Duration::from_secs))?;
+    if let Err(error) = launcher.record_playtime(name, outcome.duration_ms) {
+        eprintln!("cannot record play time: {error:#}");
+    }
     println!(
         "game exited with {:?} after {:.1}s",
         outcome.exit_code,
@@ -1376,6 +1497,7 @@ fn cmd_worlds(
     backup: Option<String>,
     import: Option<PathBuf>,
     delete: Option<String>,
+    duplicate: Option<String>,
     backups: bool,
     yes: bool,
     json: bool,
@@ -1404,6 +1526,10 @@ fn cmd_worlds(
         }
         launcher.delete_world(instance, &world)?;
         println!("deleted {world}");
+    }
+    if let Some(world) = duplicate {
+        let copy = launcher.duplicate_world(instance, &world)?;
+        println!("copied {world} to {}", copy.dir);
     }
     if backups {
         let list = launcher.world_backups(instance)?;

@@ -4,6 +4,8 @@ import {
   api,
   events,
   formatBytes,
+  formatDate,
+  formatPlaytime,
   imageUrl,
   type ContentFile,
   type CrashReport,
@@ -39,6 +41,14 @@ const props = defineProps<{ name: string; modpack?: string | null; running?: boo
 const emit = defineEmits<{ close: []; saved: []; duplicated: [name: string] }>();
 
 const config = ref<InstanceConfig | null>(null);
+const playtime = ref<{ seconds: number; launches: number; last: number | null } | null>(null);
+const playtimeText = computed(() => {
+  const value = playtime.value;
+  if (!value || !value.launches) return "";
+  const time = formatPlaytime(value.seconds);
+  const date = formatDate(value.last);
+  return date ? t("editor.playtimeDate", { time, date }) : t("editor.playtime", { time });
+});
 const java = ref<JavaView[]>([]);
 const error = ref<string | null>(null);
 const saving = ref(false);
@@ -277,6 +287,10 @@ onMounted(async () => {
     const boot = await api.bootstrap();
     java.value = boot.java;
     accounts.value = boot.accounts;
+    const view = boot.instances.find((entry) => entry.name === props.name);
+    if (view) {
+      playtime.value = { seconds: view.playtime_seconds, launches: view.launches, last: view.last_played };
+    }
     mods.value = await api.listMods(props.name);
     await Promise.all([
       reloadContent(),
@@ -687,8 +701,21 @@ async function backupWorld(world: WorldInfo) {
   }
 }
 
-async function deleteWorld(world: WorldInfo) {
-  if (!window.confirm(t("editor.worldDeleteConfirm", { name: world.name }))) return;
+async function duplicateWorld(world: WorldInfo) {
+  worldBusy.value = world.dir;
+  worldStatus.value = null;
+  try {
+    const copy = await api.duplicateWorld(config.value?.name ?? props.name, world.dir);
+    worldStatus.value = t("editor.worldDuplicated", { name: copy.dir });
+    await reloadWorlds();
+  } catch (cause) {
+    error.value = String(cause);
+  } finally {
+    worldBusy.value = null;
+  }
+}
+
+async function deleteWorld(world: WorldInfo) {  if (!window.confirm(t("editor.worldDeleteConfirm", { name: world.name }))) return;
   worldBusy.value = world.dir;
   try {
     await api.deleteWorld(config.value?.name ?? props.name, world.dir);
@@ -988,6 +1015,7 @@ async function save() {
         <div class="head-text">
           <h2>{{ name }}</h2>
           <p>{{ t("editor.instanceSettings") }}</p>
+          <p v-if="playtimeText" class="mono">{{ playtimeText }}</p>
         </div>
         <button class="icon" :title="t('action.close')" @click="$emit('close')"><Icon name="close" /></button>
       </header>
@@ -1016,7 +1044,8 @@ async function save() {
                   <strong>{{ target.version_number }}</strong>
                   <small class="mono">
                     {{ t("modpack.gameVersion", { version: target.game_version }) }} · {{ target.version_type }} ·
-                    {{ formatBytes(target.size) }}
+                    <template v-if="target.size">{{ formatBytes(target.size) }}</template>
+                    <template v-else>{{ t("editor.sizeUnknown") }}</template>
                   </small>
                   <small v-if="!target.in_place">{{ t("editor.packNewGame") }}</small>
                 </div>
@@ -1324,10 +1353,14 @@ async function save() {
                 <strong>{{ world.name }}</strong>
                 <small class="mono">
                   {{ world.version ?? "?" }} · {{ world.game_mode ?? "?" }} · {{ formatBytes(world.size) }}
+                  <template v-if="world.seed !== null"> · {{ t("editor.seed", { seed: world.seed }) }}</template>
                   <template v-if="world.last_played_ms"> · {{ worldPlayed(world) }}</template>
                   <template v-if="world.hardcore"> · hardcore</template>
                 </small>
               </div>
+              <button class="ghost small" :disabled="worldBusy !== null" @click="duplicateWorld(world)">
+                {{ t("editor.duplicate") }}
+              </button>
               <button class="ghost small" :disabled="worldBusy !== null" @click="backupWorld(world)">
                 {{ worldBusy === world.dir ? t("editor.working") : t("editor.backup") }}
               </button>

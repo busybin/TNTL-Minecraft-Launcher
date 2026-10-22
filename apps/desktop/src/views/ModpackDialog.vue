@@ -4,6 +4,7 @@ import {
   api,
   events,
   formatBytes,
+  type FtbPack,
   type InstallEvent,
   type ModpackInfo,
   type PackSummary,
@@ -41,6 +42,62 @@ const packOffset = ref(0);
 const packLoading = ref(false);
 const packError = ref<string | null>(null);
 const browsing = ref(false);
+
+const source = ref<"modrinth" | "ftb">("modrinth");
+const ftbPacks = ref<FtbPack[]>([]);
+const ftbLoading = ref(false);
+const ftbError = ref<string | null>(null);
+const ftbChoice = ref<Record<number, number>>({});
+
+function ftbVersion(pack: FtbPack): number | null {
+  const chosen = ftbChoice.value[pack.id];
+  if (chosen && pack.versions.some((version) => version.id === chosen)) return chosen;
+  return pack.versions.length ? pack.versions[pack.versions.length - 1].id : null;
+}
+
+async function searchFtb() {
+  ftbLoading.value = true;
+  ftbError.value = null;
+  try {
+    ftbPacks.value = await api.searchFtbPacks(query.value, 20);
+  } catch (cause) {
+    ftbError.value = String(cause);
+  } finally {
+    ftbLoading.value = false;
+  }
+}
+
+async function installFtb(pack: FtbPack) {
+  if (installing.value) return;
+  installing.value = true;
+  error.value = null;
+  phase.value = "idle";
+  stage.value = null;
+  packDone.value = 0;
+  packBytes.value = 0;
+  packFileTotal.value = null;
+  packOverrides.value = 0;
+  try {
+    const report = await api.installFtbPack(pack.id, ftbVersion(pack), name.value.trim() || null);
+    emit("installed", report.instance);
+  } catch (cause) {
+    error.value = String(cause);
+    installing.value = false;
+  }
+}
+
+function switchSource(next: "modrinth" | "ftb") {
+  if (installing.value) return;
+  source.value = next;
+  if (next === "ftb" && !ftbPacks.value.length) void searchFtb();
+}
+
+function versionLabel(pack: FtbPack, id: number): string {
+  const version = pack.versions.find((entry) => entry.id === id);
+  if (!version) return String(id);
+  const loader = version.loader ? ` · ${version.loader}` : "";
+  return `${version.name} · MC ${version.game_version}${loader} · ${version.kind}`;
+}
 
 async function searchPacks(next = 0) {
   browsing.value = true;
@@ -100,12 +157,14 @@ const versionPercent = computed(() => {
 
 const percent = computed(() => {
   if (phase.value === "pack") {
-    if (!packCount.value) return 100;
+    if (!packCount.value) return 0;
     const partial = packFileTotal.value ? Math.min(1, packBytes.value / packFileTotal.value) : 0;
     return Math.min(100, ((packDone.value + partial) / packCount.value) * 100);
   }
   return versionPercent.value;
 });
+
+const packIndeterminate = computed(() => installing.value && phase.value === "pack" && !packCount.value);
 
 const phaseLabel = computed(() => {
   if (phase.value === "pack") return t("modpack.phasePack");
@@ -244,55 +303,107 @@ onUnmounted(() => {
       </div>
 
       <div v-if="mode === 'browse'" class="body browse">
+        <div class="segmented source-switch">
+          <button :class="{ active: source === 'modrinth' }" :disabled="installing" @click="switchSource('modrinth')">
+            {{ t("modpack.sourceModrinth") }}
+          </button>
+          <button :class="{ active: source === 'ftb' }" :disabled="installing" @click="switchSource('ftb')">
+            {{ t("modpack.sourceFtb") }}
+          </button>
+        </div>
         <div class="row">
           <input
             v-model="query"
             :placeholder="t('modpack.searchPlaceholder')"
             spellcheck="false"
             :disabled="installing"
-            @keyup.enter="searchPacks(0)"
+            @keyup.enter="source === 'ftb' ? searchFtb() : searchPacks(0)"
           />
-          <button class="ghost" :disabled="packLoading || installing" @click="searchPacks(0)">
-            {{ packLoading ? t("modpack.checking") : t("modpack.search") }}
+          <button
+            class="ghost"
+            :disabled="packLoading || ftbLoading || installing"
+            @click="source === 'ftb' ? searchFtb() : searchPacks(0)"
+          >
+            {{ packLoading || ftbLoading ? t("modpack.checking") : t("modpack.search") }}
           </button>
         </div>
-        <p v-if="packError" class="error">{{ packError }}</p>
-        <div v-if="packs.length" class="pack-list">
-          <article v-for="hit in packs" :key="hit.project_id" class="pack-card">
-            <img v-if="hit.icon_url" :src="hit.icon_url" alt="" class="pack-icon" @error="hideImage" />
-            <div class="pack-text">
-              <strong>{{ hit.title }}</strong>
-              <small>{{ hit.description }}</small>
-              <span class="pack-meta mono">
-                {{ t("modpack.downloads", { count: hit.downloads.toLocaleString() }) }}
-                <template v-if="hit.author"> · {{ hit.author }}</template>
-              </span>
-            </div>
-            <button class="primary small" :disabled="installing" @click="installProject(hit)">
-              {{ t("modpack.install") }}
+        <p v-if="packError || ftbError" class="error">{{ packError || ftbError }}</p>
+
+        <template v-if="source === 'modrinth'">
+          <div v-if="packs.length" class="pack-list">
+            <article v-for="hit in packs" :key="hit.project_id" class="pack-card">
+              <img v-if="hit.icon_url" :src="hit.icon_url" alt="" class="pack-icon" @error="hideImage" />
+              <div class="pack-text">
+                <strong>{{ hit.title }}</strong>
+                <small>{{ hit.description }}</small>
+                <span class="pack-meta mono">
+                  {{ t("modpack.downloads", { count: hit.downloads.toLocaleString() }) }}
+                  <template v-if="hit.author"> · {{ hit.author }}</template>
+                </span>
+              </div>
+              <button class="primary small" :disabled="installing" @click="installProject(hit)">
+                {{ t("modpack.install") }}
+              </button>
+            </article>
+          </div>
+          <p v-else-if="!packLoading" class="hint">{{ t("modpack.noResults") }}</p>
+          <div v-if="packTotal > packs.length" class="pager">
+            <button class="ghost small" :disabled="packOffset === 0 || packLoading" @click="searchPacks(Math.max(0, packOffset - 20))">
+              {{ t("modpack.prev") }}
             </button>
-          </article>
-        </div>
-        <p v-else-if="!packLoading" class="hint">{{ t("modpack.noResults") }}</p>
-        <div v-if="packTotal > packs.length" class="pager">
-          <button class="ghost small" :disabled="packOffset === 0 || packLoading" @click="searchPacks(Math.max(0, packOffset - 20))">
-            {{ t("modpack.prev") }}
-          </button>
-          <span class="hint">{{ packs.length }} / {{ packTotal }}</span>
-          <button class="ghost small" :disabled="packLoading || packOffset + packs.length >= packTotal" @click="searchPacks(packOffset + 20)">
-            {{ t("modpack.next") }}
-          </button>
-        </div>
+            <span class="hint">{{ packs.length }} / {{ packTotal }}</span>
+            <button class="ghost small" :disabled="packLoading || packOffset + packs.length >= packTotal" @click="searchPacks(packOffset + 20)">
+              {{ t("modpack.next") }}
+            </button>
+          </div>
+        </template>
+
+        <template v-else>
+          <div v-if="ftbPacks.length" class="pack-list">
+            <article v-for="pack in ftbPacks" :key="pack.id" class="pack-card">
+              <img v-if="pack.icon_url" :src="pack.icon_url" alt="" class="pack-icon" @error="hideImage" />
+              <div class="pack-text">
+                <strong>{{ pack.name }}</strong>
+                <small>{{ pack.synopsis }}</small>
+                <span class="pack-meta mono">
+                  {{ t("modpack.installs", { count: pack.installs.toLocaleString() }) }}
+                  <template v-if="pack.tags.length"> · {{ pack.tags.slice(0, 4).join(", ") }}</template>
+                </span>
+              </div>
+              <select
+                class="version-pick mono"
+                :value="ftbVersion(pack) ?? undefined"
+                :disabled="installing"
+                @change="ftbChoice[pack.id] = Number(($event.target as HTMLSelectElement).value)"
+              >
+                <option v-for="version in [...pack.versions].reverse()" :key="version.id" :value="version.id">
+                  {{ versionLabel(pack, version.id) }}
+                </option>
+              </select>
+              <button class="primary small" :disabled="installing" @click="installFtb(pack)">
+                {{ t("modpack.install") }}
+              </button>
+            </article>
+          </div>
+          <p v-else-if="!ftbLoading" class="hint">{{ t("modpack.noResults") }}</p>
+        </template>
+
+        <label class="name-field">
+          <span>{{ t("modpack.name") }} <small>{{ t("modpack.nameHint") }}</small></span>
+          <input v-model="name" spellcheck="false" :placeholder="t('modpack.optional')" :disabled="installing" />
+        </label>
 
         <div v-if="installing || percent" class="progress-block">
           <div class="progress-head">
             <span>{{ phaseLabel }}</span>
-            <span class="mono">{{ Math.round(percent) }}%</span>
+            <span v-if="!packIndeterminate" class="mono">{{ Math.round(percent) }}%</span>
           </div>
-          <div class="bar"><div class="fill" :style="{ width: `${percent}%` }" /></div>
+          <div class="bar">
+            <div class="fill" :class="{ pulse: packIndeterminate }" :style="packIndeterminate ? undefined : { width: `${percent}%` }" />
+          </div>
           <div class="progress-foot mono">
             <span>{{ packFile ?? (stage ? `${stage.done}/${stage.total}` : "") }}</span>
-            <span v-if="phase === 'pack'">{{ packDone }}/{{ packCount }}</span>
+            <span v-if="phase === 'pack'">{{ packDone }}</span>
           </div>
         </div>
       </div>
@@ -440,6 +551,7 @@ header .icon {
   border-radius: 12px;
   border: 1px solid var(--border);
   background: var(--surface-1);
+  flex-wrap: wrap;
 }
 
 .pack-icon {
@@ -455,8 +567,8 @@ header .icon {
   display: flex;
   flex-direction: column;
   gap: 3px;
-  min-width: 0;
-  flex: 1;
+  min-width: 160px;
+  flex: 1 1 220px;
 }
 
 .pack-text strong {
@@ -491,6 +603,39 @@ header .icon {
   border-radius: 10px;
   background: var(--field);
   border: 1px solid var(--border);
+}
+
+.source-switch {
+  align-self: flex-start;
+}
+
+.name-field {
+  margin-top: 2px;
+}
+
+.version-pick {
+  flex: 1 1 200px;
+  max-width: 260px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--field);
+  color: var(--text);
+  font-size: 11px;
+}
+
+.fill.pulse {
+  width: 35%;
+  animation: sweep 1.1s ease-in-out infinite;
+}
+
+@keyframes sweep {
+  0% {
+    margin-left: -35%;
+  }
+  100% {
+    margin-left: 100%;
+  }
 }
 
 .segmented button {

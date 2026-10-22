@@ -18,6 +18,11 @@ export interface InstanceView {
   group: string | null;
   notes: string;
   icon: string | null;
+  /** Total seconds played across finished launches. */
+  playtime_seconds: number;
+  launches: number;
+  /** Unix timestamp of the last finished launch. */
+  last_played: number | null;
 }
 
 export interface VersionView {
@@ -151,6 +156,31 @@ export interface PackPage {
   total_hits: number;
   offset: number;
   limit: number;
+}
+
+export interface FtbVersion {
+  id: number;
+  name: string;
+  kind: string;
+  game_version: string;
+  loader: string | null;
+  loader_version: string | null;
+  java: string | null;
+  recommended_memory_mb: number | null;
+  files: number;
+  bytes: number;
+}
+
+export interface FtbPack {
+  id: number;
+  name: string;
+  synopsis: string;
+  description: string;
+  icon_url: string | null;
+  installs: number;
+  plays: number;
+  tags: string[];
+  versions: FtbVersion[];
 }
 
 export interface ServerStatus {
@@ -370,6 +400,7 @@ export interface WorldInfo {
   version: string | null;
   game_mode: string | null;
   hardcore: boolean;
+  seed: number | null;
   last_played_ms: number | null;
   size: number;
 }
@@ -514,6 +545,7 @@ export const api = {
   listWorldBackups: (name: string) => invoke<WorldBackup[]>("list_world_backups", { name }),
   backupWorld: (name: string, world: string) => invoke<string>("backup_world", { name, world }),
   deleteWorld: (name: string, world: string) => invoke<void>("delete_world", { name, world }),
+  duplicateWorld: (name: string, world: string) => invoke<WorldInfo>("duplicate_world", { name, world }),
   importWorld: (name: string, path: string) => invoke<WorldInfo>("import_world", { name, path }),
   addLocalMod: (name: string, path: string) => invoke<ModInfo[]>("add_local_mod", { name, path }),
   addLocalContent: (name: string, kind: ProjectKind, path: string) =>
@@ -551,6 +583,11 @@ export const api = {
     invoke<PackPage>("search_modpacks", { query, limit, offset }),
   installModpackProject: (project: string, instanceName: string | null) =>
     invoke<ModpackReport>("install_modpack_project", { project, instanceName }),
+  searchFtbPacks: (query: string, limit: number) =>
+    invoke<FtbPack[]>("search_ftb_packs", { query, limit }),
+  ftbPack: (id: number) => invoke<FtbPack>("ftb_pack", { id }),
+  installFtbPack: (packId: number, versionId: number | null, instanceName: string | null) =>
+    invoke<ModpackReport>("install_ftb_pack", { packId, versionId, instanceName }),
   listAccounts: () => invoke<AccountsResponse>("list_accounts"),
   addOfflineAccount: (name: string) => invoke<AccountView>("add_offline_account", { name }),
   removeAccount: (id: string) => invoke<void>("remove_account", { id }),
@@ -607,6 +644,21 @@ export function formatBytes(bytes: number): string {
   const units = ["B", "KiB", "MiB", "GiB"];
   const index = Math.min(units.length - 1, Math.floor(Math.log(bytes) / Math.log(1024)));
   return `${(bytes / 1024 ** index).toFixed(index === 0 ? 0 : 1)} ${units[index]}`;
+}
+
+/// Compact play time: `3h 12m`, `12m`, `40s`.
+export function formatPlaytime(seconds: number): string {
+  if (seconds < 60) return `${seconds}s`;
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) return `${minutes}m`;
+  const hours = Math.floor(minutes / 60);
+  return `${hours}h ${minutes % 60}m`;
+}
+
+/// Date from a unix timestamp, in the user's locale.
+export function formatDate(timestamp: number | null): string {
+  if (!timestamp) return "";
+  return new Date(timestamp * 1000).toLocaleDateString();
 }
 
 export function formatDuration(ms: number): string {

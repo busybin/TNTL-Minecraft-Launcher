@@ -42,6 +42,9 @@ pub const PACK_FILE: &str = "modpack.json";
 /// Which Modrinth project a pack instance came from, so it can be updated.
 pub const PACK_SOURCE_FILE: &str = "modpack.source.json";
 
+/// FTB pack an instance was installed from, with the file list of that build.
+pub const FTB_FILE: &str = "ftb.json";
+
 /// Launcher-wide settings kept next to `instances/`.
 pub const SETTINGS_FILE: &str = "launcher.json";
 
@@ -217,6 +220,11 @@ pub struct InstanceView {
     pub account: Option<String>,
     /// Name of the account that will actually be used.
     pub account_name: Option<String>,
+    /// Total seconds played across finished launches.
+    pub playtime_seconds: u64,
+    pub launches: u64,
+    /// Unix timestamp of the last finished launch.
+    pub last_played: Option<i64>,
 }
 
 /// Version entry for the install picker.
@@ -330,6 +338,61 @@ pub struct ModpackReport {
     pub loader: Option<String>,
     pub version_id: String,
     pub files: PackReport,
+}
+
+/// One FTB pack version in a browse list.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FtbVersionView {
+    pub id: u64,
+    pub name: String,
+    /// `release`, `beta` or `alpha`.
+    pub kind: String,
+    pub game_version: String,
+    pub loader: Option<String>,
+    pub loader_version: Option<String>,
+    pub java: Option<String>,
+    pub recommended_memory_mb: Option<u32>,
+    pub files: usize,
+    pub bytes: u64,
+}
+
+/// FTB pack as shown in the modpack browser.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FtbPackView {
+    pub id: u64,
+    pub name: String,
+    pub synopsis: String,
+    pub description: String,
+    pub icon_url: Option<String>,
+    pub installs: u64,
+    pub plays: u64,
+    pub tags: Vec<String>,
+    pub versions: Vec<FtbVersionView>,
+}
+
+/// One file an FTB build wrote, kept so updates can drop stale ones safely.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FtbFileEntry {
+    pub path: String,
+    #[serde(default)]
+    pub sha1: Option<String>,
+}
+
+/// FTB pack an instance was installed from.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FtbSource {
+    pub pack_id: u64,
+    pub pack_name: String,
+    pub version_id: u64,
+    pub version_name: String,
+    #[serde(default)]
+    pub version_kind: String,
+    pub updated: i64,
+    pub game_version: String,
+    pub loader: Option<String>,
+    /// Files this build wrote into the game directory.
+    #[serde(default)]
+    pub files: Vec<FtbFileEntry>,
 }
 
 /// What a `.mrpack` asks for, readable before anything is downloaded.
@@ -759,10 +822,106 @@ impl Launcher {
         Ok(report)
     }
 
+    /// FTB packs from the official FTB catalogue, newest first for an empty
+    /// query.
+    pub fn search_ftb_packs(&self, query: &str, limit: u32) -> Result<Vec<FtbPackView>> {
+        let http = Http::new()?;
+        let ftb = mlc_ftb::Ftb::new(&http);
+        Ok(ftb.search(query, limit)?.into_iter().map(ftb_summary_view).collect())
+    }
+
+    /// One FTB pack with its version history.
+    pub fn ftb_pack(&self, id: u64) -> Result<FtbPackView> {
+        let http = Http::new()?;
+        let ftb = mlc_ftb::Ftb::new(&http);
+        Ok(ftb_pack_view(ftb.pack(id)?))
+    }
+
+    /// Install an FTB pack: the game version, its loader, then every file the
+    /// build ships. The instance records the pack and its file list so later
+    /// builds can replace it.
+    pub fn install_ftb_pack(
+        &self,
+        pack_id: u64,
+        version_id: Option<u64>,
+        instance: Option<&str>,
+        version_progress: &(dyn Fn(InstallEvent) + Send + Sync),
+        pack_progress: &(dyn Fn(PackEvent) + Send + Sync),
+    ) -> Result<ModpackReport> {
+        let http = Http::new()?;
+        let ftb = mlc_ftb::Ftb::new(&http);
+        let pack = ftb.pack(pack_id)?;
+        let wanted = match version_id {
+            Some(id) => pack
+                .versions
+                .iter()
+                .find(|version| version.id == id)
+                .with_context(|| format!("FTB pack {pack_id} has no version {id}"))?,
+            None => pack
+                .latest()
+                .with_context(|| format!("FTB pack {pack_id} has no versions"))?,
+        };
+        let version = ftb.version(pack_id, wanted.id)?;
+        let name = match instance {
+            Some(name) => {
+                validate_name(name)?;
+                name.to_string()
+            }
+            None => sanitize_name(&pack.name),
+        };
+        let mut request = InstallRequest::new(&version.game_version);
+        request.instance = Some(name.clone());
+        if let Some(loader) = &version.loader {
+            request.loader = Some(
+                LoaderKind::from_key(loader.kind.key())
+                    .with_context(|| format!("unsupported pack loader {}", loader.kind))?,
+            );
+            request.loader_version = Some(loader.version.clone());
+        }
+        let _report = self.install(&request, version_progress)?;
+
+        let instance = self.load_instance(&name)?;
+        let instance_dir = self.instance_dir(&name)?;
+        let game_dir = instance.game_dir(&instance_dir);
+        let files = ftb.install(&version, &game_dir, self.settings().concurrency, pack_progress)?;
+        let source = FtbSource {
+            pack_id,
+            pack_name: pack.name.clone(),
+            version_id: version.id,
+            version_name: version.name.clone(),
+            version_kind: version.kind.clone(),
+            updated: version.updated,
+            game_version: version.game_version.clone(),
+            loader: version.loader_key(),
+            files: version
+                .client_files()
+                .map(|file| FtbFileEntry {
+                    path: file.path.clone(),
+                    sha1: file.sha1.clone(),
+                })
+                .collect(),
+        };
+        mlc_store::atomic_write_json(&instance_dir.join(FTB_FILE), &source)?;
+        Ok(ModpackReport {
+            instance: name,
+            name: pack.name,
+            game_version: version.game_version,
+            loader: request.loader.map(|kind| kind.key().to_string()),
+            version_id: version.name,
+            files,
+        })
+    }
+
+    /// Add one finished game run to the instance's play time.
+    pub fn record_playtime(&self, name: &str, duration_ms: u128) -> Result<()> {
+        let dir = self.instance_dir(name)?;
+        mlc_instance::playtime::Playtime::record(&dir, duration_ms)?;
+        Ok(())
+    }
+
     pub fn instances_dir(&self) -> PathBuf {
         self.root.join("instances")
     }
-
     pub fn instance_dir(&self, name: &str) -> Result<PathBuf> {
         validate_name(name)?;
         Ok(self.instances_dir().join(name))
@@ -1043,6 +1202,90 @@ impl Launcher {
         Ok(instance)
     }
 
+    /// Import a Prism Launcher or MultiMC instance: copy its game directory,
+    /// then install the Minecraft version and loader its `mmc-pack.json` lists.
+    /// The shared libraries and assets are installed for the new instance
+    /// instead of pointing at another launcher's folders.
+    pub fn import_prism_instance(
+        &self,
+        path: &Path,
+        name: Option<&str>,
+        progress: &(dyn Fn(InstallEvent) + Send + Sync),
+    ) -> Result<Instance> {
+        let source = prism_instance_dir(path)?;
+        let bytes = fs::read(source.join("mmc-pack.json"))
+            .with_context(|| format!("cannot read {}", source.join("mmc-pack.json").display()))?;
+        let pack: MmcPack =
+            serde_json::from_slice(&bytes).with_context(|| format!("invalid mmc-pack.json at {}", source.display()))?;
+        let game = pack
+            .components
+            .iter()
+            .find(|component| component.uid == "net.minecraft")
+            .map(|component| component.version.clone())
+            .with_context(|| format!("{} names no Minecraft version", source.display()))?;
+        let mut loader = None;
+        for component in &pack.components {
+            if component.uid == "net.minecraft" {
+                continue;
+            }
+            if let Some(kind) = prism_loader(&component.uid) {
+                loader = Some((kind, component.version.clone()));
+                continue;
+            }
+            if PRISM_UNSUPPORTED.iter().any(|prefix| component.uid.starts_with(prefix)) {
+                bail!(
+                    "{} uses {}, which this launcher cannot install",
+                    source.display(),
+                    component.uid
+                );
+            }
+        }
+        let settings = prism_settings(&source.join("instance.cfg"));
+        let instance_name = match name {
+            Some(name) => name.to_string(),
+            None => settings
+                .name
+                .clone()
+                .filter(|name| !name.trim().is_empty())
+                .or_else(|| source.file_name().map(|name| name.to_string_lossy().to_string()))
+                .map(|name| sanitize_name(&name))
+                .unwrap_or_else(|| sanitize_name(&game)),
+        };
+        validate_name(&instance_name)?;
+        let dir = self.instance_dir(&instance_name)?;
+        if dir.join(mlc_instance::INSTANCE_FILE).exists() {
+            bail!("instance {instance_name} already exists; pick another name");
+        }
+
+        let mut request = InstallRequest::new(&game);
+        request.instance = Some(instance_name.clone());
+        if let Some((kind, version)) = &loader {
+            request.loader = Some(*kind);
+            request.loader_version = Some(version.clone());
+        }
+        self.install(&request, progress)?;
+
+        let game_source = if source.join(".minecraft").is_dir() {
+            source.join(".minecraft")
+        } else {
+            source.join("minecraft")
+        };
+        let mut instance = self.load_instance(&instance_name)?;
+        let game_dir = instance.game_dir(&dir);
+        if game_source.is_dir() && game_source != game_dir {
+            copy_game_dir(&game_source, &game_dir)?;
+        }
+        if let Some(memory) = settings.max_memory_mb {
+            instance.max_memory_mb = memory;
+        }
+        if !settings.notes.trim().is_empty() {
+            instance.notes = settings.notes;
+        }
+        instance.group = Some("Imported".to_string());
+        self.save_instance(&instance)?;
+        Ok(instance)
+    }
+
     /// Read `id` and its `inheritsFrom` chain from disk.
     pub fn load_chain(&self, layout: &RootLayout, id: &str) -> Result<Vec<VersionJson>> {
         let mut chain = Vec::new();
@@ -1141,6 +1384,7 @@ impl Launcher {
             let dir = self.instance_dir(&instance.name)?;
             let game_dir = instance.game_dir(&dir);
             let layout = instance.layout(&self.root);
+            let playtime = mlc_instance::playtime::Playtime::load(&dir);
             let icon = instance
                 .icon
                 .as_ref()
@@ -1170,6 +1414,9 @@ impl Launcher {
                     .and_then(|store| store.effective(instance.account.as_deref()))
                     .map(|account| account.name.clone()),
                 account: instance.account,
+                playtime_seconds: playtime.seconds,
+                launches: playtime.launches,
+                last_played: playtime.last_played,
             });
         }
         Ok(views)
@@ -1458,6 +1705,9 @@ impl Launcher {
     pub fn check_pack_update(&self, name: &str) -> Result<PackUpdate> {
         let instance = self.load_instance(name)?;
         let dir = self.instance_dir(name)?;
+        if let Some(source) = read_ftb_source(&dir) {
+            return self.check_ftb_update(&instance, &source);
+        }
         let index = read_pack_index(&dir)?;
         let environment = self.environment(name)?;
         let http = Http::new()?;
@@ -1527,6 +1777,9 @@ impl Launcher {
     ) -> Result<PackUpdateReport> {
         let instance = self.load_instance(name)?;
         let dir = self.instance_dir(name)?;
+        if let Some(source) = read_ftb_source(&dir) {
+            return self.update_ftb_pack(&instance, &source, version_id, version_progress, pack_progress);
+        }
         let old_index = read_pack_index(&dir)?;
         let http = Http::new()?;
         let version = Modrinth::new(&http).version(version_id)?;
@@ -1582,6 +1835,137 @@ impl Launcher {
             version_number: version.version_number,
             version_id: report.version_id,
             game_version: game,
+            loader: install.loader.map(|kind| kind.key().to_string()),
+            removed,
+            files,
+        })
+    }
+
+    /// Newer builds of the FTB pack an instance came from. A build for the
+    /// instance's own game version wins; the newest release of another version
+    /// is offered as a separate target.
+    fn check_ftb_update(&self, instance: &Instance, source: &FtbSource) -> Result<PackUpdate> {
+        let http = Http::new()?;
+        let ftb = mlc_ftb::Ftb::new(&http);
+        let pack = ftb.pack(source.pack_id)?;
+        // Stay on the channel the instance is on.
+        let allow_beta = !source.version_kind.is_empty() && source.version_kind != "release";
+        let newer: Vec<&mlc_ftb::VersionSummary> = pack
+            .versions_after(source.version_id)
+            .into_iter()
+            .filter(|version| allow_beta || version.kind == "release")
+            .collect();
+        let environment = self.environment(&instance.name)?;
+        let mut targets = Vec::new();
+        if let Some(version) = newer
+            .iter()
+            .rev()
+            .find(|version| version.game_version == environment.game_version)
+        {
+            targets.push(ftb_target(version, true));
+        }
+        if let Some(version) = newer.last() {
+            let target = ftb_target(version, version.game_version == environment.game_version);
+            if targets
+                .first()
+                .is_none_or(|first| first.version_id != target.version_id)
+            {
+                targets.push(target);
+            }
+        }
+        Ok(PackUpdate {
+            instance: instance.name.clone(),
+            name: source.pack_name.clone(),
+            project_id: format!("ftb:{}", source.pack_id),
+            current_version: source.version_name.clone(),
+            current_game_version: environment.game_version,
+            targets,
+        })
+    }
+
+    /// Replace an FTB pack installation with another build: install its game
+    /// and loader, drop files the old build shipped and the new one does not,
+    /// then download the new file list.
+    fn update_ftb_pack(
+        &self,
+        instance: &Instance,
+        source: &FtbSource,
+        version_id: &str,
+        version_progress: &(dyn Fn(InstallEvent) + Send + Sync),
+        pack_progress: &(dyn Fn(PackEvent) + Send + Sync),
+    ) -> Result<PackUpdateReport> {
+        let wanted: u64 = version_id
+            .trim()
+            .parse()
+            .with_context(|| format!("{version_id} is not an FTB version id"))?;
+        let http = Http::new()?;
+        let ftb = mlc_ftb::Ftb::new(&http);
+        let pack = ftb.pack(source.pack_id)?;
+        let version = ftb.version(source.pack_id, wanted)?;
+        let mut install = InstallRequest::new(&version.game_version);
+        if let Some(loader) = &version.loader {
+            install.loader = Some(
+                LoaderKind::from_key(loader.kind.key())
+                    .with_context(|| format!("unsupported pack loader {}", loader.kind))?,
+            );
+            install.loader_version = Some(loader.version.clone());
+        }
+        let report = self.install(&install, version_progress)?;
+
+        let dir = self.instance_dir(&instance.name)?;
+        let game_dir = instance.game_dir(&dir);
+        let keep: HashSet<&str> = version.client_files().map(|file| file.path.as_str()).collect();
+        let mut removed = 0;
+        for file in &source.files {
+            if keep.contains(file.path.as_str()) {
+                continue;
+            }
+            let Some(relative) = mlc_store::safe_relative(&file.path) else {
+                continue;
+            };
+            let path = game_dir.join(relative);
+            if !path.is_file() {
+                continue;
+            }
+            // Leave files the user changed alone.
+            if let Some(sha1) = &file.sha1
+                && !mlc_store::sha1_file(&path).is_ok_and(|actual| actual.eq_ignore_ascii_case(sha1))
+            {
+                continue;
+            }
+            if fs::remove_file(&path).is_ok() {
+                removed += 1;
+            }
+        }
+        let files = ftb.install(&version, &game_dir, self.settings().concurrency, pack_progress)?;
+        let updated_source = FtbSource {
+            pack_id: source.pack_id,
+            pack_name: pack.name.clone(),
+            version_id: version.id,
+            version_name: version.name.clone(),
+            version_kind: version.kind.clone(),
+            updated: version.updated,
+            game_version: version.game_version.clone(),
+            loader: version.loader_key(),
+            files: version
+                .client_files()
+                .map(|file| FtbFileEntry {
+                    path: file.path.clone(),
+                    sha1: file.sha1.clone(),
+                })
+                .collect(),
+        };
+        mlc_store::atomic_write_json(&dir.join(FTB_FILE), &updated_source)?;
+        let mut instance = instance.clone();
+        instance.version_id = report.version_id.clone();
+        self.save_instance(&instance)?;
+
+        Ok(PackUpdateReport {
+            instance: instance.name,
+            name: pack.name,
+            version_number: version.name,
+            version_id: report.version_id,
+            game_version: version.game_version,
             loader: install.loader.map(|kind| kind.key().to_string()),
             removed,
             files,
@@ -2124,6 +2508,17 @@ impl Launcher {
         Ok(())
     }
 
+    /// Copy a world inside the same instance.
+    pub fn duplicate_world(&self, name: &str, world: &str) -> Result<WorldInfo> {
+        let instance = self.load_instance(name)?;
+        let game_dir = instance.game_dir(&self.instance_dir(name)?);
+        Ok(mlc_instance::worlds::duplicate(
+            &game_dir,
+            world,
+            &format!("{}-copy", world.trim()),
+        )?)
+    }
+
     /// Import a world zip; also restores one of this instance's backups.
     pub fn import_world(&self, name: &str, archive: &Path) -> Result<WorldInfo> {
         let instance = self.load_instance(name)?;
@@ -2280,6 +2675,9 @@ fn apply_profile(account: &mut StoredAccount, profile: &MsaProfile) {
 /// Name of the pack an instance was installed from, read from its copy of the
 /// index.
 fn modpack_name(instance_dir: &Path) -> Option<String> {
+    if let Some(source) = read_ftb_source(instance_dir) {
+        return Some(source.pack_name);
+    }
     let bytes = fs::read(instance_dir.join(PACK_FILE)).ok()?;
     let index: PackIndex = serde_json::from_slice(&bytes).ok()?;
     let name = index.name.trim();
@@ -2288,6 +2686,57 @@ fn modpack_name(instance_dir: &Path) -> Option<String> {
     }
     let version_id = index.version_id.trim();
     (!version_id.is_empty()).then(|| version_id.to_string())
+}
+
+/// FTB marker of an instance, when it was installed from the FTB catalogue.
+fn read_ftb_source(instance_dir: &Path) -> Option<FtbSource> {
+    let bytes = fs::read(instance_dir.join(FTB_FILE)).ok()?;
+    serde_json::from_slice(&bytes).ok()
+}
+
+fn ftb_summary_view(summary: mlc_ftb::PackSummary) -> FtbPackView {
+    FtbPackView {
+        id: summary.id,
+        name: summary.name,
+        synopsis: summary.synopsis,
+        description: summary.description,
+        icon_url: summary.icon_url,
+        installs: summary.installs,
+        plays: summary.plays,
+        tags: summary.tags,
+        versions: summary.versions.into_iter().map(ftb_version_view).collect(),
+    }
+}
+
+fn ftb_version_view(version: mlc_ftb::VersionSummary) -> FtbVersionView {
+    let loader = version.loader_key();
+    let loader_version = version.loader.map(|loader| loader.version);
+    FtbVersionView {
+        id: version.id,
+        name: version.name,
+        kind: version.kind,
+        game_version: version.game_version,
+        loader,
+        loader_version,
+        java: version.java,
+        recommended_memory_mb: version.recommended_memory_mb,
+        files: 0,
+        bytes: 0,
+    }
+}
+
+fn ftb_pack_view(pack: mlc_ftb::Pack) -> FtbPackView {
+    FtbPackView {
+        id: pack.id,
+        name: pack.name,
+        synopsis: pack.synopsis,
+        description: pack.description,
+        icon_url: pack.icon_url,
+        installs: pack.installs,
+        plays: pack.plays,
+        tags: pack.tags,
+        versions: pack.versions.into_iter().map(ftb_version_view).collect(),
+    }
 }
 
 /// The copy of a pack index an instance keeps.
@@ -2347,6 +2796,20 @@ fn pick_pack_version<'a>(
     })
 }
 
+fn ftb_target(version: &mlc_ftb::VersionSummary, in_place: bool) -> PackTarget {
+    PackTarget {
+        version_id: version.id.to_string(),
+        version_number: version.name.clone(),
+        version_type: version.kind.clone(),
+        game_version: version.game_version.clone(),
+        loader: version.loader_key(),
+        in_place,
+        url: String::new(),
+        sha1: None,
+        size: 0,
+    }
+}
+
 fn pack_target(version: &mlc_modrinth::Version, in_place: bool) -> Option<PackTarget> {
     let file = version
         .files
@@ -2392,6 +2855,117 @@ fn remove_stale_pack_files(game_dir: &Path, old: &PackIndex, new: &PackIndex) ->
         }
     }
     removed
+}
+
+/// Components Prism and MultiMC write into `mmc-pack.json`.
+#[derive(Debug, Default, Deserialize)]
+struct MmcPack {
+    #[serde(default)]
+    components: Vec<MmcComponent>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct MmcComponent {
+    #[serde(default)]
+    uid: String,
+    #[serde(default)]
+    version: String,
+}
+
+/// Prism components that need a loader this launcher does not install.
+const PRISM_UNSUPPORTED: &[&str] = &[
+    "org.multimc.onesix.OneSixLauncher",
+    "net.minecraft.launchwrapper",
+    "com.mumfrey.liteloader",
+    "optifine",
+    "net.optifine",
+];
+
+fn prism_loader(uid: &str) -> Option<LoaderKind> {
+    match uid {
+        "net.fabricmc.fabric-loader" => Some(LoaderKind::Fabric),
+        "org.quiltmc.quilt-loader" => Some(LoaderKind::Quilt),
+        "net.minecraftforge" => Some(LoaderKind::Forge),
+        "net.neoforged" | "net.neoforged.neoforge" => Some(LoaderKind::NeoForge),
+        _ => None,
+    }
+}
+
+/// Instance directory inside a Prism or MultiMC data folder.
+fn prism_instance_dir(path: &Path) -> Result<PathBuf> {
+    if path.join("mmc-pack.json").is_file() {
+        return Ok(path.to_path_buf());
+    }
+    if path.join("instances").is_dir() {
+        bail!(
+            "{} is a launcher data folder; pick one instance inside its instances/ folder",
+            path.display()
+        );
+    }
+    bail!(
+        "{} is not a Prism or MultiMC instance (no mmc-pack.json)",
+        path.display()
+    )
+}
+
+/// Values this launcher copies from `instance.cfg`.
+#[derive(Debug, Default)]
+struct PrismSettings {
+    name: Option<String>,
+    notes: String,
+    max_memory_mb: Option<u32>,
+}
+
+fn prism_settings(path: &Path) -> PrismSettings {
+    let Ok(text) = fs::read_to_string(path) else {
+        return PrismSettings::default();
+    };
+    let mut settings = PrismSettings::default();
+    for line in text.lines() {
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        match key.trim() {
+            "name" => settings.name = Some(value.trim().to_string()),
+            "notes" => settings.notes = value.trim().replace("\\n", "\n"),
+            "MaxMemAlloc" => {
+                settings.max_memory_mb = value.trim().parse::<u32>().ok().map(|mb| mb.clamp(512, 65536));
+            }
+            _ => {}
+        }
+    }
+    settings
+}
+
+/// Copy a game directory, leaving logs and crash reports behind.
+fn copy_game_dir(from: &Path, to: &Path) -> Result<()> {
+    fs::create_dir_all(to)?;
+    let mut stack = vec![from.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        for entry in fs::read_dir(&dir)?.flatten() {
+            let path = entry.path();
+            let name = entry.file_name().to_string_lossy().to_string();
+            let relative = path.strip_prefix(from).unwrap_or(&path);
+            if relative.components().count() == 1 && matches!(name.as_str(), "logs" | "crash-reports" | "natives") {
+                continue;
+            }
+            let meta = fs::symlink_metadata(&path)?;
+            if meta.file_type().is_symlink() {
+                continue;
+            }
+            let target = to.join(relative);
+            if meta.is_dir() {
+                fs::create_dir_all(&target)?;
+                stack.push(path);
+            } else if meta.is_file() {
+                if let Some(parent) = target.parent() {
+                    fs::create_dir_all(parent)?;
+                }
+                fs::copy(&path, &target)?;
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Quick play arguments replaced `--server/--port` in 1.20.

@@ -16,6 +16,8 @@ pub const QUILT_MAVEN: &str = "https://maven.quiltmc.org/repository/release/";
 pub const LEGACY_FABRIC_MAVEN: &str = "https://maven.legacyfabric.net/";
 /// Modrinth v2 API: project search, versions and files.
 pub const MODRINTH_API: &str = "https://api.modrinth.com/v2";
+/// FTB modpacks: the same public API the FTB App and Prism use.
+pub const FTB_API: &str = "https://api.modpacks.ch/public";
 /// Mojang's Java runtimes, the same ones the official launcher uses.
 pub const JAVA_RUNTIMES: &str =
     "https://launchermeta.mojang.com/v1/products/java-runtime/2ec0cc96c44e5a76b9c8b7c39df7210883d12871/all.json";

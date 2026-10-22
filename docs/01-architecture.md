@@ -19,6 +19,7 @@ mlc-source     network sources: Mojang, Fabric, Quilt
 mlc-forge      Forge and NeoForge installer jars: processors, patched client
 mlc-modrinth   Modrinth API: search, versions, dependency-aware installs and updates
 mlc-modpack    Modrinth modpacks (`.mrpack`): index, file downloads, overrides
+mlc-ftb        FTB modpacks: catalogue, versions, parallel file downloads
 mlc-runtime    Mojang Java runtimes: list and install them into `java/`
 mlc-java       JVM discovery and version matching
 mlc-auth       Microsoft/Xbox auth, token refresh, OS keyring

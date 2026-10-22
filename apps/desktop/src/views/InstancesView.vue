@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from "vue";
-import { api, imageUrl, type InstanceView } from "../api";
+import { api, formatDate, formatPlaytime, imageUrl, type InstanceView } from "../api";
 import CoverArt from "../components/CoverArt.vue";
 import Icon from "../components/Icon.vue";
 import { t } from "../i18n";
@@ -52,8 +52,16 @@ const visible = computed(() => {
 });
 
 function lastPlayed(instance: InstanceView): number {
+  if (instance.last_played) return instance.last_played;
   const match = instance.last_log?.match(/(\d+)\.log$/);
   return match ? Number(match[1]) : 0;
+}
+
+function playtimeText(instance: InstanceView): string {
+  if (!instance.launches) return t("instances.neverPlayed");
+  const time = formatPlaytime(instance.playtime_seconds);
+  const date = formatDate(instance.last_played);
+  return date ? t("instances.playtimeDate", { time, date }) : t("instances.playtime", { time });
 }
 
 const featured = computed(() => {
@@ -147,6 +155,7 @@ onBeforeUnmount(() => {
             <span class="badge version mono">{{ featured.version_id }}</span>
             <span class="badge"><Icon name="user" :size="12" />{{ featured.username }}</span>
             <span class="badge"><Icon name="cpu" :size="12" />{{ featured.max_memory_mb }} MB</span>
+            <span class="badge"><Icon name="clock" :size="12" />{{ playtimeText(featured) }}</span>
             <span v-if="featured.modpack" class="badge"><Icon name="package" :size="12" />{{ featured.modpack }}</span>
             <span v-if="featured.group" class="badge"><Icon name="grid" :size="12" />{{ featured.group }}</span>
             <span v-if="featured.imported" class="badge">{{ t("instances.importedBadge") }}</span>
@@ -230,6 +239,7 @@ onBeforeUnmount(() => {
                 <p class="mono">{{ instance.version_id }}</p>
                 <p v-if="instance.modpack" class="pack">{{ instance.modpack }}</p>
                 <p v-if="instance.group" class="pack">{{ instance.group }}</p>
+                <p class="pack">{{ playtimeText(instance) }}</p>
               </div>
               <div class="tile-actions">
                 <button class="icon" :title="t('instances.logsTitle')" @click="$emit('log', instance.name)">
@@ -262,6 +272,11 @@ onBeforeUnmount(() => {
   display: flex;
   flex-direction: column;
   gap: 22px;
+}
+
+/* Sections keep their height; the page scrolls instead of squeezing them. */
+.page > * {
+  flex-shrink: 0;
 }
 
 .library-bar {

@@ -8,6 +8,7 @@ license.workspace = true
 [dependencies]
 mlc-auth = { path = "../mlc-auth" }
 mlc-forge = { path = "../mlc-forge" }
+mlc-ftb = { path = "../mlc-ftb" }
 mlc-instance = { path = "../mlc-instance" }
 mlc-java = { path = "../mlc-java" }
 mlc-launch = { path = "../mlc-launch" }

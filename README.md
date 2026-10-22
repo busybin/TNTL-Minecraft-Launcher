@@ -53,7 +53,7 @@ cargo run -p mlc-cli -- updates 1.20.1-fabric            # mods; --kind resource
 cargo run -p mlc-cli -- content 1.20.1-fabric --kind resourcepack   # list, --enable / --disable one
 cargo run -p mlc-cli -- modpack ./pack.mrpack            # new instance from a .mrpack
 cargo run -p mlc-cli -- pack 1.20.1-fabric               # newer build of the pack, --apply
-cargo run -p mlc-cli -- worlds 1.20.1-fabric             # list worlds, --backup/--import/--delete
+cargo run -p mlc-cli -- worlds 1.20.1-fabric             # list worlds, --backup/--import/--delete/--duplicate
 cargo run -p mlc-cli -- add-file 1.20.1-fabric mod.jar   # --kind resourcepack|shader for zips
 cargo run -p mlc-cli -- duplicate 1.20.1-fabric copy     # copy an instance
 cargo run -p mlc-cli -- export 1.20.1-fabric -o pack.mrpack
@@ -65,6 +65,9 @@ cargo run -p mlc-cli -- login                            # Microsoft device code
 cargo run -p mlc-cli -- ping play.example.net
 cargo run -p mlc-cli -- packs fabulously                 # search Modrinth modpacks
 cargo run -p mlc-cli -- packs --install 1KVo5zza --name FO
+cargo run -p mlc-cli -- ftb skies                        # search the FTB catalogue
+cargo run -p mlc-cli -- ftb --pack 103                   # versions of one FTB pack
+cargo run -p mlc-cli -- ftb --install 103 --name skies   # newest build, or --version <id>
 cargo run -p mlc-cli -- servers 1.20.1-fabric            # --add "Name|host:port" / --remove INDEX
 cargo run -p mlc-cli -- crashes 1.20.1-fabric            # --show FILE / --delete FILE
 cargo run -p mlc-cli -- screenshots 1.20.1-fabric        # --delete FILE
@@ -94,7 +97,9 @@ The interface ships in English and Chinese; pick the language under Settings.
 The data directory defaults to the platform data dir (`~/.local/share/mc-launcher`
 on Linux, `%APPDATA%\mc-launcher` on Windows). Override it with `--root` or
 `MLC_ROOT`. `mlc import <path-to-.minecraft>` registers an existing installation
-instead of downloading.
+instead of downloading. Pointing `mlc import` at a Prism Launcher or MultiMC
+instance folder copies its game directory and installs the version and loader
+from `mmc-pack.json`.
 
 ## License
 

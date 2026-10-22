@@ -334,17 +334,33 @@ fn set_mod_enabled(
 }
 
 #[tauri::command]
-fn import_instance(
+async fn import_instance(
+    app: tauri::AppHandle,
     state: State<'_, AppState>,
     path: String,
     name: Option<String>,
     version: Option<String>,
 ) -> Result<String, String> {
     let launcher = state_launcher(&state);
-    launcher
-        .import_instance(std::path::Path::new(&path), name.as_deref(), version.as_deref())
-        .map(|instance| instance.name)
+    let path = PathBuf::from(path);
+    tauri::async_runtime::spawn_blocking(move || {
+        if path.join("mmc-pack.json").is_file() || path.join("instances").is_dir() {
+            // Prism/MultiMC instances describe their loader, so the version and
+            // the loader have to be installed rather than just registered.
+            launcher
+                .import_prism_instance(&path, name.as_deref(), &|event| {
+                    let _ = app.emit("install-progress", &event);
+                })
+                .map(|instance| instance.name)
+        } else {
+            launcher
+                .import_instance(&path, name.as_deref(), version.as_deref())
+                .map(|instance| instance.name)
+        }
         .map_err(message)
+    })
+    .await
+    .map_err(message)?
 }
 
 #[tauri::command]
@@ -617,13 +633,15 @@ fn launch_instance(app: tauri::AppHandle, state: State<'_, AppState>, name: Stri
                 }),
             },
         };
-        let _ = exit_app.emit("game-exit", exit.clone());
         if let Some(state) = exit_app.try_state::<AppState>() {
+            let launcher = Launcher::from_root(Some(state.launcher.root.clone()));
+            let _ = launcher.record_playtime(&name, exit.duration_ms);
             let mut running = state.game.lock().unwrap_or_else(|poison| poison.into_inner());
             if running.as_ref().is_some_and(|game| game.name == name) {
                 *running = None;
             }
         }
+        let _ = exit_app.emit("game-exit", exit.clone());
     });
     Ok(pid)
 }
@@ -672,6 +690,16 @@ fn list_worlds(
     name: String,
 ) -> Result<Vec<mlc_instance::worlds::WorldInfo>, String> {
     state_launcher(&state).worlds(&name).map_err(message)
+}
+
+#[tauri::command]
+fn duplicate_world(
+    state: State<'_, AppState>,
+    name: String,
+    world: String,
+) -> Result<mlc_instance::worlds::WorldInfo, String> {
+    ensure_stopped(&state, &name)?;
+    state_launcher(&state).duplicate_world(&name, &world).map_err(message)
 }
 
 #[tauri::command]
@@ -1190,6 +1218,54 @@ async fn install_modpack_project(
 }
 
 #[tauri::command]
+async fn search_ftb_packs(
+    state: State<'_, AppState>,
+    query: String,
+    limit: u32,
+) -> Result<Vec<mlc_app::FtbPackView>, String> {
+    let launcher = state_launcher(&state);
+    tauri::async_runtime::spawn_blocking(move || launcher.search_ftb_packs(&query, limit).map_err(message))
+        .await
+        .map_err(message)?
+}
+
+#[tauri::command]
+async fn ftb_pack(state: State<'_, AppState>, id: u64) -> Result<mlc_app::FtbPackView, String> {
+    let launcher = state_launcher(&state);
+    tauri::async_runtime::spawn_blocking(move || launcher.ftb_pack(id).map_err(message))
+        .await
+        .map_err(message)?
+}
+
+#[tauri::command]
+async fn install_ftb_pack(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    pack_id: u64,
+    version_id: Option<u64>,
+    instance_name: Option<String>,
+) -> Result<mlc_app::ModpackReport, String> {
+    let launcher = state_launcher(&state);
+    tauri::async_runtime::spawn_blocking(move || {
+        launcher
+            .install_ftb_pack(
+                pack_id,
+                version_id,
+                instance_name.as_deref(),
+                &|event| {
+                    let _ = app.emit("install-progress", &event);
+                },
+                &|event| {
+                    let _ = app.emit("pack-progress", &event);
+                },
+            )
+            .map_err(message)
+    })
+    .await
+    .map_err(message)?
+}
+
+#[tauri::command]
 async fn server_status(
     host: String,
     port: u16,
@@ -1352,6 +1428,7 @@ fn main() {
             check_pack_update,
             update_pack,
             list_worlds,
+            duplicate_world,
             list_datapacks,
             set_datapack_enabled,
             add_datapack,
@@ -1407,6 +1484,9 @@ fn main() {
             poll_msa_login,
             search_modpacks,
             install_modpack_project,
+            search_ftb_packs,
+            ftb_pack,
+            install_ftb_pack,
             server_status
         ])
         .run(tauri::generate_context!())

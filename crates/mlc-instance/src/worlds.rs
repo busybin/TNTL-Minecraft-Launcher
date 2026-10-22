@@ -52,6 +52,8 @@ pub struct WorldInfo {
     /// `survival`, `creative`, `adventure` or `spectator`.
     pub game_mode: Option<String>,
     pub hardcore: bool,
+    /// `RandomSeed` from `level.dat`.
+    pub seed: Option<i64>,
     /// Milliseconds since the epoch, as written by the game.
     pub last_played_ms: Option<i64>,
     pub size: u64,
@@ -125,6 +127,7 @@ fn read_world(path: &Path, dir: &str) -> Result<WorldInfo, WorldError> {
             .get("hardcore")
             .and_then(Nbt::as_byte)
             .is_some_and(|value| value != 0),
+        seed: level.get("RandomSeed").and_then(Nbt::as_long),
         last_played_ms: level
             .get("LastPlayed")
             .and_then(Nbt::as_long)
@@ -229,6 +232,22 @@ pub fn delete(game_dir: &Path, world: &str) -> Result<(), WorldError> {
     fs::remove_dir_all(&path).map_err(|error| io_err(&path, error))
 }
 
+/// Copy a world under a new directory name. The copy keeps its `level.dat`, so
+/// the game lists it under the same display name with a `-2` suffix.
+pub fn duplicate(game_dir: &Path, world: &str, new_dir: &str) -> Result<WorldInfo, WorldError> {
+    let from = world_path(game_dir, world)?;
+    if !valid_name(new_dir) || new_dir.is_empty() {
+        return Err(WorldError::Invalid(format!("invalid world name {new_dir}")));
+    }
+    let to = unique_dir(&saves_dir(game_dir), new_dir);
+    copy_dir(&from, &to)?;
+    let dir = to
+        .file_name()
+        .map(|name| name.to_string_lossy().to_string())
+        .unwrap_or_else(|| new_dir.to_string());
+    read_world(&to, &dir)
+}
+
 /// Import a world archive (`zip` with `level.dat` at the root or inside one
 /// top-level directory). Returns the new world.
 pub fn import(game_dir: &Path, archive: &Path) -> Result<WorldInfo, WorldError> {
@@ -319,6 +338,20 @@ fn world_path(game_dir: &Path, world: &str) -> Result<PathBuf, WorldError> {
 
 fn valid_name(name: &str) -> bool {
     !name.is_empty() && name != "." && name != ".." && !name.contains(['/', '\\'])
+}
+
+fn copy_dir(from: &Path, to: &Path) -> Result<(), WorldError> {
+    fs::create_dir_all(to).map_err(|error| io_err(to, error))?;
+    for entry in fs::read_dir(from).map_err(|error| io_err(from, error))?.flatten() {
+        let path = entry.path();
+        let target = to.join(entry.file_name());
+        if path.is_dir() {
+            copy_dir(&path, &target)?;
+        } else if path.is_file() {
+            fs::copy(&path, &target).map_err(|error| io_err(&target, error))?;
+        }
+    }
+    Ok(())
 }
 
 fn unique_dir(parent: &Path, name: &str) -> PathBuf {

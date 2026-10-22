@@ -542,6 +542,11 @@ async function copyRoot() {
   padding-bottom: 4px;
 }
 
+/* Panels keep their height; the page scrolls instead of squeezing them. */
+.page > * {
+  flex-shrink: 0;
+}
+
 .panel {
   padding: 20px;
   display: flex;

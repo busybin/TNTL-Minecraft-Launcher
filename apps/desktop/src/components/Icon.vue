@@ -32,6 +32,7 @@ const icons: Record<string, string> = {
     '<rect x="3.5" y="5" width="17" height="14" rx="2.5"/><circle cx="9" cy="10.5" r="1.6"/><path d="M5 17l4.5-4 3 2.5 3.1-3L20 17"/>',
   server:
     '<rect x="3.5" y="4.5" width="17" height="6" rx="2"/><rect x="3.5" y="13.5" width="17" height="6" rx="2"/><path d="M7 7.5h.01"/><path d="M7 16.5h.01"/>',
+  clock: '<circle cx="12" cy="12" r="8.2"/><path d="M12 7.5V12l3 2"/>',
 };
 
 const body = computed(() => icons[props.name] ?? icons.cube);

@@ -16,6 +16,7 @@ pub mod crashes;
 pub mod datapacks;
 pub mod mods;
 pub mod nbt;
+pub mod playtime;
 pub mod screenshots;
 pub mod servers;
 pub mod worlds;

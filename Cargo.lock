@@ -808,6 +808,7 @@ dependencies = [
  "dirs",
  "mlc-auth",
  "mlc-forge",
+ "mlc-ftb",
  "mlc-instance",
  "mlc-java",
  "mlc-launch",
@@ -870,6 +871,18 @@ dependencies = [
  "serde_json",
  "thiserror",
  "zip",
+]
+
+[[package]]
+name = "mlc-ftb"
+version = "0.0.0"
+dependencies = [
+ "mlc-modpack",
+ "mlc-source",
+ "mlc-store",
+ "serde",
+ "serde_json",
+ "thiserror",
 ]
 
 [[package]]

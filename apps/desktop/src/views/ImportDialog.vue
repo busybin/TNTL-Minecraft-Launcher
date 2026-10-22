@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { ref } from "vue";
-import { api } from "../api";
+import { onMounted, onUnmounted, ref } from "vue";
+import { api, events, type InstallEvent, type UnlistenFn } from "../api";
 import Icon from "../components/Icon.vue";
 import { t } from "../i18n";
 
@@ -11,6 +11,18 @@ const name = ref("");
 const version = ref("");
 const busy = ref(false);
 const error = ref<string | null>(null);
+const stage = ref<InstallEvent | null>(null);
+const unlisteners: UnlistenFn[] = [];
+
+onMounted(async () => {
+  try {
+    unlisteners.push(await events.onInstallProgress((event) => (stage.value = event)));
+  } catch (cause) {
+    error.value = String(cause);
+  }
+});
+
+onUnmounted(() => unlisteners.forEach((unlisten) => unlisten()));
 
 async function run() {
   const target = path.value.trim();
@@ -20,6 +32,7 @@ async function run() {
   }
   busy.value = true;
   error.value = null;
+  stage.value = null;
   try {
     const imported = await api.importInstance(
       target,
@@ -65,6 +78,9 @@ async function run() {
         <p class="hint">
           <Icon name="info" :size="13" />
           <span>{{ t("import.hint") }}</span>
+        </p>
+        <p v-if="busy && stage" class="hint mono">
+          {{ stage.stage }} {{ stage.done }}/{{ stage.total }}
         </p>
       </div>
 
