@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import {
   api,
   events,
@@ -8,8 +8,13 @@ import {
   type ContentFile,
   type CrashReport,
   type DatapackInfo,
+  type InstallEvent,
   type InstanceConfig,
   type JavaView,
+  type LoaderKind,
+  type LoaderStatus,
+  type LoaderUpdate,
+  type LoaderView,
   type ModInfo,
   type ModProgress,
   type ModUpdate,
@@ -84,6 +89,16 @@ const shots = ref<Screenshot[]>([]);
 const shotPreview = ref<{ file: string; url: string } | null>(null);
 const archiveStatus = ref<string | null>(null);
 const archiving = ref(false);
+const loaderStatus = ref<LoaderStatus | null>(null);
+const loaderPick = ref<"vanilla" | LoaderKind>("vanilla");
+const loaderVersion = ref<string | null>(null);
+const loaderVersions = ref<LoaderView[]>([]);
+const loaderLoading = ref(false);
+const loaderBusy = ref(false);
+const loaderChecking = ref(false);
+const loaderUpdate = ref<LoaderUpdate | null>(null);
+const loaderStatusText = ref<string | null>(null);
+const loaderStage = ref<InstallEvent | null>(null);
 let unlisten: UnlistenFn[] = [];
 
 const javaChoices = computed<JavaView[]>(() => {
@@ -95,8 +110,150 @@ const javaChoices = computed<JavaView[]>(() => {
   return choices;
 });
 
+const LOADER_LABELS: Record<LoaderKind, string> = {
+  fabric: "Fabric",
+  quilt: "Quilt",
+  legacyfabric: "Legacy Fabric",
+  forge: "Forge",
+  neoforge: "NeoForge",
+};
+
+const LOADER_STAGES = ["manifest", "metadata", "libraries", "assets", "installer", "processors"];
+
+const stableLoaderVersions = computed(() => loaderVersions.value.filter((entry) => entry.stable));
+const betaLoaderVersions = computed(() => loaderVersions.value.filter((entry) => !entry.stable));
+const loaderLabel = computed(() =>
+  loaderPick.value === "vanilla" ? "Vanilla" : LOADER_LABELS[loaderPick.value],
+);
+const loaderProgress = computed(() => {
+  const stage = loaderStage.value;
+  if (!stage || !stage.total) return 0;
+  return Math.min(100, Math.round((stage.done / stage.total) * 100));
+});
+const loaderStageLabel = computed(() => {
+  const stage = loaderStage.value;
+  if (!stage) return "";
+  const name = LOADER_STAGES.includes(stage.stage) ? t(`install.stage.${stage.stage}`) : stage.stage;
+  return t("editor.loaderProgress", { stage: name, done: stage.done, total: stage.total });
+});
+
+watch(loaderPick, (kind) => {
+  loaderUpdate.value = null;
+  if (kind === "vanilla") {
+    loaderVersions.value = [];
+    loaderVersion.value = null;
+    return;
+  }
+  void loadLoaderBuilds(kind);
+});
+
+async function loadLoaderBuilds(kind: LoaderKind) {
+  const game = loaderStatus.value?.game_version;
+  if (!game) return;
+  loaderLoading.value = true;
+  loaderVersions.value = [];
+  loaderVersion.value = null;
+  try {
+    loaderVersions.value = await api.listLoaders(game, kind);
+    const current = loaderStatus.value?.kind === kind ? loaderStatus.value.version : null;
+    loaderVersion.value =
+      current && loaderVersions.value.some((entry) => entry.version === current)
+        ? current
+        : (loaderVersions.value.find((entry) => entry.stable)?.version ?? loaderVersions.value[0]?.version ?? null);
+  } catch (cause) {
+    error.value = String(cause);
+  } finally {
+    loaderLoading.value = false;
+  }
+}
+
+async function reloadLoader() {
+  try {
+    const status = await api.loaderStatus(config.value?.name ?? props.name);
+    loaderStatus.value = status;
+    loaderPick.value = (status.kind ?? "vanilla") as "vanilla" | LoaderKind;
+  } catch (cause) {
+    error.value = String(cause);
+  }
+}
+
+async function switchLoader(kind: "vanilla" | LoaderKind, version: string | null) {
+  const instance = config.value?.name ?? props.name;
+  if (props.running) {
+    error.value = t("editor.runningLocked");
+    return;
+  }
+  loaderBusy.value = true;
+  loaderStage.value = null;
+  loaderStatusText.value = null;
+  loaderUpdate.value = null;
+  try {
+    const status =
+      kind === "vanilla" ? await api.removeLoader(instance) : await api.installLoader(instance, kind, version);
+    loaderStatus.value = status;
+    if (config.value) config.value.version_id = status.version_id;
+    loaderStatusText.value =
+      kind === "vanilla"
+        ? t("editor.loaderRemoved", { version: status.game_version })
+        : t("editor.loaderSwitched", { loader: LOADER_LABELS[kind], version: status.version ?? version ?? "" });
+    loaderPick.value = (status.kind ?? "vanilla") as "vanilla" | LoaderKind;
+    mods.value = await api.listMods(instance);
+  } catch (cause) {
+    error.value = String(cause);
+  } finally {
+    loaderBusy.value = false;
+    loaderStage.value = null;
+  }
+}
+
+function applyLoader() {
+  if (loaderPick.value === "vanilla") {
+    const status = loaderStatus.value;
+    if (!status?.kind) return;
+    const label = LOADER_LABELS[status.kind];
+    if (!window.confirm(t("editor.loaderRemoveConfirm", { loader: label, version: status.game_version }))) return;
+    void switchLoader("vanilla", null);
+    return;
+  }
+  void switchLoader(loaderPick.value, loaderVersion.value);
+}
+
+function applyLoaderUpdate() {
+  const update = loaderUpdate.value;
+  if (update) void switchLoader(update.kind, update.latest);
+}
+
+async function checkLoaderUpdates() {
+  loaderChecking.value = true;
+  loaderUpdate.value = null;
+  loaderStatusText.value = null;
+  try {
+    const update = await api.checkLoaderUpdate(config.value?.name ?? props.name);
+    loaderUpdate.value = update;
+    if (!update.newer) {
+      loaderStatusText.value = t("editor.loaderUpToDate", {
+        loader: LOADER_LABELS[update.kind],
+        version: update.current,
+      });
+    }
+  } catch (cause) {
+    error.value = String(cause);
+  } finally {
+    loaderChecking.value = false;
+  }
+}
+
+function onLoaderProgress(event: InstallEvent) {
+  if (!loaderBusy.value) return;
+  loaderStage.value = event;
+}
+
 onMounted(async () => {
-  unlisten = [await events.onModProgress(onProgress), await events.onPackProgress(onPackProgress)];
+  unlisten = [
+    await events.onModProgress(onProgress),
+    await events.onPackProgress(onPackProgress),
+    await events.onInstallProgress(onLoaderProgress),
+  ];
   try {
     config.value = await api.loadInstance(props.name);
     name.value = config.value.name;
@@ -109,7 +266,14 @@ onMounted(async () => {
     const boot = await api.bootstrap();
     java.value = boot.java;
     mods.value = await api.listMods(props.name);
-    await Promise.all([reloadContent(), reloadWorlds(), loadIcon(), reloadServers(), reloadMedia()]);
+    await Promise.all([
+      reloadContent(),
+      reloadWorlds(),
+      loadIcon(),
+      reloadServers(),
+      reloadMedia(),
+      reloadLoader(),
+    ]);
   } catch (cause) {
     error.value = String(cause);
   }
@@ -864,6 +1028,134 @@ async function save() {
               </div>
             </label>
           </div>
+        </div>
+
+        <div class="group">
+          <div class="group-head">
+            <h3>
+              {{ t("editor.loader") }}
+              <span v-if="loaderStatus?.kind" class="count">
+                {{ loaderStatus.kind ? LOADER_LABELS[loaderStatus.kind] : "" }}
+              </span>
+            </h3>
+            <button
+              class="ghost small"
+              :disabled="loaderChecking || loaderBusy || !loaderStatus?.kind"
+              @click="checkLoaderUpdates"
+            >
+              <Icon name="refresh" :size="13" />
+              {{ loaderChecking ? t("editor.checking") : t("editor.loaderCheckUpdate") }}
+            </button>
+          </div>
+          <p v-if="loaderStatus" class="hint">
+            {{
+              loaderStatus.kind
+                ? t("editor.loaderCurrent", {
+                    loader: LOADER_LABELS[loaderStatus.kind],
+                    version: loaderStatus.version ?? "",
+                  })
+                : t("editor.loaderVanilla", { version: loaderStatus.game_version })
+            }}
+          </p>
+          <div v-if="loaderUpdate?.newer" class="updates">
+            <div class="updates-head">
+              <span>
+                {{ t("editor.loaderUpdateAvailable", { current: loaderUpdate.current, latest: loaderUpdate.latest }) }}
+              </span>
+              <button class="ghost small" :disabled="loaderBusy || running" @click="applyLoaderUpdate">
+                {{ t("editor.update") }}
+              </button>
+            </div>
+          </div>
+          <label>
+            <span>{{ t("editor.loaderPick") }}</span>
+            <div class="segmented">
+              <button
+                :class="{ active: loaderPick === 'vanilla' }"
+                :disabled="loaderBusy || running"
+                @click="loaderPick = 'vanilla'"
+              >
+                Vanilla
+              </button>
+              <button
+                :class="{ active: loaderPick === 'fabric' }"
+                :disabled="loaderBusy || running"
+                @click="loaderPick = 'fabric'"
+              >
+                Fabric
+              </button>
+              <button
+                :class="{ active: loaderPick === 'quilt' }"
+                :disabled="loaderBusy || running"
+                @click="loaderPick = 'quilt'"
+              >
+                Quilt
+              </button>
+              <button
+                :class="{ active: loaderPick === 'legacyfabric' }"
+                :disabled="loaderBusy || running"
+                @click="loaderPick = 'legacyfabric'"
+              >
+                Legacy Fabric
+              </button>
+              <button
+                :class="{ active: loaderPick === 'forge' }"
+                :disabled="loaderBusy || running"
+                @click="loaderPick = 'forge'"
+              >
+                Forge
+              </button>
+              <button
+                :class="{ active: loaderPick === 'neoforge' }"
+                :disabled="loaderBusy || running"
+                @click="loaderPick = 'neoforge'"
+              >
+                NeoForge
+              </button>
+            </div>
+          </label>
+          <label v-if="loaderPick !== 'vanilla'">
+            <span>{{ t("install.build", { loader: loaderLabel }) }}</span>
+            <select v-model="loaderVersion" :disabled="loaderBusy || running || loaderLoading">
+              <option v-if="loaderLoading || !loaderVersions.length" :value="null">
+                {{ loaderLoading ? t("install.loadingBuilds") : t("install.noBuilds") }}
+              </option>
+              <optgroup v-if="stableLoaderVersions.length" :label="t('install.stable')">
+                <option v-for="entry in stableLoaderVersions" :key="entry.version" :value="entry.version">
+                  {{ entry.version }}
+                </option>
+              </optgroup>
+              <optgroup v-if="betaLoaderVersions.length" :label="t('install.beta')">
+                <option v-for="entry in betaLoaderVersions" :key="entry.version" :value="entry.version">
+                  {{ entry.version }}
+                </option>
+              </optgroup>
+            </select>
+          </label>
+          <div class="field-row">
+            <button
+              class="primary small"
+              :disabled="
+                loaderBusy || running || (loaderPick === 'vanilla' ? !loaderStatus?.kind : !loaderVersion)
+              "
+              @click="applyLoader"
+            >
+              {{ loaderBusy ? t("editor.loaderInstalling") : t("editor.loaderApply") }}
+            </button>
+          </div>
+          <div v-if="loaderBusy && loaderStage" class="progress-block">
+            <div class="progress-head">
+              <span>{{ loaderStageLabel }}</span>
+              <span class="mono">{{ loaderProgress }}%</span>
+            </div>
+            <div class="bar"><div class="fill" :style="{ width: `${loaderProgress}%` }" /></div>
+            <div class="progress-foot mono">
+              <span>{{ formatBytes(loaderStage.bytes) }}</span>
+              <span>{{ formatBytes(loaderStage.bytes_total ?? 0) }}</span>
+            </div>
+          </div>
+          <p v-if="loaderStatusText" class="hint">{{ loaderStatusText }}</p>
+          <p class="hint">{{ t("editor.loaderHint") }}</p>
         </div>
 
         <div class="group">
@@ -1647,5 +1939,74 @@ footer .ghost:first-child {
   display: block;
   width: 100%;
   height: auto;
+}
+
+.segmented {
+  display: inline-flex;
+  flex-wrap: wrap;
+  padding: 3px;
+  gap: 2px;
+  background: var(--surface-3);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+
+.segmented button {
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font-size: 12px;
+  padding: 6px 12px;
+  border-radius: 7px;
+}
+
+.segmented button:hover:not(:disabled) {
+  background: var(--surface-4);
+}
+
+.segmented button.active {
+  background: rgba(92, 224, 140, 0.14);
+  color: var(--text);
+  box-shadow: inset 0 0 0 1px rgba(92, 224, 140, 0.22);
+}
+
+.progress-block {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 12px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: var(--field-soft);
+}
+
+.progress-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.bar {
+  height: 6px;
+  border-radius: 999px;
+  background: var(--surface-5);
+  overflow: hidden;
+}
+
+.fill {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, var(--teal), var(--accent));
+  box-shadow: 0 0 14px rgba(92, 224, 140, 0.5);
+  transition: width 160ms ease;
+}
+
+.progress-foot {
+  display: flex;
+  justify-content: space-between;
+  font-size: 10.5px;
+  color: var(--muted-2);
 }
 </style>

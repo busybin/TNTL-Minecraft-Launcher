@@ -66,6 +66,12 @@ enum Command {
         #[arg(long, default_value_t = 15)]
         limit: usize,
     },
+    /// Show, change or update the mod loader of an instance.
+    Loader {
+        instance: String,
+        #[command(subcommand)]
+        action: Option<LoaderAction>,
+    },
     /// Register an existing .minecraft directory as an instance.
     Import {
         path: PathBuf,
@@ -340,6 +346,23 @@ enum Command {
     /// Show environment and installation information.
     Doctor,
 }
+
+#[derive(Subcommand)]
+enum LoaderAction {
+    /// Install a loader, or switch to another one.
+    Install {
+        /// `fabric`, `quilt`, `legacyfabric`, `forge` or `neoforge`.
+        loader: String,
+        /// Loader build; defaults to the newest stable one.
+        #[arg(long)]
+        version: Option<String>,
+    },
+    /// Remove the loader and launch vanilla.
+    Remove,
+    /// Check whether a newer loader build is published.
+    Check,
+}
+
 fn main() {
     let cli = Cli::parse();
     match run(cli) {
@@ -373,6 +396,7 @@ fn run(cli: Cli) -> Result<i32> {
             name,
         ),
         Command::Loaders { version, loader, limit } => cmd_loaders(&launcher, &version, &loader, limit),
+        Command::Loader { instance, action } => cmd_loader(&launcher, &instance, action),
         Command::Import { path, name, version } => cmd_import(&launcher, &path, name, version),
         Command::Rename { instance, name } => cmd_rename(&launcher, &instance, &name),
         Command::Delete { instance, yes } => cmd_delete(&launcher, &instance, yes),
@@ -627,6 +651,58 @@ fn cmd_loaders(launcher: &Launcher, version: &str, loader: &str, limit: usize) -
     for entry in versions.iter().take(limit) {
         let tag = if entry.stable { "stable" } else { "beta" };
         println!("{:<20} {tag}", entry.version);
+    }
+    Ok(0)
+}
+
+fn cmd_loader(launcher: &Launcher, instance: &str, action: Option<LoaderAction>) -> Result<i32> {
+    match action {
+        None => {
+            let status = launcher.loader_status(instance)?;
+            match (status.kind, status.version) {
+                (Some(kind), version) => println!(
+                    "{instance}: {kind} {} on {}",
+                    version.unwrap_or_else(|| "?".to_string()),
+                    status.game_version
+                ),
+                (None, _) => println!("{instance}: vanilla {}", status.game_version),
+            }
+            println!("version id: {}", status.version_id);
+        }
+        Some(LoaderAction::Install { loader, version }) => {
+            let kind = LoaderKind::from_key(&loader).with_context(|| {
+                format!("unknown loader {loader}; expected fabric, quilt, legacyfabric, forge or neoforge")
+            })?;
+            let last_stage = std::sync::Mutex::new(String::new());
+            let status = launcher.install_loader(instance, kind, version.as_deref(), &|event: InstallEvent| {
+                let mut stage = last_stage.lock().unwrap_or_else(|poison| poison.into_inner());
+                if *stage != event.stage {
+                    println!("{}: {} files", event.stage, event.total);
+                    *stage = event.stage.to_string();
+                }
+            })?;
+            println!(
+                "{instance}: {} {} on {}",
+                status.kind.unwrap_or_else(|| "vanilla".to_string()),
+                status.version.unwrap_or_default(),
+                status.game_version
+            );
+        }
+        Some(LoaderAction::Remove) => {
+            let status = launcher.remove_loader(instance)?;
+            println!("{instance}: vanilla {} ({})", status.game_version, status.version_id);
+        }
+        Some(LoaderAction::Check) => {
+            let update = launcher.check_loader_update(instance)?;
+            if update.newer {
+                println!(
+                    "{} {} -> {} (mlc loader {instance} install {} --version {})",
+                    update.kind, update.current, update.latest, update.kind, update.latest
+                );
+            } else {
+                println!("{} {} is the newest build", update.kind, update.current);
+            }
+        }
     }
     Ok(0)
 }

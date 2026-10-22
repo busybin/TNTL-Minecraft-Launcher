@@ -71,6 +71,7 @@ pub(super) fn run(
     progress: &(dyn Fn(InstallEvent) + Send + Sync),
 ) -> Result<ForgeInstall, ForgeError> {
     let roots = &installer.roots;
+    let version = kind.maven_version(game, version);
     let client_jar = roots.client_jar(game);
     if !client_jar.is_file() {
         return Err(ForgeError::Inconsistent(format!(
@@ -78,7 +79,7 @@ pub(super) fn run(
         )));
     }
 
-    let installer_path = download_installer(installer, kind, game, version, progress)?;
+    let installer_path = download_installer(installer, kind, game, &version, progress)?;
     let mut archive = open_archive(&installer_path)?;
 
     let profile_bytes = read_entry(&mut archive, "install_profile.json")?
@@ -98,7 +99,7 @@ pub(super) fn run(
         version: version.to_string(),
         message: format!("{json_entry}: {error}"),
     })?;
-    validate_profile(&json, game, version)?;
+    validate_profile(&json, game, &version)?;
 
     // Processors read `/data/*` entries (binary patches) from the installer.
     let work_dir = roots.root.join("cache").join("forge").join(&json.id);

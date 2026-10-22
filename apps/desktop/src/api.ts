@@ -61,6 +61,20 @@ export interface LoaderView {
 
 export type LoaderKind = "fabric" | "quilt" | "legacyfabric" | "forge" | "neoforge";
 
+export interface LoaderStatus {
+  game_version: string;
+  kind: LoaderKind | null;
+  version: string | null;
+  version_id: string;
+}
+
+export interface LoaderUpdate {
+  kind: LoaderKind;
+  current: string;
+  latest: string;
+  newer: boolean;
+}
+
 export interface ModInfo {
   file: string;
   id: string;
@@ -361,6 +375,11 @@ export const api = {
   listVersions: (snapshots: boolean) => invoke<VersionView[]>("list_versions", { snapshots }),
   listLoaders: (game: string, loader: LoaderKind) =>
     invoke<LoaderView[]>("list_loaders", { game, loader }),
+  loaderStatus: (name: string) => invoke<LoaderStatus>("loader_status", { name }),
+  installLoader: (name: string, loader: LoaderKind, version: string | null) =>
+    invoke<LoaderStatus>("install_loader", { name, loader, version }),
+  removeLoader: (name: string) => invoke<LoaderStatus>("remove_loader", { name }),
+  checkLoaderUpdate: (name: string) => invoke<LoaderUpdate>("check_loader_update", { name }),
   installVersion: (
     version: string,
     assets: boolean,

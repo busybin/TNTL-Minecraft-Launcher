@@ -173,6 +173,29 @@ pub struct VersionEnvironment {
     pub loader: Option<String>,
 }
 
+/// Mod loader an instance currently runs, derived from its version chain.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LoaderStatus {
+    /// Vanilla version the loader sits on.
+    pub game_version: String,
+    /// `fabric`, `quilt`, `legacyfabric`, `forge`, `neoforge`, or `None` for vanilla.
+    pub kind: Option<String>,
+    /// Loader build in the form `loader_versions` returns it.
+    pub version: Option<String>,
+    /// Version id the instance launches.
+    pub version_id: String,
+}
+
+/// Newest loader build published for an instance's game version.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LoaderUpdate {
+    pub kind: String,
+    pub current: String,
+    pub latest: String,
+    /// True when a newer build than `current` is published.
+    pub newer: bool,
+}
+
 /// One page of Modrinth search results, scoped to an instance.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ModSearchPage {
@@ -741,6 +764,118 @@ impl Launcher {
         Ok(http.loader_versions(kind, game)?)
     }
 
+    /// Mod loader an instance runs right now; `None` for vanilla.
+    pub fn loader_status(&self, name: &str) -> Result<LoaderStatus> {
+        let instance = self.load_instance(name)?;
+        let layout = instance.layout(&self.root);
+        let chain = self.load_chain(&layout, &instance.version_id)?;
+        let environment = environment_from_chain(&instance.version_id, &chain);
+        let loader = installed_loader(&chain, &environment.game_version);
+        Ok(LoaderStatus {
+            game_version: environment.game_version,
+            kind: loader.as_ref().map(|(kind, _)| kind.key().to_string()),
+            version: loader.map(|(_, version)| version),
+            version_id: instance.version_id,
+        })
+    }
+
+    /// Install or switch the mod loader of an existing instance. Version files
+    /// land in the instance's own shared root, so imported instances keep
+    /// their `.minecraft` self-contained.
+    pub fn install_loader(
+        &self,
+        name: &str,
+        kind: LoaderKind,
+        version: Option<&str>,
+        progress: &(dyn Fn(InstallEvent) + Send + Sync),
+    ) -> Result<LoaderStatus> {
+        let mut instance = self.load_instance(name)?;
+        let layout = instance.layout(&self.root);
+        let environment = self.environment(name)?;
+        let game = environment.game_version;
+        let http = Http::new()?;
+        let target = match kind {
+            kind if kind.is_installer() => {
+                let request = InstallRequest {
+                    version: game,
+                    loader: Some(kind),
+                    loader_version: version.map(str::to_string),
+                    assets: true,
+                    instance: None,
+                };
+                self.install_forge(&layout, &http, &request, kind, progress)?
+            }
+            kind => {
+                let (id, profile) = self.loader_profile(&http, &game, kind, version)?;
+                mlc_store::atomic_write(&layout.version_json(&id), &profile)?;
+                let options = InstallOptions {
+                    assets: true,
+                    concurrency: self.settings().concurrency,
+                };
+                Installer::new(&http, layout.clone(), Environment::current()).install(&id, &options, progress)?;
+                id
+            }
+        };
+        instance.version_id = target;
+        self.save_instance(&instance)?;
+        self.loader_status(name)
+    }
+
+    /// Drop the mod loader and launch the vanilla version underneath it.
+    pub fn remove_loader(&self, name: &str) -> Result<LoaderStatus> {
+        let mut instance = self.load_instance(name)?;
+        let environment = self.environment(name)?;
+        if environment.loader.is_none() {
+            bail!("instance {name} has no mod loader");
+        }
+        let layout = instance.layout(&self.root);
+        if !layout.version_json(&environment.game_version).exists() {
+            bail!(
+                "vanilla {} is not installed in {}",
+                environment.game_version,
+                layout.root.display()
+            );
+        }
+        instance.version_id = environment.game_version;
+        self.save_instance(&instance)?;
+        self.loader_status(name)
+    }
+
+    /// Compare the instance's loader with the newest published build.
+    pub fn check_loader_update(&self, name: &str) -> Result<LoaderUpdate> {
+        let status = self.loader_status(name)?;
+        let kind_key = status
+            .kind
+            .clone()
+            .with_context(|| format!("instance {name} has no mod loader"))?;
+        let current = status.version.clone().unwrap_or_default();
+        let kind = LoaderKind::from_key(&kind_key).with_context(|| format!("unknown loader {kind_key}"))?;
+        let versions = self.loader_versions(&status.game_version, kind)?;
+        let latest = versions
+            .iter()
+            .find(|entry| entry.stable)
+            .or_else(|| versions.first())
+            .with_context(|| format!("no {kind} build is published for {}", status.game_version))?;
+        // The lists are newest first, so the current build sitting before the
+        // newest stable one means the instance is on a prerelease or a fork.
+        let newer = match versions.iter().position(|entry| entry.version == current) {
+            Some(index) => {
+                let latest_index = versions
+                    .iter()
+                    .position(|entry| entry.version == latest.version)
+                    .unwrap_or(0);
+                index > latest_index
+            }
+            None => latest.version != current,
+        };
+        Ok(LoaderUpdate {
+            kind: kind_key,
+            current,
+            latest: latest.version.clone(),
+            newer,
+        })
+    }
+
     /// Download a version (and its loader, if asked) and optionally register it
     /// as an instance.
     pub fn install(
@@ -758,7 +893,7 @@ impl Launcher {
 
         let http = Http::new()?;
         let target = match request.loader {
-            Some(kind) if kind.is_installer() => self.install_forge(&http, request, kind, progress)?,
+            Some(kind) if kind.is_installer() => self.install_forge(&self.layout(), &http, request, kind, progress)?,
             Some(kind) => {
                 let (id, profile) =
                     self.loader_profile(&http, &request.version, kind, request.loader_version.as_deref())?;
@@ -996,6 +1131,7 @@ impl Launcher {
     /// so that version has to be installed before the loader is.
     fn install_forge(
         &self,
+        layout: &RootLayout,
         http: &Http,
         request: &InstallRequest,
         kind: LoaderKind,
@@ -1007,10 +1143,10 @@ impl Launcher {
             assets: request.assets,
             concurrency: self.settings().concurrency,
         };
-        Installer::new(http, self.layout(), Environment::current()).install(&request.version, &options, progress)?;
+        Installer::new(http, layout.clone(), Environment::current()).install(&request.version, &options, progress)?;
 
-        let java = self.java_for_version(&request.version)?;
-        let installer = mlc_forge::ForgeInstaller::new(http, self.layout(), java);
+        let java = self.java_for_version(layout, &request.version)?;
+        let installer = mlc_forge::ForgeInstaller::new(http, layout.clone(), java);
         let version = match request.loader_version.clone() {
             Some(version) => version,
             None => {
@@ -1027,8 +1163,8 @@ impl Launcher {
     }
 
     /// Java runtime the game version asks for; the installer processors run on it.
-    fn java_for_version(&self, version_id: &str) -> Result<PathBuf> {
-        let path = self.layout().version_json(version_id);
+    fn java_for_version(&self, layout: &RootLayout, version_id: &str) -> Result<PathBuf> {
+        let path = layout.version_json(version_id);
         let bytes = fs::read(&path).with_context(|| format!("version {version_id} is not installed"))?;
         let json: VersionJson =
             serde_json::from_slice(&bytes).with_context(|| format!("invalid version json at {}", path.display()))?;
@@ -1736,31 +1872,94 @@ pub fn supports_quick_play(game_version: &str) -> bool {
         .is_some_and(|minor| minor >= 20)
 }
 
-/// Loader kind and its maven version, as a `.mrpack` dependency needs them.
-fn loader_from_chain(chain: &[VersionJson], game_version: &str) -> Option<(mlc_modpack::PackLoader, String)> {
-    use mlc_modpack::PackLoader;
-    chain
+/// Loader build an instance chain carries, in the version form
+/// `loader_versions` reports (Forge keeps its `<game>-<build>` text).
+fn installed_loader(chain: &[VersionJson], game: &str) -> Option<(LoaderKind, String)> {
+    // Legacy Fabric publishes the same `fabric-loader` artifact as Fabric, so
+    // the intermediary and LWJGL libraries are what tell the two apart.
+    let legacy = chain
+        .iter()
+        .flat_map(|version| version.libraries.iter())
+        .any(|library| {
+            library.name.starts_with("net.legacyfabric:")
+                || library.url.as_deref().is_some_and(|url| url.contains("legacyfabric"))
+        });
+    if let Some(found) = chain
         .iter()
         .flat_map(|version| version.libraries.iter())
         .find_map(|library| {
             let name = MavenName::parse(&library.name)?;
-            let loader = match (name.group.as_str(), name.artifact.as_str()) {
-                ("net.fabricmc", "fabric-loader") => PackLoader::Fabric,
-                ("org.quiltmc", "quilt-loader") => PackLoader::Quilt,
-                ("net.minecraftforge", "forge") => PackLoader::Forge,
-                ("net.neoforged", "neoforge") | ("net.neoforged", "forge") => PackLoader::NeoForge,
+            let kind = match (name.group.as_str(), name.artifact.as_str()) {
+                ("net.fabricmc", "fabric-loader") if legacy => LoaderKind::LegacyFabric,
+                ("net.fabricmc", "fabric-loader") => LoaderKind::Fabric,
+                ("org.quiltmc", "quilt-loader") => LoaderKind::Quilt,
+                ("net.minecraftforge", "forge") => LoaderKind::Forge,
+                ("net.neoforged", "neoforge") | ("net.neoforged", "forge") => LoaderKind::NeoForge,
                 _ => return None,
             };
-            let version = match loader {
-                PackLoader::Forge | PackLoader::NeoForge => name
-                    .version
-                    .strip_prefix(&format!("{game_version}-"))
-                    .unwrap_or(&name.version)
-                    .to_string(),
-                _ => name.version.clone(),
-            };
-            Some((loader, version))
+            Some((kind, name.version.clone()))
         })
+    {
+        return Some(found);
+    }
+
+    // Current Forge and NeoForge builds name no matching artifact, but their
+    // version JSON carries the build in the FML launch arguments.
+    let neoforge = chain
+        .iter()
+        .flat_map(|version| version.libraries.iter())
+        .any(|library| library.name.starts_with("net.neoforged"));
+    for version in chain {
+        let args: Vec<&str> = version
+            .arguments
+            .as_ref()
+            .map(|arguments| arguments.game.as_slice())
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|argument| match argument {
+                mlc_model::Argument::Plain(value) => Some(value.as_str()),
+                mlc_model::Argument::Conditional { .. } => None,
+            })
+            .collect();
+        let after = |flag: &str| {
+            args.iter()
+                .position(|argument| *argument == flag)
+                .and_then(|index| args.get(index + 1))
+                .map(|value| value.to_string())
+        };
+        if let Some(build) = after("--fml.neoForgeVersion") {
+            return Some((LoaderKind::NeoForge, build));
+        }
+        if let Some(build) = after("--fml.forgeVersion") {
+            let kind = if neoforge {
+                LoaderKind::NeoForge
+            } else {
+                LoaderKind::Forge
+            };
+            return Some((kind, format!("{game}-{build}")));
+        }
+    }
+    None
+}
+
+/// Loader kind and its maven version, as a `.mrpack` dependency needs them.
+fn loader_from_chain(chain: &[VersionJson], game_version: &str) -> Option<(mlc_modpack::PackLoader, String)> {
+    use mlc_modpack::PackLoader;
+    let (kind, version) = installed_loader(chain, game_version)?;
+    let loader = match kind {
+        LoaderKind::Fabric => PackLoader::Fabric,
+        LoaderKind::Quilt => PackLoader::Quilt,
+        // `.mrpack` has no dependency key for Legacy Fabric.
+        LoaderKind::LegacyFabric => return None,
+        LoaderKind::Forge => PackLoader::Forge,
+        LoaderKind::NeoForge => PackLoader::NeoForge,
+    };
+    // Pack indexes name the loader build without the game prefix.
+    let version = version
+        .strip_prefix(&format!("{game_version}-"))
+        .unwrap_or(&version)
+        .to_string();
+    Some((loader, version))
 }
 
 /// Derive the game version and loader from a resolved version chain (child
@@ -1771,20 +1970,7 @@ pub fn environment_from_chain(version_id: &str, chain: &[VersionJson]) -> Versio
         .map(|version| version.id.clone())
         .filter(|id| !id.is_empty())
         .unwrap_or_else(|| version_id.to_string());
-    let loader = chain
-        .iter()
-        .flat_map(|version| version.libraries.iter())
-        .find_map(|library| {
-            let name = MavenName::parse(&library.name)?;
-            match (name.group.as_str(), name.artifact.as_str()) {
-                ("net.fabricmc", "fabric-loader") => Some("fabric"),
-                ("org.quiltmc", "quilt-loader") => Some("quilt"),
-                ("net.minecraftforge", "forge") => Some("forge"),
-                ("net.neoforged", "neoforge") => Some("neoforge"),
-                _ => None,
-            }
-            .map(str::to_string)
-        });
+    let loader = installed_loader(chain, &game_version).map(|(kind, _)| kind.key().to_string());
     VersionEnvironment { game_version, loader }
 }
 
@@ -2107,6 +2293,70 @@ mod tests {
         let environment = environment_from_chain("1.20.1", &[vanilla]);
         assert_eq!(environment.game_version, "1.20.1");
         assert_eq!(environment.loader, None);
+    }
+
+    fn version_with_arguments(id: &str, game_args: &[&str]) -> VersionJson {
+        VersionJson {
+            id: id.to_string(),
+            arguments: Some(mlc_model::Arguments {
+                game: game_args
+                    .iter()
+                    .map(|argument| mlc_model::Argument::Plain(argument.to_string()))
+                    .collect(),
+                jvm: Vec::new(),
+            }),
+            ..VersionJson::default()
+        }
+    }
+
+    #[test]
+    fn detects_forge_and_neoforge_from_fml_arguments() {
+        let vanilla = version_with_library("1.20.1", "com.mojang:authlib:4.0.43");
+        let forge = version_with_arguments(
+            "1.20.1-forge-47.4.28",
+            &[
+                "--launchTarget",
+                "forgeclient",
+                "--fml.forgeVersion",
+                "47.4.28",
+                "--fml.mcVersion",
+                "1.20.1",
+            ],
+        );
+        assert_eq!(
+            installed_loader(&[forge.clone(), vanilla.clone()], "1.20.1"),
+            Some((LoaderKind::Forge, "1.20.1-47.4.28".to_string()))
+        );
+        assert_eq!(
+            environment_from_chain("1.20.1-forge-47.4.28", &[forge, vanilla])
+                .loader
+                .as_deref(),
+            Some("forge")
+        );
+
+        let vanilla = version_with_library("1.21.1", "com.mojang:authlib:6.0.54");
+        let neo = version_with_arguments(
+            "neoforge-21.1.264",
+            &["--fml.neoForgeVersion", "21.1.264", "--launchTarget", "forgeclient"],
+        );
+        assert_eq!(
+            installed_loader(&[neo, vanilla], "1.21.1"),
+            Some((LoaderKind::NeoForge, "21.1.264".to_string()))
+        );
+    }
+
+    #[test]
+    fn tells_legacy_fabric_from_fabric() {
+        let vanilla = version_with_library("1.8.9", "com.mojang:authlib:3.5.11");
+        let mut legacy = version_with_library("fabric-loader-0.20.1-1.8.9", "net.fabricmc:fabric-loader:0.20.1");
+        legacy.libraries.push(mlc_model::Library {
+            name: "net.legacyfabric:intermediary:1.8.9".to_string(),
+            ..mlc_model::Library::default()
+        });
+        assert_eq!(
+            installed_loader(&[legacy, vanilla], "1.8.9"),
+            Some((LoaderKind::LegacyFabric, "0.20.1".to_string()))
+        );
     }
 
     #[test]

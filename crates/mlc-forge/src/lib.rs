@@ -89,6 +89,18 @@ impl ForgeKind {
     fn metadata_url(self, game: &str) -> String {
         format!("{}{}/maven-metadata.xml", self.maven_root(), self.artifact_dir(game))
     }
+
+    /// Maven version the installer path expects. Pack indexes and hand-typed
+    /// builds often leave out the game prefix Forge and NeoForge 1.20.1 want.
+    pub fn maven_version(self, game: &str, version: &str) -> String {
+        let prefix = format!("{game}-");
+        let prefixed = self == Self::Forge || self.legacy_neoforge(game);
+        if prefixed && !version.starts_with(&prefix) {
+            format!("{prefix}{version}")
+        } else {
+            version.to_string()
+        }
+    }
 }
 
 /// Installer jar URL for one build; `version` is the full maven version.

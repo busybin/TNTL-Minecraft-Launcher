@@ -108,6 +108,52 @@ async fn list_loaders(
 }
 
 #[tauri::command]
+async fn loader_status(state: State<'_, AppState>, name: String) -> Result<mlc_app::LoaderStatus, String> {
+    let launcher = state_launcher(&state);
+    tauri::async_runtime::spawn_blocking(move || launcher.loader_status(&name).map_err(message))
+        .await
+        .map_err(message)?
+}
+
+#[tauri::command]
+async fn install_loader(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    name: String,
+    loader: String,
+    version: Option<String>,
+) -> Result<mlc_app::LoaderStatus, String> {
+    ensure_stopped(&state, &name)?;
+    let launcher = state_launcher(&state);
+    let kind = mlc_source::LoaderKind::from_key(&loader).ok_or_else(|| format!("unknown loader {loader}"))?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let progress = |event: InstallEvent| {
+            let _ = app.emit("install-progress", &event);
+        };
+        launcher.install_loader(&name, kind, version.as_deref(), &progress).map_err(message)
+    })
+    .await
+    .map_err(message)?
+}
+
+#[tauri::command]
+async fn remove_loader(state: State<'_, AppState>, name: String) -> Result<mlc_app::LoaderStatus, String> {
+    ensure_stopped(&state, &name)?;
+    let launcher = state_launcher(&state);
+    tauri::async_runtime::spawn_blocking(move || launcher.remove_loader(&name).map_err(message))
+        .await
+        .map_err(message)?
+}
+
+#[tauri::command]
+async fn check_loader_update(state: State<'_, AppState>, name: String) -> Result<mlc_app::LoaderUpdate, String> {
+    let launcher = state_launcher(&state);
+    tauri::async_runtime::spawn_blocking(move || launcher.check_loader_update(&name).map_err(message))
+        .await
+        .map_err(message)?
+}
+
+#[tauri::command]
 async fn install_version(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
@@ -1056,6 +1102,10 @@ fn main() {
             list_instances,
             list_versions,
             list_loaders,
+            loader_status,
+            install_loader,
+            remove_loader,
+            check_loader_update,
             install_version,
             modpack_info,
             install_modpack,
