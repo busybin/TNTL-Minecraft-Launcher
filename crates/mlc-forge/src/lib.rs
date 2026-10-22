@@ -172,8 +172,21 @@ pub fn versions(http: &Http, kind: ForgeKind, game: &str) -> Result<Vec<LoaderVe
         .filter(|version| version.starts_with(&prefix))
         .map(|version| LoaderVersion { stable: true, version })
         .collect();
-    versions.reverse();
+    // Metadata lists 1.7.10 and 1.12 builds in the order Forge re-published
+    // them, not in build order, so sort by the numeric build instead.
+    versions.sort_by(|left, right| {
+        build_key(&right.version, &prefix)
+            .cmp(&build_key(&left.version, &prefix))
+            .then_with(|| right.version.cmp(&left.version))
+    });
     Ok(versions)
+}
+
+/// Numeric part of a build: `1.7.10-10.13.4.1614-1.7.10` -> [10, 13, 4, 1614].
+fn build_key(version: &str, prefix: &str) -> Vec<u64> {
+    let build = version.strip_prefix(prefix).unwrap_or(version);
+    let build = build.split('-').next().unwrap_or(build);
+    build.split('.').map_while(|part| part.parse().ok()).collect()
 }
 
 /// NeoForge build prefix for a game version: 1.21.1 -> `21.1.`, 1.21 -> `21.0.`.
@@ -257,6 +270,14 @@ mod tests {
                     </versions></versioning></metadata>";
         assert_eq!(maven_versions(text), ["1.20.1-47.1.106", "21.1.80"]);
         assert!(maven_versions("<metadata/>").is_empty());
+    }
+
+    #[test]
+    fn compares_build_numbers() {
+        let prefix = "1.7.10-";
+        assert!(build_key("1.7.10-10.13.4.1614-1.7.10", prefix) > build_key("1.7.10-10.13.0.1156", prefix));
+        assert!(build_key("21.1.264", "21.1.") > build_key("21.1.80", "21.1."));
+        assert_eq!(build_key("1.7.10-10.13.4.1614-1.7.10", prefix), [10, 13, 4, 1614]);
     }
 
     #[test]

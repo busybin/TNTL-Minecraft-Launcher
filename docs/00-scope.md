@@ -32,7 +32,6 @@ instances.
 - an external service / built-in LAN relay.
 - Telemetry and crash uploads.
 - OptiFine auto-install (manual install may be supported later).
-- Legacy Forge (classic installer, 1.12 and older).
 - Feature parity with any existing launcher.
 
 ## Supported platforms

@@ -364,7 +364,9 @@ async fn import_instance(
                 .map(|instance| instance.name)
         } else {
             launcher
-                .import_instance(&path, name.as_deref(), version.as_deref())
+                .import_instance(&path, name.as_deref(), version.as_deref(), &|event| {
+                    let _ = app.emit("install-progress", &event);
+                })
                 .map(|instance| instance.name)
         }
         .map_err(message)
@@ -1305,6 +1307,24 @@ async fn pick_file(title: String, extensions: Vec<String>) -> Option<String> {
 }
 
 #[tauri::command]
+async fn pick_folder(title: String) -> Option<String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        rfd::FileDialog::new()
+            .set_title(title)
+            .pick_folder()
+            .map(|path| path.display().to_string())
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
+#[tauri::command]
+fn is_directory(path: String) -> bool {
+    PathBuf::from(path).is_dir()
+}
+
+#[tauri::command]
 fn open_path(path: String) -> Result<(), String> {
     let path = PathBuf::from(path);
     if !path.exists() {
@@ -1457,6 +1477,8 @@ fn main() {
             disk_usage,
             cleanup_instance,
             pick_file,
+            pick_folder,
+            is_directory,
             pick_save_file,
             open_path,
             open_url,

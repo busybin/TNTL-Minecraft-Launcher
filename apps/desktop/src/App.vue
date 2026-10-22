@@ -50,6 +50,7 @@ const editorModpack = computed(
 );
 
 const importOpen = ref(false);
+const importPath = ref("");
 const modpackOpen = ref(false);
 const modpackPath = ref<string | null>(null);
 const settings = ref<LauncherSettings>({
@@ -208,6 +209,11 @@ function onDuplicated(name: string) {
   refresh();
 }
 
+function openImport(initial = "") {
+  importPath.value = initial;
+  importOpen.value = true;
+}
+
 function onImported(name: string) {
   importOpen.value = false;
   notify(t("app.imported", { name }));
@@ -308,6 +314,10 @@ async function onDrop(paths: string[]) {
   const file = paths[0];
   if (!file) return;
   const lower = file.toLowerCase();
+  if (await api.isDirectory(file)) {
+    openImport(file);
+    return;
+  }
   if (lower.endsWith(".mrpack")) {
     modpackPath.value = file;
     modpackOpen.value = true;
@@ -435,7 +445,7 @@ onUnmounted(() => {
           @edit="edit"
           @remove="remove"
           @new="page = 'install'"
-          @import-mc="importOpen = true"
+          @import-mc="openImport()"
           @import-archive="pickArchive"
           @modpack="openModpack"
           @refresh="refresh"
@@ -483,7 +493,12 @@ onUnmounted(() => {
       @stop="stop"
     />
 
-    <ImportDialog v-if="importOpen" @close="importOpen = false" @imported="onImported" />
+    <ImportDialog
+      v-if="importOpen"
+      :initial-path="importPath"
+      @close="importOpen = false"
+      @imported="onImported"
+    />
 
     <ModpackDialog
       v-if="modpackOpen"
@@ -518,7 +533,7 @@ onUnmounted(() => {
       @close="onboardingOpen = false"
       @settings="onSettings"
       @install="page = 'install'"
-      @import-mc="importOpen = true"
+      @import-mc="openImport()"
     />
 
     <InstanceEditor

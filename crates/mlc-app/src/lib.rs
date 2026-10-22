@@ -1155,26 +1155,36 @@ impl Launcher {
 
     /// Register an existing `.minecraft` directory as an instance without
     /// copying anything: the instance keeps a pointer to that root.
-    pub fn import_instance(&self, path: &Path, name: Option<&str>, version: Option<&str>) -> Result<Instance> {
-        let versions_dir = path.join("versions");
-        if !versions_dir.is_dir() {
-            bail!("{} does not look like a .minecraft directory", path.display());
+    pub fn import_instance(
+        &self,
+        path: &Path,
+        name: Option<&str>,
+        version: Option<&str>,
+        progress: &(dyn Fn(InstallEvent) + Send + Sync),
+    ) -> Result<Instance> {
+        if !path.is_dir() {
+            bail!("{} is not a directory", path.display());
         }
+        let versions_dir = path.join("versions");
         let mut found: Vec<(String, String)> = Vec::new();
-        for entry in fs::read_dir(&versions_dir)?.flatten() {
-            let json_path = entry
-                .path()
-                .join(format!("{}.json", entry.file_name().to_string_lossy()));
-            let Ok(bytes) = fs::read(&json_path) else {
-                continue;
-            };
-            let Ok(json) = serde_json::from_slice::<VersionJson>(&bytes) else {
-                continue;
-            };
-            found.push((json.release_time.unwrap_or_default(), json.id));
+        if let Ok(entries) = fs::read_dir(&versions_dir) {
+            for entry in entries.flatten() {
+                let json_path = entry
+                    .path()
+                    .join(format!("{}.json", entry.file_name().to_string_lossy()));
+                let Ok(bytes) = fs::read(&json_path) else {
+                    continue;
+                };
+                let Ok(json) = serde_json::from_slice::<VersionJson>(&bytes) else {
+                    continue;
+                };
+                found.push((json.release_time.unwrap_or_default(), json.id));
+            }
         }
         if found.is_empty() {
-            bail!("no versions found in {}", versions_dir.display());
+            // A game directory that only holds mods, saves and configs: the
+            // version has to be installed before the instance can launch.
+            return self.import_game_dir(path, name, version, progress);
         }
         let version_id = match version {
             Some(wanted) => {
@@ -1200,6 +1210,57 @@ impl Launcher {
         instance.root = Some(path.to_path_buf());
         instance.game_dir = Some(path.to_path_buf());
         instance.save(&dir)?;
+        Ok(instance)
+    }
+
+    /// Import a game directory with no `versions/` folder: the version and the
+    /// loader are read from the newest log (or from `version`), then installed
+    /// into that directory so the instance can launch.
+    fn import_game_dir(
+        &self,
+        path: &Path,
+        name: Option<&str>,
+        version: Option<&str>,
+        progress: &(dyn Fn(InstallEvent) + Send + Sync),
+    ) -> Result<Instance> {
+        let detected = detect_install(&path.join("logs").join("latest.log"));
+        let game = version
+            .map(str::to_string)
+            .or_else(|| detected.as_ref().map(|found| found.game.clone()))
+            .with_context(|| {
+                format!(
+                    "{} has no versions/ folder and its log names no game version; pass the version (for example 1.20.1) so it can be installed",
+                    path.display()
+                )
+            })?;
+        let instance_name = name
+            .map(ToString::to_string)
+            .or_else(|| path.file_name().map(|name| directory_name(&name.to_string_lossy())))
+            .filter(|name| !name.is_empty())
+            .unwrap_or_else(|| sanitize_name(&game));
+        validate_name(&instance_name)?;
+        let dir = self.instance_dir(&instance_name)?;
+        if dir.join(mlc_instance::INSTANCE_FILE).exists() {
+            bail!("instance {instance_name} already exists; pick another name");
+        }
+
+        let mut instance = Instance::new(&instance_name, &game);
+        instance.root = Some(path.to_path_buf());
+        instance.game_dir = Some(path.to_path_buf());
+        instance.group = Some("Imported".to_string());
+        instance.save(&dir)?;
+
+        let http = Http::new()?;
+        let options = InstallOptions {
+            assets: true,
+            concurrency: self.settings().concurrency,
+        };
+        Installer::new(&http, instance.layout(&self.root), Environment::current()).install(&game, &options, progress)?;
+
+        if let Some((kind, build)) = detected.and_then(|found| found.loader) {
+            self.install_loader(&instance_name, kind, build.as_deref(), progress)?;
+            return self.load_instance(&instance_name);
+        }
         Ok(instance)
     }
 
@@ -1527,7 +1588,15 @@ impl Launcher {
                     assets: true,
                     instance: None,
                 };
-                self.install_forge(&layout, &http, &request, kind, progress)?
+                let id = self.install_forge(&layout, &http, &request, kind, progress)?;
+                // Legacy installers keep their libraries in the version JSON,
+                // so pull whatever the profile did not download.
+                let options = InstallOptions {
+                    assets: true,
+                    concurrency: self.settings().concurrency,
+                };
+                Installer::new(&http, layout.clone(), Environment::current()).install(&id, &options, progress)?;
+                id
             }
             kind => {
                 let (id, profile) = self.loader_profile(&http, &game, kind, version)?;
@@ -3187,6 +3256,72 @@ fn copy_dir(source: &Path, target: &Path) -> std::io::Result<()> {
 }
 
 /// Instance names become directory names, so they must stay boring.
+/// Game version and loader read from a launcher log.
+struct DetectedInstall {
+    game: String,
+    loader: Option<(LoaderKind, Option<String>)>,
+}
+
+/// Scan `logs/latest.log` for the version and loader a game directory runs.
+/// Only the two lines every loader prints are used; anything else is ignored,
+/// which is why the import dialog still offers a version field.
+fn detect_install(log: &Path) -> Option<DetectedInstall> {
+    let bytes = fs::read(log).ok()?;
+    let head = &bytes[..bytes.len().min(8 * 1024 * 1024)];
+    let text = String::from_utf8_lossy(head);
+    for line in text.lines() {
+        if let Some(index) = line.find("Loading Minecraft ") {
+            let rest = &line[index + "Loading Minecraft ".len()..];
+            let mut parts = rest.split(" with ");
+            let Some(game) = parts.next().map(str::trim).filter(|game| looks_like_version(game)) else {
+                continue;
+            };
+            let loader = parts.next().and_then(|tail| {
+                let (name, build) = tail.trim().rsplit_once(' ')?;
+                let kind = match name {
+                    "Fabric" | "Fabric Loader" => LoaderKind::Fabric,
+                    "Quilt" | "Quilt Loader" => LoaderKind::Quilt,
+                    "Forge" => LoaderKind::Forge,
+                    "NeoForge" => LoaderKind::NeoForge,
+                    _ => return None,
+                };
+                Some((kind, Some(build.trim().to_string())))
+            });
+            return Some(DetectedInstall {
+                game: game.to_string(),
+                loader,
+            });
+        }
+        // Forge 1.7 to 1.12, including "Forge Mod Loader version 7.10.0.1150
+        // for Minecraft 1.7.10 loading". The build there is FML's own version,
+        // not the maven one, so only the game version is used.
+        if let Some(index) = line.find("Forge Mod Loader version ") {
+            let rest = &line[index + "Forge Mod Loader version ".len()..];
+            let Some((_, after)) = rest.split_once(" for Minecraft ") else {
+                continue;
+            };
+            let game = after.split_whitespace().next().unwrap_or_default();
+            if !looks_like_version(game) {
+                continue;
+            }
+            return Some(DetectedInstall {
+                game: game.to_string(),
+                loader: Some((LoaderKind::Forge, None)),
+            });
+        }
+    }
+    None
+}
+
+fn looks_like_version(value: &str) -> bool {
+    value.starts_with(|ch: char| ch.is_ascii_digit()) && value.contains('.')
+}
+
+/// Directory name usable as an instance name: `.minecraft` becomes `minecraft`.
+fn directory_name(value: &str) -> String {
+    sanitize_name(value.trim_matches('.'))
+}
+
 pub fn validate_name(name: &str) -> Result<()> {
     if name.is_empty()
         || name == "."
@@ -3325,6 +3460,45 @@ impl LauncherSettings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn detects_version_and_loader_from_logs() {
+        let dir = std::env::temp_dir().join(format!("mlc-detect-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let log = dir.join("latest.log");
+
+        fs::write(
+            &log,
+            "[20:07:52] [main/INFO]: Forge Mod Loader version 14.23.5.2864 for Minecraft 1.12.2 loading\n",
+        )
+        .unwrap();
+        let found = detect_install(&log).unwrap();
+        assert_eq!(found.game, "1.12.2");
+        let (kind, build) = found.loader.unwrap();
+        assert_eq!(kind, LoaderKind::Forge);
+        assert_eq!(build, None);
+
+        fs::write(
+            &log,
+            "[12:00:00] [main/INFO]: Loading Minecraft 1.20.1 with Fabric Loader 0.19.5\n",
+        )
+        .unwrap();
+        let found = detect_install(&log).unwrap();
+        assert_eq!(found.game, "1.20.1");
+        let (kind, build) = found.loader.unwrap();
+        assert_eq!(kind, LoaderKind::Fabric);
+        assert_eq!(build.as_deref(), Some("0.19.5"));
+
+        fs::write(&log, "[12:00:00] [main/INFO]: Setting user: Player\n").unwrap();
+        assert!(detect_install(&log).is_none());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn names_imported_directories() {
+        assert_eq!(directory_name(".minecraft"), "minecraft");
+        assert_eq!(directory_name("my pack"), "my-pack");
+    }
 
     #[test]
     fn settings_clamp_values() {

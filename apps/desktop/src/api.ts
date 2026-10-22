@@ -516,6 +516,8 @@ export const api = {
   duplicateInstance: (name: string, newName: string) =>
     invoke<string>("duplicate_instance", { name, newName }),
   pickFile: (title: string, extensions: string[]) => invoke<string | null>("pick_file", { title, extensions }),
+  pickFolder: (title: string) => invoke<string | null>("pick_folder", { title }),
+  isDirectory: (path: string) => invoke<boolean>("is_directory", { path }),
   pickSaveFile: (title: string, fileName: string, extensions: string[]) =>
     invoke<string | null>("pick_save_file", { title, fileName, extensions }),
   exportInstance: (name: string, path: string, packName: string | null, packVersion: string) =>

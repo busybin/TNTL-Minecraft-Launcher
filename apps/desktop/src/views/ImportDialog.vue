@@ -5,14 +5,24 @@ import Icon from "../components/Icon.vue";
 import { t } from "../i18n";
 
 const emit = defineEmits<{ close: []; imported: [name: string] }>();
+const props = defineProps<{ initialPath?: string }>();
 
-const path = ref("");
+const path = ref(props.initialPath ?? "");
 const name = ref("");
 const version = ref("");
 const busy = ref(false);
 const error = ref<string | null>(null);
 const stage = ref<InstallEvent | null>(null);
 const unlisteners: UnlistenFn[] = [];
+
+async function browse() {
+  try {
+    const picked = await api.pickFolder(t("import.folderTitle"));
+    if (picked) path.value = picked;
+  } catch (cause) {
+    error.value = String(cause);
+  }
+}
 
 onMounted(async () => {
   try {
@@ -65,7 +75,12 @@ async function run() {
       <div class="body">
         <label>
           <span>{{ t("import.path") }}</span>
-          <input v-model="path" class="mono" spellcheck="false" placeholder="/home/you/.minecraft" />
+          <div class="row">
+            <input v-model="path" class="mono" spellcheck="false" placeholder="/home/you/.minecraft" />
+            <button type="button" class="ghost" @click="browse">
+              <Icon name="folder" :size="14" />{{ t("import.browse") }}
+            </button>
+          </div>
         </label>
         <label>
           <span>{{ t("import.name") }} <small>{{ t("import.nameHint") }}</small></span>
@@ -166,6 +181,21 @@ header .icon {
 
 .body label small {
   color: var(--muted-2);
+}
+
+.row {
+  display: flex;
+  gap: 8px;
+}
+
+.row input {
+  flex: 1;
+  min-width: 0;
+}
+
+.row .ghost {
+  flex-shrink: 0;
+  white-space: nowrap;
 }
 
 .hint {

@@ -1103,9 +1103,14 @@ fn cmd_import(launcher: &Launcher, path: &Path, name: Option<String>, version: O
         );
         return Ok(0);
     }
-    let instance = launcher.import_instance(path, name.as_deref(), version.as_deref())?;
+    let instance = launcher.import_instance(path, name.as_deref(), version.as_deref(), &|event| {
+        if event.stage != "manifest" && event.stage != "metadata" {
+            print!("\r  {} {}/{}", event.stage, event.done, event.total);
+            let _ = std::io::Write::flush(&mut std::io::stdout());
+        }
+    })?;
     println!(
-        "imported {} as instance {} (root {})",
+        "\nimported {} as instance {} (root {})",
         instance.version_id,
         instance.name,
         path.display()

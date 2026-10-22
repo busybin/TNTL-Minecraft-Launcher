@@ -8,7 +8,7 @@ use std::process::{Command, Stdio};
 
 use mlc_model::{Library, MavenName, VersionJson};
 use mlc_source::{DownloadRequest, Http, InstallEvent, SourceError};
-use mlc_store::{RootLayout, atomic_write, sha1_file};
+use mlc_store::{RootLayout, atomic_write, sha1_bytes, sha1_file};
 use serde::Deserialize;
 
 use crate::{ForgeError, ForgeInstaller, ForgeKind, NEOFORGE_MAVEN, installer_url};
@@ -18,6 +18,8 @@ pub struct ForgeInstall {
     /// Version id written to `versions/`.
     pub version_id: String,
     pub version_json: PathBuf,
+    /// Client jar the game launches with: the patched one for modern builds,
+    /// the vanilla one for legacy builds, which never touch it.
     pub client_jar: PathBuf,
     pub processors: usize,
     pub libraries: usize,
@@ -33,6 +35,22 @@ struct InstallProfile {
     processors: Vec<Processor>,
     #[serde(default)]
     libraries: Vec<Library>,
+    /// Present in installers that predate the 1.13 patching scheme.
+    #[serde(default)]
+    install: Option<LegacyInstall>,
+    #[serde(default, rename = "versionInfo")]
+    version_info: Option<VersionJson>,
+}
+
+/// Legacy installer section: the loader jar is a file inside the zip.
+#[derive(Debug, Deserialize)]
+struct LegacyInstall {
+    #[serde(default, rename = "filePath")]
+    file_path: String,
+    #[serde(default)]
+    path: String,
+    #[serde(default)]
+    minecraft: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -88,18 +106,42 @@ pub(super) fn run(
         version: version.to_string(),
         message: format!("install_profile.json: {error}"),
     })?;
-    let json_entry = if profile.json.is_empty() {
-        "version.json"
-    } else {
-        profile.json.trim_start_matches('/')
-    };
-    let version_bytes =
-        read_entry(&mut archive, json_entry)?.ok_or_else(|| ForgeError::Zip(format!("{json_entry} is missing")))?;
-    let json: VersionJson = serde_json::from_slice(&version_bytes).map_err(|error| ForgeError::Profile {
-        version: version.to_string(),
-        message: format!("{json_entry}: {error}"),
-    })?;
+    let mut json = profile_version(&mut archive, &profile, &version)?;
+    // Forge 1.6 and older profiles are self-contained and name no parent.
+    if json.inherits_from.is_none() {
+        let parent = profile
+            .install
+            .as_ref()
+            .map(|install| install.minecraft.trim().to_string())
+            .filter(|minecraft| !minecraft.is_empty())
+            .unwrap_or_else(|| game.to_string());
+        json.inherits_from = Some(parent);
+    }
     validate_profile(&json, game, &version)?;
+
+    let version_dir = roots.version_dir(&json.id);
+    fs::create_dir_all(&version_dir).map_err(|source| io(&version_dir, source))?;
+    let target_json = roots.version_json(&json.id);
+    let version_bytes = serde_json::to_vec_pretty(&json).map_err(|error| ForgeError::Profile {
+        version: version.to_string(),
+        message: format!("version json: {error}"),
+    })?;
+
+    // Profiles without processors predate the 1.13 patching scheme: the loader
+    // jar ships inside the installer, and the vanilla client jar is used as-is.
+    if profile.processors.is_empty() {
+        let extracted = install_bundled_jars(&profile, &mut archive, roots)?;
+        drop(archive);
+        installer_download_libraries(installer, &profile, progress)?;
+        atomic_write(&target_json, &version_bytes)?;
+        return Ok(ForgeInstall {
+            version_id: json.id,
+            version_json: target_json,
+            client_jar,
+            processors: 0,
+            libraries: extracted,
+        });
+    }
 
     // Processors read `/data/*` entries (binary patches) from the installer.
     let work_dir = roots.root.join("cache").join("forge").join(&json.id);
@@ -136,11 +178,8 @@ pub(super) fn run(
         ));
     }
 
-    let version_dir = roots.version_dir(&json.id);
-    fs::create_dir_all(&version_dir).map_err(|source| io(&version_dir, source))?;
     let target_jar = roots.client_jar(&json.id);
     fs::copy(&patched, &target_jar).map_err(|source| io(&target_jar, source))?;
-    let target_json = roots.version_json(&json.id);
     atomic_write(&target_json, &version_bytes)?;
 
     Ok(ForgeInstall {
@@ -150,6 +189,121 @@ pub(super) fn run(
         processors,
         libraries: pipeline.profile.libraries.len(),
     })
+}
+
+/// Version JSON the profile describes: an installer entry, or the inline
+/// `versionInfo` object older installers carry instead.
+fn profile_version(
+    archive: &mut zip::ZipArchive<File>,
+    profile: &InstallProfile,
+    version: &str,
+) -> Result<VersionJson, ForgeError> {
+    let entry = if profile.json.is_empty() {
+        "version.json"
+    } else {
+        profile.json.trim_start_matches('/')
+    };
+    let Some(bytes) = read_entry(archive, entry)? else {
+        return match &profile.version_info {
+            Some(info) => Ok(info.clone()),
+            None => Err(ForgeError::Zip(format!("{entry} is missing"))),
+        };
+    };
+    serde_json::from_slice(&bytes).map_err(|error| ForgeError::Profile {
+        version: version.to_string(),
+        message: format!("{entry}: {error}"),
+    })
+}
+
+/// A loader jar that travels inside the installer instead of a maven host.
+struct BundledJar {
+    entry: String,
+    relative: String,
+    sha1: Option<String>,
+}
+
+fn bundled_jars(profile: &InstallProfile) -> Vec<BundledJar> {
+    let mut jars = Vec::new();
+    if let Some(install) = &profile.install
+        && !install.file_path.is_empty()
+    {
+        let relative = MavenName::parse(&install.path)
+            .map(|name| name.path())
+            .unwrap_or_else(|| format!("{}/{}", install.path.trim_end_matches('/'), install.file_path));
+        jars.push(BundledJar {
+            entry: install.file_path.clone(),
+            relative,
+            sha1: None,
+        });
+    }
+    for library in &profile.libraries {
+        let Some(artifact) = library
+            .downloads
+            .as_ref()
+            .and_then(|downloads| downloads.artifact.as_ref())
+        else {
+            continue;
+        };
+        let Some(path) = artifact.path.as_ref().filter(|path| !path.is_empty()) else {
+            continue;
+        };
+        // An empty URL means the artifact is not published anywhere: the
+        // installer carries it under `maven/`.
+        if !artifact.url.trim().is_empty() {
+            continue;
+        }
+        jars.push(BundledJar {
+            entry: format!("maven/{path}"),
+            relative: path.clone(),
+            sha1: artifact.sha1.clone(),
+        });
+    }
+    jars
+}
+
+fn install_bundled_jars(
+    profile: &InstallProfile,
+    archive: &mut zip::ZipArchive<File>,
+    roots: &RootLayout,
+) -> Result<usize, ForgeError> {
+    let jars = bundled_jars(profile);
+    for jar in &jars {
+        let bytes = read_entry(archive, &jar.entry)?
+            .ok_or_else(|| ForgeError::Zip(format!("installer entry {} is missing", jar.entry)))?;
+        let dest = roots.library(&jar.relative);
+        if let Some(expected) = &jar.sha1 {
+            let actual = sha1_bytes(&bytes);
+            if !actual.eq_ignore_ascii_case(expected) {
+                return Err(ForgeError::Hash {
+                    path: dest,
+                    expected: expected.clone(),
+                    actual,
+                });
+            }
+        }
+        if let Some(parent) = dest.parent() {
+            fs::create_dir_all(parent).map_err(|source| io(parent, source))?;
+        }
+        atomic_write(&dest, &bytes)?;
+    }
+    Ok(jars.len())
+}
+
+/// Libraries whose jar the installer provides; downloading them is pointless.
+fn installer_provides(profile: &InstallProfile, library: &Library) -> bool {
+    if let Some(install) = &profile.install
+        && !install.path.trim().is_empty()
+        && library.name.trim() == install.path.trim()
+    {
+        return true;
+    }
+    library
+        .downloads
+        .as_ref()
+        .and_then(|downloads| downloads.artifact.as_ref())
+        .is_some_and(|artifact| {
+            artifact.url.trim().is_empty() && artifact.path.as_ref().is_some_and(|path| !path.is_empty())
+        })
 }
 
 fn validate_profile(json: &VersionJson, game: &str, version: &str) -> Result<(), ForgeError> {
@@ -227,6 +381,9 @@ fn installer_download_libraries(
     let total = profile.libraries.len();
     let mut bytes = 0u64;
     for (index, library) in profile.libraries.iter().enumerate() {
+        if installer_provides(profile, library) {
+            continue;
+        }
         let Some(artifact) = library_artifact(library, &installer.roots) else {
             continue;
         };
@@ -646,5 +803,81 @@ mod tests {
     fn parses_installer_entries() {
         assert_eq!(installer_entry("/data/client.lzma"), Some("data/client.lzma"));
         assert_eq!(installer_entry("'literal'"), None);
+    }
+
+    #[test]
+    fn reads_legacy_profiles() {
+        let profile: InstallProfile = serde_json::from_str(
+            r#"{
+                "install": {
+                    "filePath": "forge-1.7.10-10.13.4.1614-1.7.10-universal.jar",
+                    "path": "net.minecraftforge:forge:1.7.10-10.13.4.1614-1.7.10",
+                    "minecraft": "1.7.10"
+                },
+                "versionInfo": {
+                    "id": "1.7.10-Forge10.13.4.1614-1.7.10",
+                    "inheritsFrom": "1.7.10",
+                    "libraries": [{
+                        "name": "net.minecraftforge:forge:1.7.10-10.13.4.1614-1.7.10",
+                        "url": "https://maven.minecraftforge.net/"
+                    }]
+                }
+            }"#,
+        )
+        .unwrap();
+        assert!(profile.processors.is_empty());
+        let infos = bundled_jars(&profile);
+        assert_eq!(infos.len(), 1);
+        assert_eq!(infos[0].entry, "forge-1.7.10-10.13.4.1614-1.7.10-universal.jar");
+        assert_eq!(
+            infos[0].relative,
+            "net/minecraftforge/forge/1.7.10-10.13.4.1614-1.7.10/forge-1.7.10-10.13.4.1614-1.7.10.jar"
+        );
+        let info = profile.version_info.unwrap();
+        assert_eq!(info.inherits_from.as_deref(), Some("1.7.10"));
+    }
+
+    #[test]
+    fn reads_bundled_artifacts_without_a_url() {
+        let profile: InstallProfile = serde_json::from_str(
+            r#"{
+                "json": "/version.json",
+                "processors": [],
+                "libraries": [{
+                    "name": "net.minecraftforge:forge:1.12.2-14.23.5.2860",
+                    "downloads": {"artifact": {
+                        "path": "net/minecraftforge/forge/1.12.2-14.23.5.2860/forge-1.12.2-14.23.5.2860.jar",
+                        "url": "",
+                        "sha1": "029250575d3aa2cf80b56dffb66238a1eeaea2ac",
+                        "size": 4466148
+                    }}
+                }]
+            }"#,
+        )
+        .unwrap();
+        let infos = bundled_jars(&profile);
+        assert_eq!(infos.len(), 1);
+        assert_eq!(
+            infos[0].entry,
+            "maven/net/minecraftforge/forge/1.12.2-14.23.5.2860/forge-1.12.2-14.23.5.2860.jar"
+        );
+        assert_eq!(infos[0].sha1.as_deref(), Some("029250575d3aa2cf80b56dffb66238a1eeaea2ac"));
+        assert!(installer_provides(&profile, &profile.libraries[0]));
+    }
+
+    #[test]
+    fn downloads_libraries_that_have_a_url() {
+        let profile: InstallProfile = serde_json::from_str(
+            r#"{"libraries": [{
+                "name": "net.minecraftforge:binarypatcher:1.1.1",
+                "downloads": {"artifact": {
+                    "path": "net/minecraftforge/binarypatcher/1.1.1/binarypatcher-1.1.1.jar",
+                    "url": "https://maven.minecraftforge.net/net/minecraftforge/binarypatcher/1.1.1/binarypatcher-1.1.1.jar"
+                }}
+            }]}"#,
+        )
+        .unwrap();
+        assert!(!installer_provides(&profile, &profile.libraries[0]));
+        assert!(bundled_jars(&profile).is_empty());
     }
 }
