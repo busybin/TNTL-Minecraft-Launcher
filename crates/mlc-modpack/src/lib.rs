@@ -161,6 +161,80 @@ impl PackFile {
     }
 }
 
+/// Re-check the files of an installed pack against the index kept next to the
+/// instance and fetch whatever is missing or corrupt. Overrides stay untouched.
+pub fn repair_index(
+    http: &Http,
+    game_dir: &Path,
+    index: &PackIndex,
+    progress: &mut dyn FnMut(PackEvent),
+) -> Result<PackReport, ModpackError> {
+    fs::create_dir_all(game_dir).map_err(|error| io_error(game_dir, error))?;
+    let files: Vec<&PackFile> = index.files.iter().filter(|file| file.client_side()).collect();
+    download_files(http, game_dir, &files, progress)
+}
+
+fn download_files(
+    http: &Http,
+    game_dir: &Path,
+    files: &[&PackFile],
+    progress: &mut dyn FnMut(PackEvent),
+) -> Result<PackReport, ModpackError> {
+    let mut report = PackReport::default();
+    let files_total = files.len();
+    let bytes_total: u64 = files.iter().map(|file| file.file_size).sum();
+    let mut bytes_done = 0_u64;
+    for (files_done, file) in files.iter().enumerate() {
+        let relative = safe_relative(&file.path)
+            .ok_or_else(|| ModpackError::Invalid(format!("unsafe file path: {}", file.path)))?;
+        let dest = mlc_store::target_respecting_disabled(&game_dir.join(&relative));
+        if !dest.starts_with(game_dir) {
+            return Err(ModpackError::Invalid(format!("unsafe file path: {}", file.path)));
+        }
+        let url = file
+            .downloads
+            .first()
+            .ok_or_else(|| ModpackError::Invalid(format!("{} has no download URL", file.path)))?;
+        let mut request = DownloadRequest::new(url, &dest);
+        if let Some(sha1) = &file.hashes.sha1 {
+            request = request.with_sha1(sha1.clone());
+        }
+        if file.file_size > 0 {
+            request = request.with_size(file.file_size);
+        }
+        let total = (file.file_size > 0).then_some(file.file_size);
+        let base = bytes_done;
+        let mut sink = |done: u64| {
+            progress(PackEvent::Downloading {
+                path: file.path.clone(),
+                done,
+                total,
+                files_done,
+                files_total,
+                bytes_done: base + done.min(file.file_size),
+                bytes_total,
+            });
+        };
+        let outcome = http.download(&request, &mut sink)?;
+        report.files += 1;
+        bytes_done += file.file_size;
+        if matches!(outcome, DownloadOutcome::AlreadyValid) {
+            report.skipped += 1;
+            progress(PackEvent::Skipped {
+                path: file.path.clone(),
+            });
+        } else {
+            report.downloaded += 1;
+            report.bytes += file.file_size;
+            progress(PackEvent::Installed {
+                path: file.path.clone(),
+                bytes: file.file_size,
+            });
+        }
+    }
+    Ok(report)
+}
+
 /// Progress of one pack install.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "stage", rename_all = "snake_case")]
@@ -407,59 +481,8 @@ impl Modpack {
         progress: &mut dyn FnMut(PackEvent),
     ) -> Result<PackReport, ModpackError> {
         fs::create_dir_all(game_dir).map_err(|error| io_error(game_dir, error))?;
-        let mut report = PackReport::default();
         let files: Vec<&PackFile> = self.client_files().collect();
-        let files_total = files.len();
-        let bytes_total: u64 = files.iter().map(|file| file.file_size).sum();
-        let mut bytes_done = 0_u64;
-        for (files_done, file) in files.into_iter().enumerate() {
-            let relative = safe_relative(&file.path)
-                .ok_or_else(|| ModpackError::Invalid(format!("unsafe file path: {}", file.path)))?;
-            let dest = mlc_store::target_respecting_disabled(&game_dir.join(&relative));
-            if !dest.starts_with(game_dir) {
-                return Err(ModpackError::Invalid(format!("unsafe file path: {}", file.path)));
-            }
-            let url = file
-                .downloads
-                .first()
-                .ok_or_else(|| ModpackError::Invalid(format!("{} has no download URL", file.path)))?;
-            let mut request = DownloadRequest::new(url, &dest);
-            if let Some(sha1) = &file.hashes.sha1 {
-                request = request.with_sha1(sha1.clone());
-            }
-            if file.file_size > 0 {
-                request = request.with_size(file.file_size);
-            }
-            let total = (file.file_size > 0).then_some(file.file_size);
-            let base = bytes_done;
-            let mut sink = |done: u64| {
-                progress(PackEvent::Downloading {
-                    path: file.path.clone(),
-                    done,
-                    total,
-                    files_done,
-                    files_total,
-                    bytes_done: base + done.min(file.file_size),
-                    bytes_total,
-                });
-            };
-            let outcome = http.download(&request, &mut sink)?;
-            report.files += 1;
-            bytes_done += file.file_size;
-            if matches!(outcome, DownloadOutcome::AlreadyValid) {
-                report.skipped += 1;
-                progress(PackEvent::Skipped {
-                    path: file.path.clone(),
-                });
-            } else {
-                report.downloaded += 1;
-                report.bytes += file.file_size;
-                progress(PackEvent::Installed {
-                    path: file.path.clone(),
-                    bytes: file.file_size,
-                });
-            }
-        }
+        let mut report = download_files(http, game_dir, &files, &mut |event| progress(event))?;
         report.overrides = self.extract_overrides(game_dir, progress)?;
         Ok(report)
     }

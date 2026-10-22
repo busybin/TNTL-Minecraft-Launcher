@@ -241,6 +241,13 @@ export interface PackUpdateReport {
   files: PackReport;
 }
 
+export interface RepairReport {
+  checked: number;
+  fetched: number;
+  bytes: number;
+  pack: string | null;
+}
+
 export interface ModSearchHit {
   project_id: string;
   slug: string;
@@ -592,6 +599,7 @@ export const api = {
   checkPackUpdate: (instance: string) => invoke<PackUpdate>("check_pack_update", { instance }),
   updatePack: (instance: string, versionId: string) =>
     invoke<PackUpdateReport>("update_pack", { instance, versionId }),
+  repairInstance: (name: string) => invoke<RepairReport>("repair_instance", { name }),
   installModpack: (path: string, instanceName: string | null) =>
     invoke<ModpackReport>("install_modpack", { path, instanceName }),
   modpackInfo: (path: string) => invoke<ModpackInfo>("modpack_info", { path }),

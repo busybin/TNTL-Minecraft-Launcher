@@ -61,6 +61,8 @@ const envText = ref("");
 const serverText = ref("");
 const name = ref("");
 const mods = ref<ModInfo[]>([]);
+const modFilter = ref("");
+const modOnlyDisabled = ref(false);
 const resourcePacks = ref<ContentFile[]>([]);
 const shaders = ref<ContentFile[]>([]);
 const shaderToggle = ref(false);
@@ -287,6 +289,11 @@ async function checkLoaderUpdates() {
 }
 
 function onLoaderProgress(event: InstallEvent) {
+  if (repairBusy.value) {
+    repairStage.value = event.stage;
+    trackRepair(event.bytes, event.bytes_total ?? null);
+    return;
+  }
   if (!loaderBusy.value) return;
   loaderStage.value = event;
   trackLoader(event.bytes, event.bytes_total);
@@ -553,6 +560,12 @@ function onProgress(event: ModProgress) {
 }
 
 function onPackProgress(event: PackProgress) {
+  if (repairBusy.value && event.stage === "downloading") {
+    repairStage.value = t("editor.repairStagePack");
+    trackRepair(event.bytes_done, event.bytes_total || null);
+    return;
+  }
+  if (repairBusy.value) return;
   if (event.stage === "archive") {
     trackPack(event.done, event.total);
     bundleStatus.value = t("modpack.phaseArchive");
@@ -914,6 +927,62 @@ async function toggleMod(mod: ModInfo) {
 const depsBusy = ref(false);
 const depsStatus = ref<string | null>(null);
 
+const repairBusy = ref(false);
+const repairStatus = ref<string | null>(null);
+const repairStage = ref("");
+const {
+  bytes: repairBytes,
+  total: repairTotal,
+  speed: repairSpeed,
+  track: trackRepair,
+  reset: resetRepair,
+} = useTransfer();
+
+const busy = computed(
+  () => repairBusy.value || updating.value !== null || loaderBusy.value || depsBusy.value,
+);
+
+async function repairInstance() {
+  if (props.running || repairBusy.value) return;
+  repairBusy.value = true;
+  repairStatus.value = null;
+  repairStage.value = "";
+  error.value = null;
+  resetRepair();
+  try {
+    const report = await api.repairInstance(props.name);
+    repairStatus.value = report.fetched
+      ? t("editor.repairFixed", {
+          checked: report.checked,
+          fetched: report.fetched,
+          size: formatBytes(report.bytes),
+        })
+      : t("editor.repairClean", { checked: report.checked });
+    mods.value = await api.listMods(props.name);
+    await reloadContent();
+  } catch (cause) {
+    error.value = String(cause);
+  } finally {
+    repairBusy.value = false;
+  }
+}
+
+const modsEnabled = computed(() => mods.value.filter((mod) => mod.enabled).length);
+
+const filteredMods = computed(() => {
+  const needle = modFilter.value.trim().toLowerCase();
+  return mods.value.filter((mod) => {
+    if (modOnlyDisabled.value && mod.enabled) return false;
+    if (!needle) return true;
+    return (
+      mod.name.toLowerCase().includes(needle) ||
+      mod.file.toLowerCase().includes(needle) ||
+      mod.version.toLowerCase().includes(needle) ||
+      mod.loader.toLowerCase().includes(needle)
+    );
+  });
+});
+
 const missingDeps = computed(() => {
   const ids = new Set<string>();
   for (const mod of mods.value) {
@@ -1115,7 +1184,7 @@ async function save() {
               <div class="grid">
                 <label>
                   <span>{{ t("editor.group") }} <small>{{ t("editor.groupHint") }}</small></span>
-                  <input v-model="config.group" spellcheck="false" placeholder="Vanilla" />
+                  <input v-model="config.group" spellcheck="false" :placeholder="t('editor.groupPlaceholder')" />
                 </label>
               </div>
               <div class="field-row">
@@ -1398,7 +1467,7 @@ async function save() {
                 </small>
               </div>
               <button class="ghost small" :disabled="worldBusy !== null" @click="duplicateWorld(world)">
-                {{ t("editor.duplicate") }}
+                {{ t("editor.duplicateWorld") }}
               </button>
               <button class="ghost small" :disabled="worldBusy !== null" @click="backupWorld(world)">
                 {{ worldBusy === world.dir ? t("editor.working") : t("editor.backup") }}
@@ -1550,7 +1619,12 @@ async function save() {
 
         <div class="group">
           <div class="group-head">
-            <h3>{{ t("editor.mods") }} <span v-if="mods.length" class="count">{{ mods.length }}</span></h3>
+            <h3>
+              {{ t("editor.mods") }}
+              <span v-if="mods.length" class="count">{{
+                t("editor.enabledCount", { enabled: modsEnabled, total: mods.length })
+              }}</span>
+            </h3>
             <button class="ghost small" :disabled="checking !== null || !mods.length" @click="checkKind('mod')">
               <Icon name="refresh" :size="13" /> {{ checking === "mod" ? t("editor.checking") : t("editor.checkUpdates") }}
             </button>
@@ -1585,11 +1659,27 @@ async function save() {
             :detail="modFile"
           />
           <p v-if="!modUpdates.length && modStatus" class="hint">{{ modStatus }}</p>
+          <div v-if="mods.length" class="filter-row">
+            <input
+              v-model="modFilter"
+              class="filter"
+              spellcheck="false"
+              :placeholder="t('editor.filterMods')"
+            />
+            <label class="filter-toggle">
+              <input v-model="modOnlyDisabled" type="checkbox" />
+              {{ t("editor.onlyDisabled") }}
+            </label>
+            <span v-if="modFilter.trim() || modOnlyDisabled" class="count">
+              {{ filteredMods.length }}/{{ mods.length }}
+            </span>
+          </div>
           <p v-if="!mods.length" class="mods-empty">
             {{ t("editor.noMods") }}
           </p>
+          <p v-else-if="!filteredMods.length" class="mods-empty">{{ t("editor.noModsMatch") }}</p>
           <ul v-else class="mods">
-            <li v-for="mod in mods" :key="mod.file" :class="{ off: !mod.enabled }">
+            <li v-for="mod in filteredMods" :key="mod.file" :class="{ off: !mod.enabled }">
               <div class="mod-text">
                 <strong>{{ mod.name }}</strong>
                 <small class="mono">{{ mod.version }} · {{ mod.loader }} · {{ formatBytes(mod.size) }}</small>
@@ -1702,11 +1792,36 @@ async function save() {
           <p v-if="shaders.length && !shaderToggle" class="hint">{{ t("editor.shadersNeedIris") }}</p>
         </div>
 
+        <div class="group">
+          <div class="group-head">
+            <h3>{{ t("editor.integrity") }}</h3>
+            <button
+              class="ghost small"
+              :disabled="busy || props.running"
+              @click="repairInstance"
+            >
+              <Icon name="refresh" :size="13" />
+              {{ repairBusy ? t("editor.repairing") : t("editor.repair") }}
+            </button>
+          </div>
+          <p class="hint">{{ t("editor.repairHint") }}</p>
+          <TransferBar
+            v-if="repairBusy"
+            :label="t('editor.repairing')"
+            :done="repairBytes"
+            :total="repairTotal"
+            :speed="repairSpeed"
+            :detail="repairStage"
+          />
+          <p v-if="repairStatus" class="ok banner">
+            <Icon name="check" :size="14" />{{ repairStatus }}
+          </p>
+        </div>
+
         <p v-if="config.game_dir" class="hint">
           <Icon name="folder" :size="13" /><span class="mono">{{ config.game_dir }}</span>
         </p>
       </div>
-
       <p v-if="exportStatus" class="hint">{{ exportStatus }}</p>
       <p v-if="archiveStatus" class="hint">{{ archiveStatus }}</p>
 
@@ -1941,6 +2056,39 @@ textarea {
   font-size: 11.5px;
   color: var(--muted-2);
   line-height: 1.5;
+}
+
+.filter-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.filter-row .filter {
+  flex: 1;
+  min-width: 0;
+  padding: 5px 9px;
+  font-size: 11.5px;
+  border-radius: 8px;
+}
+
+.filter-toggle {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+  font-size: 11px;
+  color: var(--muted-2);
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.filter-toggle input {
+  width: 13px;
+  height: 13px;
+  padding: 0;
+  margin: 0;
+  accent-color: var(--accent);
 }
 
 .mods {
@@ -2231,5 +2379,19 @@ footer .ghost:first-child {
   justify-content: space-between;
   font-size: 10.5px;
   color: var(--muted-2);
+}
+
+.banner {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 0;
+  background: var(--ok-banner-bg);
+  border: 1px solid rgba(92, 224, 140, 0.28);
+  color: var(--ok-banner-text);
+  border-radius: 12px;
+  padding: 10px 12px;
+  font-size: 11.5px;
+  line-height: 1.5;
 }
 </style>

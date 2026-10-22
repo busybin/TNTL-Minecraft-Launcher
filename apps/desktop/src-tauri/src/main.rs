@@ -216,6 +216,48 @@ fn modpack_info(path: String) -> Result<mlc_app::ModpackInfo, String> {
     mlc_app::modpack_info(std::path::Path::new(&path)).map_err(message)
 }
 
+#[derive(Clone, Serialize)]
+struct RepairDone {
+    checked: usize,
+    fetched: usize,
+    bytes: u64,
+    pack: Option<String>,
+}
+
+#[tauri::command]
+async fn repair_instance(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    name: String,
+) -> Result<RepairDone, String> {
+    ensure_stopped(&state, &name)?;
+    let launcher = state_launcher(&state);
+    tauri::async_runtime::spawn_blocking(move || {
+        let report = launcher
+            .repair_instance(
+                &name,
+                &|event| {
+                    let _ = app.emit("install-progress", &event);
+                },
+                &|event| {
+                    let _ = app.emit("pack-progress", &event);
+                },
+            )
+            .map_err(message)?;
+        Ok(RepairDone {
+            checked: report.game_downloaded
+                + report.game_skipped
+                + report.pack_downloaded
+                + report.pack_skipped,
+            fetched: report.game_downloaded + report.pack_downloaded,
+            bytes: report.bytes,
+            pack: report.pack,
+        })
+    })
+    .await
+    .map_err(message)?
+}
+
 #[tauri::command]
 async fn install_modpack(
     app: tauri::AppHandle,
@@ -1443,6 +1485,7 @@ fn main() {
             update_content,
             check_pack_update,
             update_pack,
+            repair_instance,
             list_worlds,
             duplicate_world,
             list_datapacks,

@@ -44,6 +44,9 @@ pub struct InstallReport {
 pub struct InstallOptions {
     pub assets: bool,
     pub concurrency: usize,
+    /// Hash every asset object instead of skipping the ones already on disk.
+    /// Used by repair passes, where a file can exist but be corrupt.
+    pub verify_assets: bool,
 }
 
 impl Default for InstallOptions {
@@ -51,6 +54,7 @@ impl Default for InstallOptions {
         Self {
             assets: true,
             concurrency: 8,
+            verify_assets: false,
         }
     }
 }
@@ -183,7 +187,12 @@ impl<'a> Installer<'a> {
             let mut queued = HashSet::new();
             for object in index.objects.values() {
                 let dest = self.roots.asset_object(&object.hash);
-                if !queued.insert(dest.clone()) || dest.exists() {
+                if !queued.insert(dest.clone()) {
+                    continue;
+                }
+                // A repair pass hands every object to the downloader so its
+                // hash decides; normal installs only queue what is missing.
+                if !options.verify_assets && dest.exists() {
                     continue;
                 }
                 let prefix = object.hash.get(..2).unwrap_or("00");

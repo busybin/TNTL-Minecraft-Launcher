@@ -195,6 +195,12 @@ enum Command {
     },
     /// Verify every file an instance needs.
     Verify { instance: String },
+    /// Re-download missing or corrupt files of an instance and its modpack.
+    Repair {
+        instance: String,
+        #[arg(long)]
+        json: bool,
+    },
     /// List an instance's mods, or enable/disable one.
     Mods {
         instance: String,
@@ -528,6 +534,7 @@ fn run(cli: Cli) -> Result<i32> {
             java,
         } => cmd_launch(&launcher, &instance, dry_run, timeout, echo, java.as_deref()),
         Command::Verify { instance } => cmd_verify(&launcher, &instance),
+        Command::Repair { instance, json } => cmd_repair(&launcher, &instance, json),
         Command::Mods {
             instance,
             disable,
@@ -1182,6 +1189,48 @@ fn cmd_verify(launcher: &Launcher, name: &str) -> Result<i32> {
     print_missing(&plan);
     println!("run `mlc install {}` to repair", instance.version_id);
     Ok(2)
+}
+
+fn cmd_repair(launcher: &Launcher, name: &str, json: bool) -> Result<i32> {
+    let last_stage = std::sync::Mutex::new(String::new());
+    let report = launcher.repair_instance(
+        name,
+        &|event: InstallEvent| {
+            let mut stage = last_stage.lock().unwrap_or_else(|poison| poison.into_inner());
+            if *stage != event.stage {
+                println!("{}: {} file(s)", event.stage, event.total);
+                *stage = event.stage.to_string();
+            }
+        },
+        &|event: PackEvent| {
+            if let PackEvent::Downloading {
+                files_total,
+                path,
+                files_done,
+                ..
+            } = event
+                && files_done == 0
+            {
+                println!("pack: {files_total} file(s), starting with {path}");
+            }
+        },
+    )?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&report)?);
+        return Ok(0);
+    }
+    let fixed = report.game_downloaded + report.pack_downloaded;
+    let checked = report.game_downloaded + report.game_skipped + report.pack_downloaded + report.pack_skipped;
+    match &report.pack {
+        Some(pack) => println!("{pack}: {checked} file(s) checked, {fixed} fetched"),
+        None => println!("{checked} file(s) checked, {fixed} fetched"),
+    }
+    if fixed == 0 {
+        println!("nothing was missing");
+    } else {
+        println!("fetched {} ({})", fixed, human_bytes(report.bytes));
+    }
+    Ok(0)
 }
 
 fn cmd_launch(

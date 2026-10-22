@@ -196,6 +196,22 @@ pub struct PackUpdateReport {
     pub files: PackReport,
 }
 
+/// What an integrity pass over an instance found and fetched again.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct RepairReport {
+    /// Files of the game version, its libraries and assets that had to be fetched.
+    pub game_downloaded: usize,
+    /// Files of the same set that already passed their hash.
+    pub game_skipped: usize,
+    /// Pack files that had to be fetched.
+    pub pack_downloaded: usize,
+    pub pack_skipped: usize,
+    /// Bytes downloaded by the whole pass.
+    pub bytes: u64,
+    /// Pack name when the instance came from a modpack.
+    pub pack: Option<String>,
+}
+
 /// Instance view for user interfaces.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct InstanceView {
@@ -1254,6 +1270,7 @@ impl Launcher {
         let options = InstallOptions {
             assets: true,
             concurrency: self.settings().concurrency,
+            verify_assets: false,
         };
         Installer::new(&http, instance.layout(&self.root), Environment::current())
             .install(&game, &options, progress)?;
@@ -1595,6 +1612,7 @@ impl Launcher {
                 let options = InstallOptions {
                     assets: true,
                     concurrency: self.settings().concurrency,
+                    verify_assets: false,
                 };
                 Installer::new(&http, layout.clone(), Environment::current()).install(&id, &options, progress)?;
                 id
@@ -1605,6 +1623,7 @@ impl Launcher {
                 let options = InstallOptions {
                     assets: true,
                     concurrency: self.settings().concurrency,
+                    verify_assets: false,
                 };
                 Installer::new(&http, layout.clone(), Environment::current()).install(&id, &options, progress)?;
                 id
@@ -1700,6 +1719,7 @@ impl Launcher {
         let options = InstallOptions {
             assets: request.assets,
             concurrency: self.settings().concurrency,
+            verify_assets: false,
         };
         let installer = Installer::new(&http, self.layout(), Environment::current());
         let report = installer.install(&target, &options, progress)?;
@@ -1928,6 +1948,51 @@ impl Launcher {
         })
     }
 
+    /// Re-check every file the launcher installed for an instance and fetch the
+    /// ones that are missing or fail their hash. Overrides and files the user
+    /// added are left alone.
+    pub fn repair_instance(
+        &self,
+        name: &str,
+        version_progress: &(dyn Fn(InstallEvent) + Send + Sync),
+        pack_progress: &(dyn Fn(PackEvent) + Send + Sync),
+    ) -> Result<RepairReport> {
+        let instance = self.load_instance(name)?;
+        let dir = self.instance_dir(name)?;
+        let http = Http::new()?;
+        let options = InstallOptions {
+            assets: true,
+            concurrency: self.settings().concurrency,
+            verify_assets: true,
+        };
+        let installer = Installer::new(&http, instance.layout(&self.root), Environment::current());
+        let installed = installer.install(&instance.version_id, &options, version_progress)?;
+        let mut report = RepairReport {
+            game_downloaded: installed.downloaded,
+            game_skipped: installed.skipped,
+            bytes: installed.bytes,
+            ..RepairReport::default()
+        };
+        let game_dir = instance.game_dir(&dir);
+        if dir.join(PACK_FILE).exists() {
+            let index = read_pack_index(&dir)?;
+            let pack = mlc_modpack::repair_index(&http, &game_dir, &index, &mut |event| pack_progress(event))?;
+            report.pack_downloaded = pack.downloaded;
+            report.pack_skipped = pack.skipped;
+            report.bytes += pack.bytes;
+            report.pack = Some(index.name);
+        } else if let Some(source) = read_ftb_source(&dir) {
+            let ftb = mlc_ftb::Ftb::new(&http);
+            let version = ftb.version(source.pack_id, source.version_id)?;
+            let pack = ftb.install(&version, &game_dir, self.settings().concurrency, pack_progress)?;
+            report.pack_downloaded = pack.downloaded;
+            report.pack_skipped = pack.skipped;
+            report.bytes += pack.bytes;
+            report.pack = Some(source.pack_name);
+        }
+        Ok(report)
+    }
+
     /// Newer builds of the FTB pack an instance came from. A build for the
     /// instance's own game version wins; the newest release of another version
     /// is offered as a separate target.
@@ -2074,6 +2139,7 @@ impl Launcher {
         let options = InstallOptions {
             assets: request.assets,
             concurrency: self.settings().concurrency,
+            verify_assets: false,
         };
         Installer::new(http, layout.clone(), Environment::current()).install(&request.version, &options, progress)?;
 

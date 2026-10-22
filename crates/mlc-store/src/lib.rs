@@ -276,10 +276,7 @@ mod tests {
         let enabled = dir.join("mods/a.jar");
         assert_eq!(target_respecting_disabled(&enabled), enabled);
         fs::write(dir.join("mods/a.jar.disabled"), b"off").unwrap();
-        assert_eq!(
-            target_respecting_disabled(&enabled),
-            dir.join("mods/a.jar.disabled")
-        );
+        assert_eq!(target_respecting_disabled(&enabled), dir.join("mods/a.jar.disabled"));
         fs::write(&enabled, b"on").unwrap();
         assert_eq!(target_respecting_disabled(&enabled), enabled);
         fs::remove_dir_all(&dir).unwrap();
