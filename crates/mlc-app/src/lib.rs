@@ -11,6 +11,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
+pub use mlc_auth::{AccountKind, DeviceCode, MsaProfile, SkinModel, StoredAccount};
+use mlc_auth::{AccountStore, MsaSession, read_skin, skin_path, validate_skin};
 use mlc_instance::Instance;
 pub use mlc_instance::datapacks::DatapackInfo;
 use mlc_instance::worlds::WorldInfo;
@@ -62,6 +64,10 @@ pub struct LauncherSettings {
     pub proxy_url: Option<String>,
     /// Cleared after the first-run guide has been shown.
     pub onboarded: bool,
+    /// Public Microsoft Entra client id with the device code flow enabled.
+    /// Without it Microsoft sign-in stays disabled; `MLC_MSA_CLIENT_ID` also
+    /// works.
+    pub msa_client_id: Option<String>,
 }
 
 impl Default for LauncherSettings {
@@ -75,8 +81,63 @@ impl Default for LauncherSettings {
             proxy_mode: "system".to_string(),
             proxy_url: None,
             onboarded: false,
+            msa_client_id: None,
         }
     }
+}
+
+/// Account entry for user interfaces. Session tokens never leave the disk.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AccountView {
+    pub id: String,
+    /// `offline` or `microsoft`.
+    pub kind: String,
+    pub name: String,
+    pub uuid: String,
+    pub active: bool,
+    pub skin_model: String,
+    pub has_skin: bool,
+    pub has_cape: bool,
+    /// Offline skin is painted into the game through a resource pack.
+    pub apply_skin: bool,
+    pub cape: Option<String>,
+    pub capes: Vec<CapeView>,
+    pub expires_at: Option<i64>,
+    pub microsoft: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CapeView {
+    pub id: String,
+    pub alias: String,
+    pub active: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AccountsResponse {
+    pub current: Option<String>,
+    pub accounts: Vec<AccountView>,
+    /// A Microsoft client id is configured, so sign-in can be offered.
+    pub client_id: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PackSummary {
+    pub project_id: String,
+    pub slug: String,
+    pub title: String,
+    pub description: String,
+    pub icon_url: Option<String>,
+    pub downloads: u64,
+    pub author: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PackPage {
+    pub hits: Vec<PackSummary>,
+    pub total_hits: u32,
+    pub offset: u32,
+    pub limit: u32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -145,6 +206,10 @@ pub struct InstanceView {
     pub notes: String,
     /// Absolute path of the custom icon, when one is set.
     pub icon: Option<PathBuf>,
+    /// Account id this instance is pinned to.
+    pub account: Option<String>,
+    /// Name of the account that will actually be used.
+    pub account_name: Option<String>,
 }
 
 /// Version entry for the install picker.
@@ -314,6 +379,377 @@ impl Launcher {
 
     pub fn layout(&self) -> RootLayout {
         RootLayout::new(&self.root)
+    }
+
+    /// Microsoft client id from settings, falling back to the environment.
+    pub fn msa_client_id(&self) -> Option<String> {
+        self.settings()
+            .msa_client_id
+            .or_else(|| std::env::var("MLC_MSA_CLIENT_ID").ok())
+            .map(|id| id.trim().to_string())
+            .filter(|id| !id.is_empty())
+    }
+
+    pub fn accounts(&self) -> Result<AccountsResponse> {
+        let store = AccountStore::load(&self.root)?;
+        let current = store.current().map(|account| account.id.clone());
+        Ok(AccountsResponse {
+            accounts: store
+                .accounts()
+                .iter()
+                .map(|account| self.account_view(account, current.as_deref()))
+                .collect(),
+            current,
+            client_id: self.msa_client_id().is_some(),
+        })
+    }
+
+    fn account_view(&self, account: &StoredAccount, current: Option<&str>) -> AccountView {
+        AccountView {
+            id: account.id.clone(),
+            kind: account.kind.key().to_string(),
+            name: account.name.clone(),
+            uuid: account.uuid.clone(),
+            active: current == Some(account.id.as_str()),
+            skin_model: account.skin_model.key().to_string(),
+            has_skin: skin_path(&self.root, &account.id).is_file(),
+            has_cape: mlc_auth::cape_path(&self.root, &account.id).is_file(),
+            apply_skin: account.apply_skin,
+            cape: account.cape.clone(),
+            capes: account
+                .capes
+                .iter()
+                .map(|cape| CapeView {
+                    id: cape.id.clone(),
+                    alias: cape.alias.clone(),
+                    active: Some(&cape.id) == account.cape.as_ref(),
+                })
+                .collect(),
+            expires_at: account.expires_at,
+            microsoft: account.is_microsoft(),
+        }
+    }
+
+    fn view_of(&self, id: &str) -> Result<AccountView> {
+        let store = AccountStore::load(&self.root)?;
+        let current = store.current().map(|account| account.id.clone());
+        let account = store.get(id).with_context(|| format!("no account {id}"))?;
+        Ok(self.account_view(account, current.as_deref()))
+    }
+
+    /// Add an offline account and make it the active one.
+    pub fn add_offline_account(&self, name: &str) -> Result<AccountView> {
+        let mut store = AccountStore::load(&self.root)?;
+        let id = store.upsert(StoredAccount::offline(name)?)?;
+        store.set_current(&id)?;
+        self.view_of(&id)
+    }
+
+    pub fn remove_account(&self, id: &str) -> Result<()> {
+        let mut store = AccountStore::load(&self.root)?;
+        if !store.remove(id)? {
+            bail!("no account {id}");
+        }
+        mlc_auth::remove_skin(&self.root, id);
+        let _ = fs::remove_file(mlc_auth::cape_path(&self.root, id));
+        Ok(())
+    }
+
+    pub fn set_current_account(&self, id: &str) -> Result<AccountView> {
+        let mut store = AccountStore::load(&self.root)?;
+        store.set_current(id)?;
+        self.view_of(id)
+    }
+
+    /// Change the arm model or the offline in-game toggle.
+    pub fn update_account(&self, id: &str, skin_model: Option<&str>, apply_skin: Option<bool>) -> Result<AccountView> {
+        let mut store = AccountStore::load(&self.root)?;
+        let account = store.get_mut(id).with_context(|| format!("no account {id}"))?;
+        if let Some(model) = skin_model.and_then(SkinModel::from_key) {
+            account.skin_model = model;
+        }
+        if let Some(apply) = apply_skin {
+            account.apply_skin = apply;
+        }
+        store.save()?;
+        self.view_of(id)
+    }
+
+    /// Store and, for Microsoft accounts, upload a skin.
+    pub fn set_account_skin(&self, id: &str, png: &[u8], skin_model: Option<&str>) -> Result<AccountView> {
+        validate_skin(png)?;
+        let mut store = AccountStore::load(&self.root)?;
+        let mut account = store.get(id).cloned().with_context(|| format!("no account {id}"))?;
+        if let Some(model) = skin_model.and_then(SkinModel::from_key) {
+            account.skin_model = model;
+        }
+        if account.is_microsoft() {
+            let session = self.refresh_msa(&mut store, id)?;
+            let profile = mlc_auth::upload_skin(&session.access_token, png, account.skin_model)?;
+            let mut account = store.get(id).cloned().unwrap_or(account);
+            apply_profile(&mut account, &profile);
+            mlc_auth::write_skin(&self.root, id, png)?;
+            self.cache_profile_images(id, &profile);
+            store.upsert(account)?;
+        } else {
+            mlc_auth::write_skin(&self.root, id, png)?;
+            account.apply_skin = true;
+            store.upsert(account)?;
+        }
+        self.view_of(id)
+    }
+
+    pub fn clear_account_skin(&self, id: &str) -> Result<AccountView> {
+        let mut store = AccountStore::load(&self.root)?;
+        let account = store.get(id).cloned().with_context(|| format!("no account {id}"))?;
+        mlc_auth::remove_skin(&self.root, id);
+        if account.is_microsoft() {
+            let session = self.refresh_msa(&mut store, id)?;
+            let profile = mlc_auth::reset_skin(&session.access_token)?;
+            let mut account = store.get(id).cloned().unwrap_or(account);
+            apply_profile(&mut account, &profile);
+            store.upsert(account)?;
+            self.cache_profile_images(id, &profile);
+        }
+        self.view_of(id)
+    }
+
+    pub fn account_skin(&self, id: &str) -> Result<Option<Vec<u8>>> {
+        Ok(read_skin(&self.root, id))
+    }
+
+    pub fn account_cape(&self, id: &str) -> Result<Option<Vec<u8>>> {
+        Ok(mlc_auth::read_cape(&self.root, id))
+    }
+
+    /// Pick one of the account's capes, or `None` to hide it.
+    pub fn set_account_cape(&self, id: &str, cape: Option<&str>) -> Result<AccountView> {
+        let mut store = AccountStore::load(&self.root)?;
+        let session = self.refresh_msa(&mut store, id)?;
+        let profile = match cape.filter(|cape| !cape.is_empty()) {
+            Some(cape) => mlc_auth::set_cape(&session.access_token, cape)?,
+            None => mlc_auth::clear_cape(&session.access_token)?,
+        };
+        let mut account = store.get(id).cloned().with_context(|| format!("no account {id}"))?;
+        apply_profile(&mut account, &profile);
+        store.upsert(account)?;
+        self.cache_profile_images(id, &profile);
+        self.view_of(id)
+    }
+
+    /// Query the Mojang profile again and refresh the cached skin and cape.
+    pub fn refresh_account(&self, id: &str) -> Result<AccountView> {
+        let mut store = AccountStore::load(&self.root)?;
+        let session = self.refresh_msa(&mut store, id)?;
+        let mut account = store.get(id).cloned().with_context(|| format!("no account {id}"))?;
+        apply_profile(&mut account, &session.profile);
+        store.upsert(account)?;
+        self.cache_profile_images(id, &session.profile);
+        self.view_of(id)
+    }
+
+    /// Ask Microsoft for a device code; the caller shows it and polls.
+    pub fn start_msa_login(&self) -> Result<DeviceCode> {
+        self.start_msa_login_with(None)
+    }
+
+    pub fn start_msa_login_with(&self, client_id: Option<&str>) -> Result<DeviceCode> {
+        let client = client_id
+            .map(|id| id.trim().to_string())
+            .filter(|id| !id.is_empty())
+            .or_else(|| self.msa_client_id())
+            .context("Microsoft sign-in needs a client ID; add one in Settings")?;
+        Ok(mlc_auth::request_device_code(&client)?)
+    }
+
+    /// `None` while the user has not finished; the new account otherwise.
+    pub fn poll_msa_login(&self, device_code: &str) -> Result<Option<AccountView>> {
+        self.poll_msa_login_with(None, device_code)
+    }
+
+    pub fn poll_msa_login_with(&self, client_id: Option<&str>, device_code: &str) -> Result<Option<AccountView>> {
+        let client = client_id
+            .map(|id| id.trim().to_string())
+            .filter(|id| !id.is_empty())
+            .or_else(|| self.msa_client_id())
+            .context("Microsoft sign-in needs a client ID; add one in Settings")?;
+        let session = match mlc_auth::poll_device_code(&client, device_code)? {
+            mlc_auth::DevicePoll::Pending | mlc_auth::DevicePoll::SlowDown => return Ok(None),
+            mlc_auth::DevicePoll::Done(session) => *session,
+        };
+        let mut account = StoredAccount {
+            id: format!("msa-{}", session.profile.id),
+            kind: AccountKind::Microsoft,
+            name: session.profile.name.clone(),
+            uuid: session.profile.id.clone(),
+            ..StoredAccount::default()
+        };
+        account.access_token = Some(session.access_token.clone());
+        account.refresh_token = Some(session.refresh_token.clone());
+        account.expires_at = Some(session.expires_at);
+        apply_profile(&mut account, &session.profile);
+        let mut store = AccountStore::load(&self.root)?;
+        let id = store.upsert(account)?;
+        store.set_current(&id)?;
+        self.cache_profile_images(&id, &session.profile);
+        Ok(Some(self.view_of(&id)?))
+    }
+
+    /// Fresh Minecraft session for a Microsoft account, stored back on disk.
+    fn refresh_msa(&self, store: &mut AccountStore, id: &str) -> Result<MsaSession> {
+        let account = store.get(id).cloned().with_context(|| format!("no account {id}"))?;
+        if !account.is_microsoft() {
+            bail!("{id} is an offline account");
+        }
+        if !account.needs_refresh()
+            && let Some(token) = account.access_token.clone()
+        {
+            let profile = mlc_auth::fetch_profile(&token)?;
+            return Ok(MsaSession {
+                access_token: token,
+                refresh_token: account.refresh_token.clone().unwrap_or_default(),
+                expires_at: account.expires_at.unwrap_or_default(),
+                profile,
+            });
+        }
+        let client = self
+            .msa_client_id()
+            .context("Microsoft sign-in needs a client ID; add one in Settings")?;
+        let session = mlc_auth::refresh_session(&client, account.refresh_token.as_deref().unwrap_or_default())?;
+        let mut updated = account;
+        updated.access_token = Some(session.access_token.clone());
+        updated.refresh_token = Some(session.refresh_token.clone());
+        updated.expires_at = Some(session.expires_at);
+        apply_profile(&mut updated, &session.profile);
+        store.upsert(updated)?;
+        Ok(session)
+    }
+
+    fn cache_profile_images(&self, id: &str, profile: &MsaProfile) {
+        match profile
+            .skins
+            .iter()
+            .find(|skin| skin.state.eq_ignore_ascii_case("active"))
+        {
+            Some(skin) => {
+                let _ = mlc_auth::save_skin_image(&self.root, id, &skin.url);
+            }
+            None => mlc_auth::remove_skin(&self.root, id),
+        }
+        match profile
+            .capes
+            .iter()
+            .find(|cape| cape.state.eq_ignore_ascii_case("active"))
+        {
+            Some(cape) => {
+                let _ = mlc_auth::save_cape_image(&self.root, id, &cape.url);
+            }
+            None => {
+                let _ = fs::remove_file(mlc_auth::cape_path(&self.root, id));
+            }
+        }
+    }
+
+    /// Account an instance launches with: its own pick, then the launcher
+    /// default, then the instance's stored name as an offline account.
+    pub fn effective_account(&self, instance: &Instance) -> Result<mlc_auth::Account> {
+        let mut store = AccountStore::load(&self.root)?;
+        let Some(account) = store.effective(instance.account.as_deref()).cloned() else {
+            return Ok(mlc_auth::Account::offline(&instance.username)?);
+        };
+        if account.is_microsoft() && account.needs_refresh() {
+            self.refresh_msa(&mut store, &account.id)?;
+            let updated = store.get(&account.id).cloned().unwrap_or(account);
+            return Ok(updated.session());
+        }
+        Ok(account.session())
+    }
+
+    /// Paint an offline skin into the instance before the game starts, and
+    /// take the pack out again when the account does not want it.
+    pub fn prepare_skin(&self, name: &str) -> Result<()> {
+        let instance = self.load_instance(name)?;
+        let game_dir = instance.game_dir(&self.instance_dir(name)?);
+        let store = AccountStore::load(&self.root)?;
+        let account = store.effective(instance.account.as_deref());
+        let apply = account.is_some_and(|account| !account.is_microsoft() && account.apply_skin);
+        if !apply {
+            mlc_instance::content::remove_default_skin(&game_dir)?;
+            return Ok(());
+        }
+        let account = account.expect("checked above");
+        match read_skin(&self.root, &account.id) {
+            Some(png) => {
+                if let Err(error) =
+                    mlc_instance::content::apply_default_skin(&game_dir, &png, account.skin_model == SkinModel::Slim)
+                {
+                    eprintln!("cannot apply the offline skin: {error}");
+                }
+            }
+            None => mlc_instance::content::remove_default_skin(&game_dir)?,
+        }
+        Ok(())
+    }
+
+    /// Status of one server from its list entry.
+    pub fn server_status(&self, host: &str, port: u16) -> Result<mlc_status::ServerStatus> {
+        Ok(mlc_status::ping(host, port, std::time::Duration::from_millis(4000))?)
+    }
+
+    /// Modrinth modpacks, newest and most downloaded first.
+    pub fn search_modpacks(&self, query: &str, limit: u32, offset: u32) -> Result<PackPage> {
+        let http = Http::new()?;
+        let page = Modrinth::new(&http).search_packs(query, limit, offset)?;
+        Ok(PackPage {
+            hits: page
+                .hits
+                .into_iter()
+                .map(|hit| PackSummary {
+                    project_id: hit.project_id,
+                    slug: hit.slug,
+                    title: hit.title,
+                    description: hit.description,
+                    icon_url: hit.icon_url,
+                    downloads: hit.downloads,
+                    author: hit.author,
+                })
+                .collect(),
+            total_hits: page.total_hits,
+            offset: page.offset,
+            limit: page.limit,
+        })
+    }
+
+    /// Download and install a Modrinth modpack by project id.
+    pub fn install_modpack_project(
+        &self,
+        project: &str,
+        instance: Option<&str>,
+        version_progress: &(dyn Fn(InstallEvent) + Send + Sync),
+        pack_progress: &(dyn Fn(PackEvent) + Send + Sync),
+    ) -> Result<ModpackReport> {
+        let http = Http::new()?;
+        let modrinth = Modrinth::new(&http);
+        let versions = modrinth.project_versions(project)?;
+        let version = versions
+            .into_iter()
+            .next()
+            .with_context(|| format!("{project} has no versions"))?;
+        let file = version
+            .files
+            .iter()
+            .find(|file| file.filename.ends_with(".mrpack"))
+            .with_context(|| format!("{} ships no .mrpack file", version.version_number))?;
+        let dir = tempfile::tempdir()?;
+        let archive = dir.path().join(&file.filename);
+        let mut request = DownloadRequest::new(&file.url, &archive);
+        if let Some(sha1) = &file.hashes.sha1 {
+            request = request.with_sha1(sha1);
+        }
+        http.download(&request, &mut |_| {})?;
+        let report = self.install_modpack(&archive, instance, version_progress, pack_progress)?;
+        let _ = fs::remove_dir_all(dir.path());
+        Ok(report)
     }
 
     pub fn instances_dir(&self) -> PathBuf {
@@ -662,7 +1098,7 @@ impl Launcher {
         let layout = instance.layout(&self.root);
         let chain = self.load_chain(&layout, &instance.version_id)?;
         let (java_path, _) = self.resolve_java(&chain, java.or(instance.java.as_deref()));
-        let account = mlc_auth::Account::offline(&instance.username)?;
+        let account = self.effective_account(instance)?;
         let mut options = InstanceOptions::new(instance.game_dir(&instance_dir), instance.natives_dir(&instance_dir));
         options.java = java_path;
         options.min_memory_mb = instance.min_memory_mb;
@@ -693,6 +1129,7 @@ impl Launcher {
     /// Instances with enough derived data to render a list.
     pub fn instance_views(&self) -> Result<Vec<InstanceView>> {
         let mut views = Vec::new();
+        let accounts = AccountStore::load(&self.root).ok();
         for instance in list_instances(self)? {
             let dir = self.instance_dir(&instance.name)?;
             let game_dir = instance.game_dir(&dir);
@@ -707,7 +1144,11 @@ impl Launcher {
                 last_log: newest_log(&dir),
                 name: instance.name,
                 version_id: instance.version_id,
-                username: instance.username,
+                username: accounts
+                    .as_ref()
+                    .and_then(|store| store.effective(instance.account.as_deref()))
+                    .map(|account| account.name.clone())
+                    .unwrap_or_else(|| instance.username.clone()),
                 max_memory_mb: instance.max_memory_mb,
                 java: instance.java.map(|path| path.display().to_string()),
                 imported: instance.root.is_some(),
@@ -717,6 +1158,11 @@ impl Launcher {
                 group: instance.group,
                 notes: instance.notes,
                 icon,
+                account_name: accounts
+                    .as_ref()
+                    .and_then(|store| store.effective(instance.account.as_deref()))
+                    .map(|account| account.name.clone()),
+                account: instance.account,
             });
         }
         Ok(views)
@@ -738,14 +1184,22 @@ impl Launcher {
         versions
     }
 
-    pub fn versions(&self, snapshots: bool) -> Result<Vec<VersionView>> {
+    /// Releases only, releases plus snapshots, or everything including
+    /// alpha and beta builds.
+    pub fn versions(&self, channel: &str) -> Result<Vec<VersionView>> {
         let http = Http::new()?;
         let manifest = http.version_manifest()?;
         let installed = self.installed_versions();
+        let channel = channel.trim().to_ascii_lowercase();
+        let wanted = |kind: &str| match channel.as_str() {
+            "" | "release" | "stable" => kind == "release",
+            "snapshot" | "snapshots" => kind == "release" || kind == "snapshot",
+            _ => true,
+        };
         Ok(manifest
             .versions
             .into_iter()
-            .filter(|version| snapshots || version.version_type == "release")
+            .filter(|version| wanted(&version.version_type))
             .map(|version| VersionView {
                 installed: installed.contains(&version.id),
                 id: version.id,
@@ -1738,6 +2192,29 @@ pub struct ContentListing {
     pub files: Vec<ContentFile>,
     /// Shaders can only be switched when Iris is installed.
     pub toggle_supported: bool,
+}
+
+/// Copy the fields a fresh profile brings into a stored account.
+fn apply_profile(account: &mut StoredAccount, profile: &MsaProfile) {
+    account.name = profile.name.clone();
+    account.uuid = profile.id.clone();
+    if let Some(skin) = profile
+        .skins
+        .iter()
+        .find(|skin| skin.state.eq_ignore_ascii_case("active"))
+    {
+        account.skin_model = if skin.variant.eq_ignore_ascii_case("slim") {
+            SkinModel::Slim
+        } else {
+            SkinModel::Wide
+        };
+    }
+    account.cape = profile
+        .capes
+        .iter()
+        .find(|cape| cape.state.eq_ignore_ascii_case("active"))
+        .map(|cape| cape.id.clone());
+    account.capes = profile.capes.clone();
 }
 
 /// Name of the pack an instance was installed from, read from its copy of the

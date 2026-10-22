@@ -88,9 +88,7 @@ pub fn network_config() -> NetworkConfig {
 }
 
 /// Apply the global proxy to a client builder.
-pub(crate) fn configure(
-    builder: reqwest::blocking::ClientBuilder,
-) -> Result<reqwest::blocking::ClientBuilder, SourceError> {
+pub fn apply_proxy(builder: reqwest::blocking::ClientBuilder) -> Result<reqwest::blocking::ClientBuilder, SourceError> {
     let config = network_config();
     match config.mode {
         ProxyMode::None => Ok(builder.no_proxy()),

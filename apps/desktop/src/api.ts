@@ -8,6 +8,8 @@ export interface InstanceView {
   max_memory_mb: number;
   java: string | null;
   imported: boolean;
+  account: string | null;
+  account_name: string | null;
   dir: string;
   game_dir: string;
   installed: boolean;
@@ -92,6 +94,75 @@ export interface Bootstrap {
   instances: InstanceView[];
   installed_versions: string[];
   java: JavaView[];
+  accounts: AccountsResponse;
+}
+
+export interface CapeView {
+  id: string;
+  alias: string;
+  active: boolean;
+}
+
+export interface AccountView {
+  id: string;
+  kind: "offline" | "microsoft";
+  name: string;
+  uuid: string;
+  active: boolean;
+  skin_model: "wide" | "slim";
+  has_skin: boolean;
+  has_cape: boolean;
+  /** Offline skin is painted into the game through a resource pack. */
+  apply_skin: boolean;
+  cape: string | null;
+  capes: CapeView[];
+  expires_at: number | null;
+  microsoft: boolean;
+}
+
+export interface AccountsResponse {
+  current: string | null;
+  accounts: AccountView[];
+  /** A Microsoft client id is configured. */
+  client_id: boolean;
+}
+
+export interface DeviceCode {
+  device_code: string;
+  user_code: string;
+  verification_uri: string;
+  expires_in: number;
+  interval: number;
+  message: string;
+}
+
+export interface PackSummary {
+  project_id: string;
+  slug: string;
+  title: string;
+  description: string;
+  icon_url: string | null;
+  downloads: number;
+  author: string;
+}
+
+export interface PackPage {
+  hits: PackSummary[];
+  total_hits: number;
+  offset: number;
+  limit: number;
+}
+
+export interface ServerStatus {
+  version: string;
+  protocol: number;
+  online: number;
+  max: number;
+  sample: string[];
+  motd: string;
+  icon: string | null;
+  latency_ms: number;
+  address: string;
 }
 
 export type ProjectKind = "mod" | "resourcepack" | "shader";
@@ -220,6 +291,7 @@ export interface InstanceConfig {
   group: string | null;
   notes: string;
   icon: string | null;
+  account: string | null;
 }
 
 export interface LauncherSettings {
@@ -236,6 +308,8 @@ export interface LauncherSettings {
   /** Proxy URL for the `http` and `socks5` modes. */
   proxy_url: string | null;
   onboarded: boolean;
+  /** Public Entra client id for Microsoft device-code sign-in. */
+  msa_client_id: string | null;
 }
 
 /** Mirrors `mlc_instance::datapacks::DatapackInfo`. */
@@ -372,7 +446,8 @@ export interface GameExit {
 export const api = {
   bootstrap: () => invoke<Bootstrap>("bootstrap"),
   listInstances: () => invoke<InstanceView[]>("list_instances"),
-  listVersions: (snapshots: boolean) => invoke<VersionView[]>("list_versions", { snapshots }),
+  listVersions: (channel: "release" | "snapshot" | "all") =>
+    invoke<VersionView[]>("list_versions", { channel }),
   listLoaders: (game: string, loader: LoaderKind) =>
     invoke<LoaderView[]>("list_loaders", { game, loader }),
   loaderStatus: (name: string) => invoke<LoaderStatus>("loader_status", { name }),
@@ -424,6 +499,7 @@ export const api = {
   diskUsage: (name: string) => invoke<DiskUsage>("disk_usage", { name }),
   cleanupInstance: (name: string) => invoke<CleanupReport>("cleanup_instance", { name }),
   openPath: (path: string) => invoke<void>("open_path", { path }),
+  openUrl: (url: string) => invoke<void>("open_url", { url }),
   listWorlds: (name: string) => invoke<WorldInfo[]>("list_worlds", { name }),
   listDatapacks: (name: string, world: string) =>
     invoke<DatapackInfo[]>("list_datapacks", { name, world }),
@@ -469,6 +545,29 @@ export const api = {
   installModpack: (path: string, instanceName: string | null) =>
     invoke<ModpackReport>("install_modpack", { path, instanceName }),
   modpackInfo: (path: string) => invoke<ModpackInfo>("modpack_info", { path }),
+  searchModpacks: (query: string, limit: number, offset: number) =>
+    invoke<PackPage>("search_modpacks", { query, limit, offset }),
+  installModpackProject: (project: string, instanceName: string | null) =>
+    invoke<ModpackReport>("install_modpack_project", { project, instanceName }),
+  listAccounts: () => invoke<AccountsResponse>("list_accounts"),
+  addOfflineAccount: (name: string) => invoke<AccountView>("add_offline_account", { name }),
+  removeAccount: (id: string) => invoke<void>("remove_account", { id }),
+  setCurrentAccount: (id: string) => invoke<AccountView>("set_current_account", { id }),
+  updateAccount: (id: string, skinModel: string | null, applySkin: boolean | null) =>
+    invoke<AccountView>("update_account", { id, skinModel, applySkin }),
+  setAccountSkin: (id: string, path: string, model: string | null) =>
+    invoke<AccountView>("set_account_skin", { id, path, model }),
+  clearAccountSkin: (id: string) => invoke<AccountView>("clear_account_skin", { id }),
+  accountSkin: (id: string) => invoke<ArrayBuffer>("account_skin", { id }),
+  accountCape: (id: string) => invoke<ArrayBuffer>("account_cape", { id }),
+  setAccountCape: (id: string, cape: string | null) =>
+    invoke<AccountView>("set_account_cape", { id, cape }),
+  refreshAccount: (id: string) => invoke<AccountView>("refresh_account", { id }),
+  startMsaLogin: () => invoke<DeviceCode>("start_msa_login"),
+  pollMsaLogin: (deviceCode: string) =>
+    invoke<AccountView | null>("poll_msa_login", { deviceCode }),
+  serverStatus: (host: string, port: number) =>
+    invoke<ServerStatus>("server_status", { host, port }),
   javaOffers: () => invoke<JavaOffer[]>("java_offers"),
   installJava: (component: string) => invoke<InstalledRuntime>("install_java", { component }),
   launchInstance: (name: string) => invoke<number>("launch_instance", { name }),

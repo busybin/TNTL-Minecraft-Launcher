@@ -6,6 +6,7 @@ import {
   formatBytes,
   type InstallEvent,
   type ModpackInfo,
+  type PackSummary,
   type PackProgress,
   type UnlistenFn,
 } from "../api";
@@ -31,6 +32,61 @@ const packFileTotal = ref<number | null>(null);
 const packOverrides = ref(0);
 
 const unlisteners: UnlistenFn[] = [];
+
+const mode = ref<"file" | "browse">("file");
+const query = ref("");
+const packs = ref<PackSummary[]>([]);
+const packTotal = ref(0);
+const packOffset = ref(0);
+const packLoading = ref(false);
+const packError = ref<string | null>(null);
+const browsing = ref(false);
+
+async function searchPacks(next = 0) {
+  browsing.value = true;
+  packLoading.value = true;
+  packError.value = null;
+  try {
+    const page = await api.searchModpacks(query.value, 20, next);
+    packs.value = page.hits;
+    packTotal.value = page.total_hits;
+    packOffset.value = page.offset;
+  } catch (cause) {
+    packError.value = String(cause);
+  } finally {
+    packLoading.value = false;
+  }
+}
+
+async function installProject(hit: PackSummary) {
+  if (installing.value) return;
+  installing.value = true;
+  error.value = null;
+  phase.value = "idle";
+  stage.value = null;
+  packDone.value = 0;
+  packBytes.value = 0;
+  packFileTotal.value = null;
+  packOverrides.value = 0;
+  try {
+    const report = await api.installModpackProject(hit.project_id, name.value.trim() || null);
+    emit("installed", report.instance);
+  } catch (cause) {
+    error.value = String(cause);
+    installing.value = false;
+  }
+}
+
+function hideImage(event: Event) {
+  const target = event.target as HTMLImageElement | null;
+  if (target) target.style.display = "none";
+}
+
+function switchMode(next: "file" | "browse") {
+  if (installing.value) return;
+  mode.value = next;
+  if (next === "browse" && !packs.value.length) void searchPacks();
+}
 
 const packCount = computed(() => info.value?.files ?? 0);
 
@@ -178,7 +234,70 @@ onUnmounted(() => {
 
       <p v-if="error" class="error">{{ error }}</p>
 
-      <div class="body">
+      <div class="segmented mode-switch">
+        <button :class="{ active: mode === 'file' }" :disabled="installing" @click="switchMode('file')">
+          {{ t("modpack.fromFile") }}
+        </button>
+        <button :class="{ active: mode === 'browse' }" :disabled="installing" @click="switchMode('browse')">
+          {{ t("modpack.browse") }}
+        </button>
+      </div>
+
+      <div v-if="mode === 'browse'" class="body browse">
+        <div class="row">
+          <input
+            v-model="query"
+            :placeholder="t('modpack.searchPlaceholder')"
+            spellcheck="false"
+            :disabled="installing"
+            @keyup.enter="searchPacks(0)"
+          />
+          <button class="ghost" :disabled="packLoading || installing" @click="searchPacks(0)">
+            {{ packLoading ? t("modpack.checking") : t("modpack.search") }}
+          </button>
+        </div>
+        <p v-if="packError" class="error">{{ packError }}</p>
+        <div v-if="packs.length" class="pack-list">
+          <article v-for="hit in packs" :key="hit.project_id" class="pack-card">
+            <img v-if="hit.icon_url" :src="hit.icon_url" alt="" class="pack-icon" @error="hideImage" />
+            <div class="pack-text">
+              <strong>{{ hit.title }}</strong>
+              <small>{{ hit.description }}</small>
+              <span class="pack-meta mono">
+                {{ t("modpack.downloads", { count: hit.downloads.toLocaleString() }) }}
+                <template v-if="hit.author"> · {{ hit.author }}</template>
+              </span>
+            </div>
+            <button class="primary small" :disabled="installing" @click="installProject(hit)">
+              {{ t("modpack.install") }}
+            </button>
+          </article>
+        </div>
+        <p v-else-if="!packLoading" class="hint">{{ t("modpack.noResults") }}</p>
+        <div v-if="packTotal > packs.length" class="pager">
+          <button class="ghost small" :disabled="packOffset === 0 || packLoading" @click="searchPacks(Math.max(0, packOffset - 20))">
+            {{ t("modpack.prev") }}
+          </button>
+          <span class="hint">{{ packs.length }} / {{ packTotal }}</span>
+          <button class="ghost small" :disabled="packLoading || packOffset + packs.length >= packTotal" @click="searchPacks(packOffset + 20)">
+            {{ t("modpack.next") }}
+          </button>
+        </div>
+
+        <div v-if="installing || percent" class="progress-block">
+          <div class="progress-head">
+            <span>{{ phaseLabel }}</span>
+            <span class="mono">{{ Math.round(percent) }}%</span>
+          </div>
+          <div class="bar"><div class="fill" :style="{ width: `${percent}%` }" /></div>
+          <div class="progress-foot mono">
+            <span>{{ packFile ?? (stage ? `${stage.done}/${stage.total}` : "") }}</span>
+            <span v-if="phase === 'pack'">{{ packDone }}/{{ packCount }}</span>
+          </div>
+        </div>
+      </div>
+
+      <div v-else class="body">
         <label>
           <span>{{ t("modpack.path") }}</span>
           <div class="row">
@@ -227,7 +346,7 @@ onUnmounted(() => {
 
       <footer>
         <button class="ghost" :disabled="installing" @click="$emit('close')">{{ t("action.cancel") }}</button>
-        <button class="primary" :disabled="installing || inspecting" @click="run">
+        <button v-if="mode === 'file'" class="primary" :disabled="installing || inspecting" @click="run">
           <Icon name="download" :size="15" />
           {{ installing ? t("modpack.installing") : t("modpack.install") }}
         </button>
@@ -296,6 +415,101 @@ header .icon {
   display: flex;
   flex-direction: column;
   gap: 12px;
+}
+
+.mode-switch {
+  align-self: flex-start;
+}
+
+.browse {
+  max-height: min(520px, 62vh);
+  overflow-y: auto;
+}
+
+.pack-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.pack-card {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: var(--surface-1);
+}
+
+.pack-icon {
+  width: 44px;
+  height: 44px;
+  border-radius: 10px;
+  object-fit: cover;
+  flex: none;
+  background: var(--surface-3);
+}
+
+.pack-text {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  flex: 1;
+}
+
+.pack-text strong {
+  font-size: 13px;
+}
+
+.pack-text small {
+  font-size: 11.5px;
+  color: var(--muted);
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+}
+
+.pack-meta {
+  font-size: 10.5px;
+  color: var(--muted-2);
+}
+
+.pager {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+}
+
+.segmented {
+  display: inline-flex;
+  padding: 3px;
+  gap: 3px;
+  border-radius: 10px;
+  background: var(--field);
+  border: 1px solid var(--border);
+}
+
+.segmented button {
+  border: 0;
+  background: transparent;
+  padding: 5px 12px;
+  border-radius: 7px;
+  font-size: 12px;
+}
+
+.segmented button.active {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.hint {
+  margin: 0;
+  font-size: 11.5px;
+  color: var(--muted-2);
 }
 
 .body label {

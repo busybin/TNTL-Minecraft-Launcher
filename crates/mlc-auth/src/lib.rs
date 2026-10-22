@@ -1,9 +1,28 @@
-//! Accounts. Offline accounts today; Microsoft device-code auth follows.
+//! Accounts: offline identities, Microsoft device-code sign-in, local skins.
 
 #![forbid(unsafe_code)]
 
+use std::path::PathBuf;
+
+use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use uuid::Uuid;
+
+mod msa;
+mod skin;
+mod store;
+
+pub use msa::{
+    CapeEntry, DeviceCode, DevicePoll, MsaProfile, MsaSession, SkinEntry, capes, clear_cape, fetch_profile,
+    poll_device_code, refresh_session, request_device_code, reset_skin, save_cape_image, save_skin_image, set_cape,
+    upload_skin,
+};
+pub use skin::{
+    is_legacy_skin, png_dimensions, read_cape, read_skin, remove_skin, validate_skin, write_cape, write_skin,
+};
+pub use store::{
+    ACCOUNTS_FILE, AccountKind, AccountStore, AccountViews, SkinModel, StoredAccount, cape_path, skin_path, skins_dir,
+};
 
 #[derive(Debug, Error)]
 pub enum AuthError {
@@ -11,9 +30,34 @@ pub enum AuthError {
     InvalidName(String),
     #[error("not implemented yet: {0}")]
     NotImplemented(&'static str),
+    #[error("io error at {path}: {source}")]
+    Io {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+    #[error("invalid account file at {path}: {source}")]
+    Json {
+        path: PathBuf,
+        #[source]
+        source: serde_json::Error,
+    },
+    #[error("invalid skin: {0}")]
+    InvalidSkin(String),
+    #[error("Microsoft sign-in needs a client ID; add one in Settings")]
+    MissingClientId,
+    #[error(transparent)]
+    Source(#[from] mlc_source::SourceError),
+    #[error(transparent)]
+    Store(#[from] mlc_store::StoreError),
+    #[error("{0}")]
+    Api(String),
+    #[error("no account named {0}")]
+    UnknownAccount(String),
 }
 
-#[derive(Debug, Clone)]
+/// What the game needs to start: name, UUID and a session token.
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Account {
     pub username: String,
     /// Undashed UUID.
@@ -24,7 +68,7 @@ pub struct Account {
 }
 
 impl Account {
-    /// Offline account. UUID v3 of `OfflinePlayer:<name>`, as the vanilla
+    /// Offline account. UUID v5 of `OfflinePlayer:<name>`, as the vanilla
     /// launcher does.
     pub fn offline(username: &str) -> Result<Self, AuthError> {
         if !valid_username(username) {
@@ -47,6 +91,27 @@ pub fn offline_uuid(username: &str) -> String {
 /// Vanilla rule: 3-16 characters, ASCII letters, digits and underscore.
 pub fn valid_username(username: &str) -> bool {
     (3..=16).contains(&username.chars().count()) && username.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+}
+
+pub(crate) fn now_secs() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_secs() as i64)
+        .unwrap_or_default()
+}
+
+pub(crate) fn io_error(path: &std::path::Path, source: std::io::Error) -> AuthError {
+    AuthError::Io {
+        path: path.to_path_buf(),
+        source,
+    }
+}
+
+pub(crate) fn json_error(path: &std::path::Path, source: serde_json::Error) -> AuthError {
+    AuthError::Json {
+        path: path.to_path_buf(),
+        source,
+    }
 }
 
 #[cfg(test)]

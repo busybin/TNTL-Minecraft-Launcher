@@ -15,6 +15,7 @@ import Icon from "./components/Icon.vue";
 import InstancesView from "./views/InstancesView.vue";
 import InstallView from "./views/InstallView.vue";
 import SettingsView from "./views/SettingsView.vue";
+import AccountsView from "./views/AccountsView.vue";
 import GameConsole from "./views/GameConsole.vue";
 import InstanceEditor from "./views/InstanceEditor.vue";
 import ImportDialog from "./views/ImportDialog.vue";
@@ -22,7 +23,7 @@ import ModpackDialog from "./views/ModpackDialog.vue";
 import OnboardingDialog from "./views/OnboardingDialog.vue";
 import { t } from "./i18n";
 
-type Page = "instances" | "install" | "settings";
+type Page = "instances" | "install" | "accounts" | "settings";
 
 const page = ref<Page>("instances");
 const bootstrap = ref<Bootstrap | null>(null);
@@ -58,6 +59,7 @@ const settings = ref<LauncherSettings>({
   proxy_mode: "system",
   proxy_url: null,
   onboarded: true,
+  msa_client_id: null,
 });
 const backgroundUrl = ref<string | null>(null);
 const onboardingOpen = ref(false);
@@ -72,6 +74,7 @@ const archiveError = ref<string | null>(null);
 const nav = computed(() => [
   { id: "instances" as Page, label: t("nav.instances"), icon: "grid" },
   { id: "install" as Page, label: t("nav.install"), icon: "download" },
+  { id: "accounts" as Page, label: t("nav.accounts"), icon: "user" },
   { id: "settings" as Page, label: t("nav.settings"), icon: "settings" },
 ]);
 
@@ -79,6 +82,8 @@ const heading = computed<{ title: string; subtitle: string }>(() => {
   switch (page.value) {
     case "install":
       return { title: t("app.install"), subtitle: t("app.installSubtitle") };
+    case "accounts":
+      return { title: t("app.accounts"), subtitle: t("app.accountsSubtitle") };
     case "settings":
       return { title: t("app.settings"), subtitle: t("app.settingsSubtitle") };
     default:
@@ -429,6 +434,15 @@ onUnmounted(() => {
           :installed="bootstrap?.installed_versions ?? []"
           @installed="refresh"
           @console="showLog"
+        />
+
+        <AccountsView
+          v-else-if="page === 'accounts'"
+          key="accounts"
+          :accounts="bootstrap?.accounts ?? { current: null, accounts: [], client_id: false }"
+          @changed="refresh"
+          @notify="notify"
+          @open-settings="page = 'settings'"
         />
 
         <SettingsView

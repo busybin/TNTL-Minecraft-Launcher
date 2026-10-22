@@ -17,9 +17,11 @@ mlc-modrinth = { path = "../mlc-modrinth" }
 mlc-resolve = { path = "../mlc-resolve" }
 mlc-runtime = { path = "../mlc-runtime" }
 mlc-source = { path = "../mlc-source" }
+mlc-status = { path = "../mlc-status" }
 mlc-store = { path = "../mlc-store" }
 
 anyhow.workspace = true
 dirs.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+tempfile.workspace = true

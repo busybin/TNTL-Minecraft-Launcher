@@ -379,6 +379,21 @@ impl<'a> Modrinth<'a> {
             .find(|hit| hit.title.trim().eq_ignore_ascii_case(wanted)))
     }
 
+    /// Modrinth modpacks matching `query`, most downloaded first. No game
+    /// version or loader filter: the pack itself decides what it needs.
+    pub fn search_packs(&self, query: &str, limit: u32, offset: u32) -> Result<SearchPage, ModrinthError> {
+        let facets = serde_json::json!([["project_type:modpack"]]).to_string();
+        let url = format!(
+            "{}/search?query={}&limit={}&offset={}&index=downloads&facets={}",
+            endpoints::MODRINTH_API,
+            encode(query),
+            limit.min(100),
+            offset,
+            encode(&facets),
+        );
+        self.get_json(&url)
+    }
+
     fn latest(&self, project: &str, filter: &Filter) -> Result<Version, ModrinthError> {
         self.versions(project, filter)?
             .into_iter()

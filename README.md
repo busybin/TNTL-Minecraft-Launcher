@@ -8,7 +8,8 @@ NeoForge versions from the official upstreams and launches them, including
 legacy versions before 1.13. Mods and their required
 dependencies can be installed from Modrinth; modpacks, resource packs and
 shaders are supported too. The desktop shell also manages worlds, servers,
-crash reports, screenshots, instance archives and per-instance settings.
+crash reports, screenshots, instance archives and per-instance settings, with
+an account list that carries skins and capes and a 3D preview.
 Tested end to end on Linux with 1.20.1, through both the CLI and the desktop
 shell.
 
@@ -57,6 +58,12 @@ cargo run -p mlc-cli -- duplicate 1.20.1-fabric copy     # copy an instance
 cargo run -p mlc-cli -- export 1.20.1-fabric -o pack.mrpack
 cargo run -p mlc-cli -- archive 1.20.1-fabric -o inst.zip
 cargo run -p mlc-cli -- import-archive inst.zip --name copy
+cargo run -p mlc-cli -- accounts --add-offline Steve     # list, --use ID / --remove ID
+cargo run -p mlc-cli -- skin Steve --set skin.png --model slim --apply on
+cargo run -p mlc-cli -- login                            # Microsoft device code flow
+cargo run -p mlc-cli -- ping play.example.net
+cargo run -p mlc-cli -- packs fabulously                 # search Modrinth modpacks
+cargo run -p mlc-cli -- packs --install 1KVo5zza --name FO
 cargo run -p mlc-cli -- servers 1.20.1-fabric            # --add "Name|host:port" / --remove INDEX
 cargo run -p mlc-cli -- crashes 1.20.1-fabric            # --show FILE / --delete FILE
 cargo run -p mlc-cli -- screenshots 1.20.1-fabric        # --delete FILE
@@ -64,6 +71,22 @@ cargo run -p mlc-cli -- disk 1.20.1-fabric               # sizes of the instance
 cargo run -p mlc-cli -- cleanup 1.20.1-fabric            # remove logs, crash reports and natives
 cargo run -p mlc-cli -- meta 1.20.1-fabric --group Packs --notes "..." --icon icon.png
 ```
+
+## Accounts and skins
+
+Offline accounts need no sign-in. The account list lives in
+`<root>/accounts.json`; an instance either pins one account or uses the active
+one.
+
+Microsoft sign-in uses the device code flow, so it needs a public Entra client
+id with that flow enabled. Set it in Settings or `MLC_MSA_CLIENT_ID`; the
+launcher never sees a password. Skins and capes go through the official
+Minecraft services API, and the 3D preview uses the cached PNG.
+
+Offline skins have no Mojang signature, so vanilla clients ignore them. With
+"Use this skin in game" the launcher writes `resourcepacks/mlc-skin.zip`, which
+replaces the default skins; that only makes sense in single-player or on a
+server where the other players also use default skins.
 
 The interface ships in English and Chinese; pick the language under Settings.
 

@@ -22,8 +22,10 @@ import {
   type PackTarget,
   type PackUpdate,
   type ProjectKind,
+  type AccountsResponse,
   type Screenshot,
   type ServerEntry,
+  type ServerStatus,
   type UnlistenFn,
   type WorldBackup,
   type WorldInfo,
@@ -82,6 +84,15 @@ const bundleStatus = ref<string | null>(null);
 const iconUrl = ref<string | null>(null);
 const servers = ref<ServerEntry[]>([]);
 const serverStatus = ref<string | null>(null);
+const accounts = ref<AccountsResponse>({ current: null, accounts: [], client_id: false });
+
+interface PingState {
+  status: ServerStatus | null;
+  error: string | null;
+  loading: boolean;
+}
+
+const pings = ref<Record<number, PingState>>({});
 const crashes = ref<CrashReport[]>([]);
 const crashFile = ref<string | null>(null);
 const crashText = ref<string | null>(null);
@@ -265,12 +276,13 @@ onMounted(async () => {
     serverText.value = serverToText(config.value.server);
     const boot = await api.bootstrap();
     java.value = boot.java;
+    accounts.value = boot.accounts;
     mods.value = await api.listMods(props.name);
     await Promise.all([
       reloadContent(),
       reloadWorlds(),
       loadIcon(),
-      reloadServers(),
+      reloadServers().then(pingAll),
       reloadMedia(),
       reloadLoader(),
     ]);
@@ -342,9 +354,46 @@ async function saveServers() {
       ...entry,
     }));
     serverStatus.value = t("editor.serversSaved");
+    pingAll();
   } catch (cause) {
     error.value = String(cause);
   }
+}
+
+function splitAddress(text: string): { host: string; port: number } {
+  const value = text.trim();
+  if (value.startsWith("[")) {
+    const end = value.indexOf("]");
+    if (end > 0) {
+      const rest = value.slice(end + 1);
+      const port = rest.startsWith(":") ? Number(rest.slice(1)) : 25565;
+      return { host: value.slice(1, end), port: port > 0 ? port : 25565 };
+    }
+  }
+  const index = value.lastIndexOf(":");
+  if (index > 0 && /^\d+$/.test(value.slice(index + 1))) {
+    return { host: value.slice(0, index), port: Number(value.slice(index + 1)) };
+  }
+  return { host: value, port: 25565 };
+}
+
+async function pingServer(index: number) {
+  const entry = servers.value[index];
+  if (!entry || !entry.ip.trim()) return;
+  const { host, port } = splitAddress(entry.ip);
+  pings.value = { ...pings.value, [index]: { status: null, error: null, loading: true } };
+  try {
+    const status = await api.serverStatus(host, port);
+    pings.value = { ...pings.value, [index]: { status, error: null, loading: false } };
+  } catch (cause) {
+    pings.value = { ...pings.value, [index]: { status: null, error: String(cause), loading: false } };
+  }
+}
+
+function pingAll() {
+  servers.value.forEach((entry, index) => {
+    if (entry.ip.trim()) void pingServer(index);
+  });
 }
 
 async function reloadMedia() {
@@ -892,6 +941,7 @@ async function save() {
       height: positiveInt(config.value.height, 240, 16384),
       group: config.value.group?.trim() || null,
       notes: config.value.notes?.trim() ?? "",
+      account: config.value.account,
     });
     emit("saved");
   } catch (cause) {
@@ -1165,6 +1215,15 @@ async function save() {
               <span>{{ t("editor.joinServer") }} <small>{{ t("editor.joinServerHint") }}</small></span>
               <input v-model="serverText" class="mono" spellcheck="false" placeholder="mc.example.com:25565" />
             </label>
+            <label>
+              <span>{{ t("editor.account") }} <small>{{ t("editor.accountHint") }}</small></span>
+              <select v-model="config.account">
+                <option :value="null">{{ t("editor.accountDefault") }}</option>
+                <option v-for="account in accounts.accounts" :key="account.id" :value="account.id">
+                  {{ account.name }} · {{ account.microsoft ? t("accounts.microsoft") : t("accounts.offline") }}
+                </option>
+              </select>
+            </label>
           </div>
           <label>
             <span>{{ t("editor.env") }} <small>{{ t("editor.envHint") }}</small></span>
@@ -1189,6 +1248,24 @@ async function save() {
               <div class="mod-text server-fields">
                 <input v-model="server.name" :placeholder="t('editor.serverName')" spellcheck="false" />
                 <input v-model="server.ip" class="mono" :placeholder="t('editor.serverAddress')" spellcheck="false" />
+                <div class="server-ping">
+                  <button class="ghost small" :disabled="pings[index]?.loading" @click="pingServer(index)">
+                    {{ pings[index]?.loading ? t("editor.pinging") : t("editor.ping") }}
+                  </button>
+                  <img
+                    v-if="pings[index]?.status?.icon"
+                    :src="pings[index]?.status?.icon ?? undefined"
+                    alt=""
+                    class="server-icon"
+                  />
+                  <span v-if="pings[index]?.status" class="mono server-answer">
+                    {{ pings[index]?.status?.motd || t("editor.noMotd") }} ·
+                    {{ pings[index]?.status?.online }}/{{ pings[index]?.status?.max }} ·
+                    {{ pings[index]?.status?.latency_ms }} ms
+                    <template v-if="pings[index]?.status?.version"> · {{ pings[index]?.status?.version }}</template>
+                  </span>
+                  <span v-else-if="pings[index]?.error" class="server-error">{{ pings[index]?.error }}</span>
+                </div>
               </div>
               <button class="icon danger" :title="t('editor.removeServer')" @click="servers.splice(index, 1)">
                 <Icon name="trash" :size="14" />
@@ -1903,9 +1980,37 @@ footer .ghost:first-child {
 
 .server-fields {
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
   flex: 1;
   min-width: 0;
+}
+
+.server-ping {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding-top: 4px;
+}
+
+.server-icon {
+  width: 22px;
+  height: 22px;
+  border-radius: 5px;
+  image-rendering: pixelated;
+  background: var(--surface-3);
+}
+
+.server-answer {
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.server-error {
+  font-size: 11px;
+  color: var(--danger);
 }
 
 .server-fields input {

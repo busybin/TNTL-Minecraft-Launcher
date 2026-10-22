@@ -30,6 +30,7 @@ struct Bootstrap {
     instances: Vec<InstanceView>,
     installed_versions: Vec<String>,
     java: Vec<JavaView>,
+    accounts: mlc_app::AccountsResponse,
 }
 
 #[derive(Clone, Serialize)]
@@ -78,6 +79,7 @@ fn bootstrap(state: State<'_, AppState>) -> Result<Bootstrap, String> {
         instances: launcher.instance_views().map_err(message)?,
         installed_versions: launcher.installed_versions(),
         java: launcher.java_list(),
+        accounts: launcher.accounts().map_err(message)?,
     })
 }
 
@@ -87,9 +89,9 @@ fn list_instances(state: State<'_, AppState>) -> Result<Vec<InstanceView>, Strin
 }
 
 #[tauri::command]
-async fn list_versions(state: State<'_, AppState>, snapshots: bool) -> Result<Vec<VersionView>, String> {
+async fn list_versions(state: State<'_, AppState>, channel: String) -> Result<Vec<VersionView>, String> {
     let launcher = state_launcher(&state);
-    tauri::async_runtime::spawn_blocking(move || launcher.versions(snapshots).map_err(message))
+    tauri::async_runtime::spawn_blocking(move || launcher.versions(&channel).map_err(message))
         .await
         .map_err(message)?
 }
@@ -527,6 +529,7 @@ fn launch_instance(app: tauri::AppHandle, state: State<'_, AppState>, name: Stri
     }
     let launcher = state_launcher(&state);
     let instance = launcher.load_instance(&name).map_err(message)?;
+    launcher.prepare_skin(&name).map_err(message)?;
     let plan = launcher
         .plan_instance(&instance, None, VerifyMode::Exists)
         .map_err(message)?;
@@ -1004,6 +1007,181 @@ async fn cleanup_instance(state: State<'_, AppState>, name: String) -> Result<ml
         .map_err(message)?
 }
 
+
+#[tauri::command]
+fn list_accounts(state: State<'_, AppState>) -> Result<mlc_app::AccountsResponse, String> {
+    state_launcher(&state).accounts().map_err(message)
+}
+
+#[tauri::command]
+fn add_offline_account(state: State<'_, AppState>, name: String) -> Result<mlc_app::AccountView, String> {
+    state_launcher(&state).add_offline_account(&name).map_err(message)
+}
+
+#[tauri::command]
+fn remove_account(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    state_launcher(&state).remove_account(&id).map_err(message)
+}
+
+#[tauri::command]
+fn set_current_account(state: State<'_, AppState>, id: String) -> Result<mlc_app::AccountView, String> {
+    state_launcher(&state).set_current_account(&id).map_err(message)
+}
+
+#[tauri::command]
+fn update_account(
+    state: State<'_, AppState>,
+    id: String,
+    skin_model: Option<String>,
+    apply_skin: Option<bool>,
+) -> Result<mlc_app::AccountView, String> {
+    state_launcher(&state)
+        .update_account(&id, skin_model.as_deref(), apply_skin)
+        .map_err(message)
+}
+
+#[tauri::command]
+async fn set_account_skin(
+    state: State<'_, AppState>,
+    id: String,
+    path: String,
+    model: Option<String>,
+) -> Result<mlc_app::AccountView, String> {
+    let launcher = state_launcher(&state);
+    tauri::async_runtime::spawn_blocking(move || {
+        let bytes = std::fs::read(&path).map_err(|error| format!("cannot read {path}: {error}"))?;
+        launcher
+            .set_account_skin(&id, &bytes, model.as_deref())
+            .map_err(message)
+    })
+    .await
+    .map_err(message)?
+}
+
+#[tauri::command]
+async fn clear_account_skin(state: State<'_, AppState>, id: String) -> Result<mlc_app::AccountView, String> {
+    let launcher = state_launcher(&state);
+    tauri::async_runtime::spawn_blocking(move || launcher.clear_account_skin(&id).map_err(message))
+        .await
+        .map_err(message)?
+}
+
+#[tauri::command]
+fn account_skin(state: State<'_, AppState>, id: String) -> Result<tauri::ipc::Response, String> {
+    let bytes = state_launcher(&state)
+        .account_skin(&id)
+        .map_err(message)?
+        .unwrap_or_default();
+    Ok(tauri::ipc::Response::new(bytes))
+}
+
+#[tauri::command]
+fn account_cape(state: State<'_, AppState>, id: String) -> Result<tauri::ipc::Response, String> {
+    let bytes = state_launcher(&state)
+        .account_cape(&id)
+        .map_err(message)?
+        .unwrap_or_default();
+    Ok(tauri::ipc::Response::new(bytes))
+}
+
+#[tauri::command]
+async fn set_account_cape(
+    state: State<'_, AppState>,
+    id: String,
+    cape: Option<String>,
+) -> Result<mlc_app::AccountView, String> {
+    let launcher = state_launcher(&state);
+    tauri::async_runtime::spawn_blocking(move || {
+        launcher
+            .set_account_cape(&id, cape.as_deref())
+            .map_err(message)
+    })
+    .await
+    .map_err(message)?
+}
+
+#[tauri::command]
+async fn refresh_account(state: State<'_, AppState>, id: String) -> Result<mlc_app::AccountView, String> {
+    let launcher = state_launcher(&state);
+    tauri::async_runtime::spawn_blocking(move || launcher.refresh_account(&id).map_err(message))
+        .await
+        .map_err(message)?
+}
+
+#[tauri::command]
+async fn start_msa_login(state: State<'_, AppState>) -> Result<mlc_app::DeviceCode, String> {
+    let launcher = state_launcher(&state);
+    tauri::async_runtime::spawn_blocking(move || launcher.start_msa_login().map_err(message))
+        .await
+        .map_err(message)?
+}
+
+#[tauri::command]
+async fn poll_msa_login(
+    state: State<'_, AppState>,
+    device_code: String,
+) -> Result<Option<mlc_app::AccountView>, String> {
+    let launcher = state_launcher(&state);
+    tauri::async_runtime::spawn_blocking(move || {
+        launcher.poll_msa_login(&device_code).map_err(message)
+    })
+    .await
+    .map_err(message)?
+}
+
+#[tauri::command]
+async fn search_modpacks(
+    state: State<'_, AppState>,
+    query: String,
+    limit: u32,
+    offset: u32,
+) -> Result<mlc_app::PackPage, String> {
+    let launcher = state_launcher(&state);
+    tauri::async_runtime::spawn_blocking(move || {
+        launcher.search_modpacks(&query, limit, offset).map_err(message)
+    })
+    .await
+    .map_err(message)?
+}
+
+#[tauri::command]
+async fn install_modpack_project(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    project: String,
+    instance_name: Option<String>,
+) -> Result<mlc_app::ModpackReport, String> {
+    let launcher = state_launcher(&state);
+    tauri::async_runtime::spawn_blocking(move || {
+        launcher
+            .install_modpack_project(
+                &project,
+                instance_name.as_deref(),
+                &|event| {
+                    let _ = app.emit("install-progress", &event);
+                },
+                &|event| {
+                    let _ = app.emit("pack-progress", &event);
+                },
+            )
+            .map_err(message)
+    })
+    .await
+    .map_err(message)?
+}
+
+#[tauri::command]
+async fn server_status(
+    host: String,
+    port: u16,
+) -> Result<mlc_status::ServerStatus, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        mlc_status::ping(&host, port, std::time::Duration::from_millis(4000)).map_err(message)
+    })
+    .await
+    .map_err(message)?
+}
+
 /// Native save dialog. Returns the chosen path.
 #[tauri::command]
 async fn pick_save_file(title: String, file_name: String, extensions: Vec<String>) -> Option<String> {
@@ -1058,6 +1236,30 @@ fn open_path(path: String) -> Result<(), String> {
         .spawn()
         .map(|_| ())
         .map_err(|error| format!("cannot open {}: {error}", path.display()))
+}
+
+#[tauri::command]
+fn open_url(url: String) -> Result<(), String> {
+    let url = url.trim();
+    if !url.starts_with("https://") && !url.starts_with("http://") {
+        return Err("only http(s) links can be opened".to_string());
+    }
+    #[cfg(target_os = "windows")]
+    let mut command = {
+        let mut command = std::process::Command::new("cmd");
+        command.args(["/C", "start", "", url]);
+        command
+    };
+    #[cfg(target_os = "linux")]
+    let mut command = {
+        let mut command = std::process::Command::new("xdg-open");
+        command.arg(url);
+        command
+    };
+    command
+        .spawn()
+        .map(|_| ())
+        .map_err(|error| format!("cannot open {url}: {error}"))
 }
 
 fn message(error: impl std::fmt::Display) -> String {
@@ -1164,11 +1366,28 @@ fn main() {
             pick_file,
             pick_save_file,
             open_path,
+            open_url,
             launch_instance,
             stop_game,
             running_instance,
             read_log,
-            read_instance_log
+            read_instance_log,
+            list_accounts,
+            add_offline_account,
+            remove_account,
+            set_current_account,
+            update_account,
+            set_account_skin,
+            clear_account_skin,
+            account_skin,
+            account_cape,
+            set_account_cape,
+            refresh_account,
+            start_msa_login,
+            poll_msa_login,
+            search_modpacks,
+            install_modpack_project,
+            server_status
         ])
         .run(tauri::generate_context!())
         .expect("failed to start the desktop shell");

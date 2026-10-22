@@ -34,10 +34,66 @@ enum Command {
     },
     /// List versions published by Mojang.
     Versions {
-        #[arg(long)]
-        snapshots: bool,
+        /// `release`, `snapshot` (releases and snapshots) or `all`
+        /// (also alpha and beta builds).
+        #[arg(long, default_value = "release", value_name = "CHANNEL")]
+        channel: String,
         #[arg(long, default_value_t = 25)]
         limit: usize,
+    },
+    /// List accounts, or add and manage offline ones.
+    Accounts {
+        /// Add an offline account and make it the active one.
+        #[arg(long, value_name = "NAME")]
+        add_offline: Option<String>,
+        /// Make this account id active.
+        #[arg(long = "use", value_name = "ID")]
+        use_account: Option<String>,
+        /// Remove an account id.
+        #[arg(long, value_name = "ID")]
+        remove: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Sign in with a Microsoft account through the device code flow.
+    Login {
+        /// Public Entra client id; defaults to the launcher setting.
+        #[arg(long, value_name = "CLIENT_ID")]
+        client_id: Option<String>,
+    },
+    /// Query a server's status page.
+    Ping {
+        /// `host` or `host:port`.
+        address: String,
+    },
+    /// Search Modrinth modpacks, or install one by project.
+    Packs {
+        query: Option<String>,
+        /// Install this project id or slug.
+        #[arg(long, value_name = "PROJECT")]
+        install: Option<String>,
+        /// Instance name for the install.
+        #[arg(long)]
+        name: Option<String>,
+        #[arg(long, default_value_t = 15)]
+        limit: usize,
+    },
+    /// Show or change an account's skin.
+    Skin {
+        /// Account id; `-` means the active account.
+        account: String,
+        /// PNG file to store (and upload for Microsoft accounts).
+        #[arg(long, value_name = "FILE")]
+        set: Option<PathBuf>,
+        /// `wide` or `slim`.
+        #[arg(long, value_name = "MODEL")]
+        model: Option<String>,
+        /// `on` or `off`: paint an offline skin into the game.
+        #[arg(long, value_name = "on|off")]
+        apply: Option<String>,
+        /// Remove the skin.
+        #[arg(long)]
+        clear: bool,
     },
     /// Install a vanilla version, or a version with a mod loader on top.
     Install {
@@ -378,7 +434,28 @@ fn run(cli: Cli) -> Result<i32> {
     let launcher = Launcher::from_root(cli.root);
     match cli.command {
         Command::Java { offers, install } => cmd_java(&launcher, offers, install),
-        Command::Versions { snapshots, limit } => cmd_versions(snapshots, limit),
+        Command::Versions { channel, limit } => cmd_versions(&channel, limit),
+        Command::Accounts {
+            add_offline,
+            use_account,
+            remove,
+            json,
+        } => cmd_accounts(&launcher, add_offline, use_account, remove, json),
+        Command::Login { client_id } => cmd_login(&launcher, client_id.as_deref()),
+        Command::Ping { address } => cmd_ping(&address),
+        Command::Packs {
+            query,
+            install,
+            name,
+            limit,
+        } => cmd_packs(&launcher, query.as_deref(), install.as_deref(), name, limit),
+        Command::Skin {
+            account,
+            set,
+            model,
+            apply,
+            clear,
+        } => cmd_skin(&launcher, &account, set, model.as_deref(), apply.as_deref(), clear),
         Command::Install {
             version,
             loader,
@@ -572,14 +649,188 @@ fn cmd_java(launcher: &Launcher, offers: bool, install: Option<String>) -> Resul
     Ok(0)
 }
 
-fn cmd_versions(snapshots: bool, limit: usize) -> Result<i32> {
+fn cmd_accounts(
+    launcher: &Launcher,
+    add: Option<String>,
+    use_account: Option<String>,
+    remove: Option<String>,
+    json: bool,
+) -> Result<i32> {
+    if let Some(name) = add {
+        let view = launcher.add_offline_account(&name)?;
+        println!("added {} ({})", view.name, view.id);
+    }
+    if let Some(id) = use_account {
+        let view = launcher.set_current_account(&id)?;
+        println!("active account: {} ({})", view.name, view.id);
+    }
+    if let Some(id) = remove {
+        launcher.remove_account(&id)?;
+        println!("removed {id}");
+    }
+    let response = launcher.accounts()?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&response)?);
+        return Ok(0);
+    }
+    if response.accounts.is_empty() {
+        println!("no accounts yet; add one with `mlc accounts --add-offline NAME`");
+        return Ok(0);
+    }
+    for account in &response.accounts {
+        let mark = if account.active { '*' } else { ' ' };
+        let skin = if account.has_skin { " skin" } else { "" };
+        println!(
+            "{mark} {:<18} {:<10}{} {}",
+            account.name, account.kind, skin, account.id
+        );
+    }
+    if !response.client_id {
+        println!("Microsoft sign-in is off: set msa_client_id in launcher.json or MLC_MSA_CLIENT_ID");
+    }
+    Ok(0)
+}
+
+fn cmd_ping(address: &str) -> Result<i32> {
+    let server = mlc_instance::ServerAddress::parse(address).context("invalid address")?;
+    let status = mlc_status::ping(&server.host, server.port, Duration::from_secs(5))?;
+    println!("{}", status.address);
+    println!("  version  {}", status.version);
+    println!("  players  {}/{}", status.online, status.max);
+    println!("  latency  {} ms", status.latency_ms);
+    println!("  motd     {}", status.motd);
+    Ok(0)
+}
+
+fn cmd_packs(
+    launcher: &Launcher,
+    query: Option<&str>,
+    install: Option<&str>,
+    name: Option<String>,
+    limit: usize,
+) -> Result<i32> {
+    if let Some(project) = install {
+        let report = launcher.install_modpack_project(
+            project,
+            name.as_deref(),
+            &|event| {
+                if event.stage == "downloading" || event.stage == "assets" {
+                    print!("\r  {} {}/{}", event.stage, event.done, event.total);
+                    let _ = std::io::Write::flush(&mut std::io::stdout());
+                }
+            },
+            &|_| {},
+        )?;
+        println!(
+            "\ninstalled {} as {} ({})",
+            report.name, report.instance, report.game_version
+        );
+        return Ok(0);
+    }
+    let page = launcher.search_modpacks(query.unwrap_or(""), limit as u32, 0)?;
+    for hit in &page.hits {
+        println!("{:<40} {:<12} {}", hit.title, hit.project_id, hit.downloads);
+    }
+    println!("{} results", page.total_hits);
+    Ok(0)
+}
+
+fn cmd_login(launcher: &Launcher, client_id: Option<&str>) -> Result<i32> {
+    let code = launcher.start_msa_login_with(client_id)?;
+    if code.message.is_empty() {
+        println!("open {} and enter {}", code.verification_uri, code.user_code);
+    } else {
+        println!("{}", code.message);
+    }
+    let mut interval = Duration::from_secs(code.interval.max(1));
+    let started = std::time::Instant::now();
+    loop {
+        if started.elapsed() > Duration::from_secs(code.expires_in.max(60)) {
+            bail!("the sign-in code expired");
+        }
+        match launcher.poll_msa_login_with(client_id, &code.device_code)? {
+            Some(view) => {
+                println!("signed in as {} ({})", view.name, view.id);
+                return Ok(0);
+            }
+            None => std::thread::sleep(interval),
+        }
+        interval = Duration::from_secs(code.interval.max(1));
+    }
+}
+
+fn cmd_skin(
+    launcher: &Launcher,
+    account: &str,
+    set: Option<PathBuf>,
+    model: Option<&str>,
+    apply: Option<&str>,
+    clear: bool,
+) -> Result<i32> {
+    let id = if account == "-" {
+        launcher
+            .accounts()?
+            .current
+            .context("there is no active account; pass an account id")?
+    } else {
+        account.to_string()
+    };
+    let mut view = None;
+    if let Some(path) = set {
+        let bytes = std::fs::read(&path).with_context(|| format!("cannot read {}", path.display()))?;
+        view = Some(launcher.set_account_skin(&id, &bytes, model)?);
+    }
+    if clear {
+        view = Some(launcher.clear_account_skin(&id)?);
+    }
+    if let Some(apply) = apply {
+        let enabled = matches!(apply.trim().to_ascii_lowercase().as_str(), "on" | "true" | "yes" | "1");
+        view = Some(launcher.update_account(&id, model, Some(enabled))?);
+    } else if model.is_some() && view.is_none() {
+        view = Some(launcher.update_account(&id, model, None)?);
+    }
+    match view {
+        Some(view) => println!(
+            "{}: skin={} model={} apply={}",
+            view.name,
+            if view.has_skin { "yes" } else { "no" },
+            view.skin_model,
+            view.apply_skin
+        ),
+        None => {
+            let response = launcher.accounts()?;
+            let entry = response
+                .accounts
+                .iter()
+                .find(|entry| entry.id == id)
+                .with_context(|| format!("no account {id}"))?;
+            println!(
+                "{}: skin={} model={} apply={} cape={}",
+                entry.name,
+                if entry.has_skin { "yes" } else { "no" },
+                entry.skin_model,
+                entry.apply_skin,
+                entry.cape.as_deref().unwrap_or("none")
+            );
+        }
+    }
+    Ok(0)
+}
+
+fn cmd_versions(channel: &str, limit: usize) -> Result<i32> {
     let http = mlc_source::Http::new()?;
     let manifest = http.version_manifest()?;
     println!("latest release: {}", manifest.latest.release);
     println!("latest snapshot: {}", manifest.latest.snapshot);
     let mut shown = 0;
+    let channel = channel.trim().to_ascii_lowercase();
     for version in &manifest.versions {
-        if !snapshots && version.version_type != "release" {
+        let wanted = match channel.as_str() {
+            "" | "release" | "stable" => version.version_type == "release",
+            "snapshot" | "snapshots" => version.version_type != "old_alpha" && version.version_type != "old_beta",
+            _ => true,
+        };
+        if !wanted {
             continue;
         }
         println!("{:<20} {}", version.id, version.version_type);
@@ -793,6 +1044,7 @@ fn cmd_launch(
     java: Option<&Path>,
 ) -> Result<i32> {
     let instance = launcher.load_instance(name)?;
+    launcher.prepare_skin(name)?;
     let plan = launcher.plan_instance(&instance, java, VerifyMode::Exists)?;
     if dry_run {
         print_plan(&plan);

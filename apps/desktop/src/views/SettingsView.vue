@@ -323,6 +323,37 @@ async function copyRoot() {
 
     <section class="card panel">
       <header>
+        <span class="chip"><Icon name="user" :size="16" /></span>
+        <div>
+          <h2>{{ t("settings.microsoft") }}</h2>
+          <p>{{ t("settings.microsoftHint") }}</p>
+        </div>
+      </header>
+
+      <div class="setting-row">
+        <div class="setting-label">
+          <strong>{{ t("settings.clientId") }}</strong>
+          <small>{{ t("settings.clientIdHint") }}</small>
+        </div>
+        <input
+          v-model="local.msa_client_id"
+          type="text"
+          class="mono"
+          spellcheck="false"
+          placeholder="00000000-0000-0000-0000-000000000000"
+        />
+      </div>
+
+      <div class="setting-actions">
+        <button class="primary small" :disabled="savingSettings" @click="saveSettings">
+          {{ savingSettings ? t("editor.working") : t("settings.save") }}
+        </button>
+        <span v-if="settingsStatus" class="hint">{{ settingsStatus }}</span>
+      </div>
+    </section>
+
+    <section class="card panel">
+      <header>
         <span class="chip"><Icon name="server" :size="16" /></span>
         <div>
           <h2>{{ t("settings.network") }}</h2>

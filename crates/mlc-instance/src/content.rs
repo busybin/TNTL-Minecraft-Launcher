@@ -25,6 +25,8 @@ pub enum ContentError {
     },
     #[error(transparent)]
     Store(#[from] StoreError),
+    #[error("cannot write the skin resource pack: {0}")]
+    Zip(String),
     #[error("shaders cannot be switched: Iris is not installed in this instance")]
     NoShaderLoader,
 }
@@ -133,11 +135,66 @@ pub fn set_shader(game_dir: &Path, file: &str, enabled: bool) -> Result<(), Cont
     properties.save(&path)
 }
 
+/// Name of the generated pack that paints an offline skin over the default one.
+pub const SKIN_PACK: &str = "mlc-skin.zip";
+
+/// Write `png` over the default player skin through a resource pack and switch
+/// it on. Offline accounts have no Mojang-signed skin, so this is the only way
+/// their own skin shows up in single-player.
+pub fn apply_default_skin(game_dir: &Path, png: &[u8], _slim: bool) -> Result<PathBuf, ContentError> {
+    let dir = game_dir.join("resourcepacks");
+    fs::create_dir_all(&dir).map_err(|error| io_error(&dir, error))?;
+    let path = dir.join(SKIN_PACK);
+    let temporary = dir.join(format!("{SKIN_PACK}.part"));
+    let file = fs::File::create(&temporary).map_err(|error| io_error(&temporary, error))?;
+    let mut zip = zip::ZipWriter::new(std::io::BufWriter::new(file));
+    let options = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+    use std::io::Write;
+    let meta = r#"{"pack":{"pack_format":15,"supported_formats":{"min_inclusive":15,"max_inclusive":99},"description":"Launcher skin"}}"#;
+    zip.start_file("pack.mcmeta", options)
+        .map_err(|error| ContentError::Zip(error.to_string()))?;
+    zip.write_all(meta.as_bytes())
+        .map_err(|error| io_error(&temporary, error))?;
+    // 1.19.3+ picks one of nine default profiles by UUID, so every default
+    // skin has to be replaced or the player may still get `makena`. Older
+    // versions read the flat steve/alex paths.
+    let mut entries: Vec<String> = Vec::new();
+    for model in ["wide", "slim"] {
+        for name in ["steve", "alex", "ari", "efe", "kai", "makena", "noor", "sunny", "zuri"] {
+            entries.push(format!("entity/player/{model}/{name}.png"));
+        }
+    }
+    for name in ["steve", "alex"] {
+        entries.push(format!("entity/{name}.png"));
+    }
+    for entry in entries {
+        zip.start_file(format!("assets/minecraft/textures/{entry}"), options)
+            .map_err(|error| ContentError::Zip(error.to_string()))?;
+        zip.write_all(png).map_err(|error| io_error(&temporary, error))?;
+    }
+    zip.finish().map_err(|error| ContentError::Zip(error.to_string()))?;
+    fs::rename(&temporary, &path).map_err(|error| io_error(&path, error))?;
+    set_resource_pack(game_dir, SKIN_PACK, true)?;
+    Ok(path)
+}
+
+/// Drop the generated skin pack again. A no-op when it was never written.
+pub fn remove_default_skin(game_dir: &Path) -> Result<(), ContentError> {
+    let path = game_dir.join("resourcepacks").join(SKIN_PACK);
+    let enabled = enabled_resource_packs(game_dir)?.iter().any(|name| name == SKIN_PACK);
+    if path.exists() {
+        fs::remove_file(&path).map_err(|error| io_error(&path, error))?;
+    }
+    if enabled {
+        set_resource_pack(game_dir, SKIN_PACK, false)?;
+    }
+    Ok(())
+}
+
 fn pack_entries(options: &Options) -> Vec<String> {
     let raw = options.get("resourcePacks").unwrap_or("[]");
     serde_json::from_str(raw).unwrap_or_default()
 }
-
 /// `options.txt`: one `key:value` per line, order preserved.
 struct Options {
     lines: Vec<String>,

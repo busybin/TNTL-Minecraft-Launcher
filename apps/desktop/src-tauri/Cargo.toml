@@ -21,6 +21,7 @@ mlc-instance = { path = "../../../crates/mlc-instance" }
 mlc-launch = { path = "../../../crates/mlc-launch" }
 mlc-resolve = { path = "../../../crates/mlc-resolve" }
 mlc-source = { path = "../../../crates/mlc-source" }
+mlc-status = { path = "../../../crates/mlc-status" }
 anyhow = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

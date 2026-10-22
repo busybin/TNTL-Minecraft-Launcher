@@ -100,7 +100,7 @@ impl Http {
             .connect_timeout(Duration::from_secs(15))
             .dns_resolver(std::sync::Arc::new(PreferIpv4))
             .pool_max_idle_per_host(8);
-        let client = crate::network::configure(builder)?.build()?;
+        let client = crate::network::apply_proxy(builder)?.build()?;
         Ok(Self { client })
     }
 

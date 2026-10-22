@@ -20,7 +20,7 @@ const versions = ref<VersionView[]>([]);
 const loading = ref(false);
 const loadError = ref<string | null>(null);
 const search = ref("");
-const snapshots = ref(false);
+const channel = ref<"release" | "snapshot" | "all">("release");
 
 const selected = ref<string | null>(null);
 const instanceName = ref("");
@@ -124,7 +124,7 @@ async function load() {
   loading.value = true;
   loadError.value = null;
   try {
-    versions.value = await api.listVersions(snapshots.value);
+    versions.value = await api.listVersions(channel.value);
   } catch (cause) {
     loadError.value = String(cause);
   } finally {
@@ -228,8 +228,15 @@ onUnmounted(() => unlisteners.forEach((unlisten) => unlisten()));
         </label>
 
         <div class="segmented">
-          <button :class="{ active: !snapshots }" @click="snapshots = false; load()">{{ t("install.releases") }}</button>
-          <button :class="{ active: snapshots }" @click="snapshots = true; load()">{{ t("install.snapshots") }}</button>
+          <button :class="{ active: channel === 'release' }" @click="channel = 'release'; load()">
+            {{ t("install.releases") }}
+          </button>
+          <button :class="{ active: channel === 'snapshot' }" @click="channel = 'snapshot'; load()">
+            {{ t("install.snapshots") }}
+          </button>
+          <button :class="{ active: channel === 'all' }" @click="channel = 'all'; load()">
+            {{ t("install.allVersions") }}
+          </button>
         </div>
 
         <button class="icon" :title="t('install.reload')" :disabled="loading" @click="load">
