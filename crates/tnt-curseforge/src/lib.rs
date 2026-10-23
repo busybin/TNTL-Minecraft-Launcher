@@ -138,6 +138,7 @@ pub struct Category {
 pub struct File {
     pub id: u64,
     pub mod_id: u64,
+    #[serde(default = "default_true")]
     pub is_available: bool,
     pub display_name: String,
     pub file_name: String,
@@ -211,6 +212,10 @@ pub struct SourceEntry {
 
 fn release_type_default() -> u32 {
     1
+}
+
+fn default_true() -> bool {
+    true
 }
 
 /// `<instance>/content.sources.json`: `mods/foo.jar` maps to its CurseForge
