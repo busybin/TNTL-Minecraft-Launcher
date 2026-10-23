@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "TNT Launcher",
-  "version": "0.1.0",
-  "identifier": "io.github.busybin.tntlauncher",
+  "productName": "TNTL",
+  "version": "1.0.0",
+  "identifier": "io.github.busybin.tntl",
   "build": {
     "beforeDevCommand": "pnpm dev",
     "devUrl": "http://localhost:1420",
@@ -12,7 +12,7 @@
   "app": {
     "windows": [
       {
-        "title": "TNT Launcher",
+        "title": "TNTL",
         "width": 1120,
         "height": 720,
         "minWidth": 900,

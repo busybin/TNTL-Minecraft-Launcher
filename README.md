@@ -1,4 +1,4 @@
-# TNT Launcher
+# TNTL
 
 <p align="center">
 </p>
@@ -16,8 +16,8 @@ an account list that carries skins and capes and a 3D preview.
 Tested end to end on Linux with 1.20.1, through both the CLI and the desktop
 shell.
 
-- Rust workspace in `crates/`; the CLI is `tnt-cli`, binary `tnt`; the shared
-  service layer is `tnt-app`.
+- Rust workspace in `crates/`; the CLI is `tntl-cli`, binary `tntl`; the shared
+  service layer is `tntl-app`.
 - Desktop shell: Tauri 2 + Vue 3 under `apps/desktop`.
 - CurseForge needs an API key from your own developer account; the launcher
   never bundles one. See [Content sources](#content-sources).
@@ -40,45 +40,45 @@ pnpm tauri dev
 Or use the CLI:
 
 ```sh
-cargo run -p tnt-cli -- install 1.20.1     # download from Mojang and create an instance
-cargo run -p tnt-cli -- verify 1.20.1      # every file is present and hashed
-cargo run -p tnt-cli -- launch 1.20.1
-cargo run -p tnt-cli -- loaders 1.20.1     # Fabric builds published for 1.20.1
-cargo run -p tnt-cli -- install 1.20.1 --loader fabric   # instance 1.20.1-fabric
-cargo run -p tnt-cli -- install 1.20.1 --loader forge    # installer based loaders too
-cargo run -p tnt-cli -- install 1.21.1 --loader neoforge # needs Java 21
-cargo run -p tnt-cli -- install 1.8.9 --loader legacyfabric
-cargo run -p tnt-cli -- java --offers                     # Mojang runtimes and Temurin JDKs
-cargo run -p tnt-cli -- java --install adoptium-21
-cargo run -p tnt-cli -- mods 1.20.1-fabric               # list, --disable / --enable
-cargo run -p tnt-cli -- search sodium --instance 1.20.1-fabric
-cargo run -p tnt-cli -- add iris 1.20.1-fabric           # also installs required dependencies
-cargo run -p tnt-cli -- deps 1.20.1-fabric               # install missing deps by exact Modrinth slug
-cargo run -p tnt-cli -- updates 1.20.1-fabric            # mods; --kind resourcepack|shader for the rest
-cargo run -p tnt-cli -- content 1.20.1-fabric --kind resourcepack   # list, --enable / --disable one
-cargo run -p tnt-cli -- modpack ./pack.mrpack            # new instance from a .mrpack
-cargo run -p tnt-cli -- pack 1.20.1-fabric               # newer build of the pack, --apply
-cargo run -p tnt-cli -- worlds 1.20.1-fabric             # list worlds, --backup/--import/--delete/--duplicate
-cargo run -p tnt-cli -- add-file 1.20.1-fabric mod.jar   # --kind resourcepack|shader for zips
-cargo run -p tnt-cli -- duplicate 1.20.1-fabric copy     # copy an instance
-cargo run -p tnt-cli -- export 1.20.1-fabric -o pack.mrpack
-cargo run -p tnt-cli -- archive 1.20.1-fabric -o inst.zip
-cargo run -p tnt-cli -- import-archive inst.zip --name copy
-cargo run -p tnt-cli -- accounts --add-offline Steve     # list, --use ID / --remove ID
-cargo run -p tnt-cli -- skin Steve --set skin.png --model slim --apply on
-cargo run -p tnt-cli -- login                            # Microsoft device code flow
-cargo run -p tnt-cli -- ping play.example.net
-cargo run -p tnt-cli -- packs fabulously                 # search Modrinth modpacks
-cargo run -p tnt-cli -- packs --install 1KVo5zza --name FO
-cargo run -p tnt-cli -- ftb skies                        # search the FTB catalogue
-cargo run -p tnt-cli -- ftb --pack 103                   # versions of one FTB pack
-cargo run -p tnt-cli -- ftb --install 103 --name skies   # newest build, or --version <id>
-cargo run -p tnt-cli -- servers 1.20.1-fabric            # --add "Name|host:port" / --remove INDEX
-cargo run -p tnt-cli -- crashes 1.20.1-fabric            # --show FILE / --delete FILE
-cargo run -p tnt-cli -- screenshots 1.20.1-fabric        # --delete FILE
-cargo run -p tnt-cli -- disk 1.20.1-fabric               # sizes of the instance and shared files
-cargo run -p tnt-cli -- cleanup 1.20.1-fabric            # remove logs, crash reports and natives
-cargo run -p tnt-cli -- meta 1.20.1-fabric --group Packs --notes "..." --icon icon.png
+cargo run -p tntl-cli -- install 1.20.1     # download from Mojang and create an instance
+cargo run -p tntl-cli -- verify 1.20.1      # every file is present and hashed
+cargo run -p tntl-cli -- launch 1.20.1
+cargo run -p tntl-cli -- loaders 1.20.1     # Fabric builds published for 1.20.1
+cargo run -p tntl-cli -- install 1.20.1 --loader fabric   # instance 1.20.1-fabric
+cargo run -p tntl-cli -- install 1.20.1 --loader forge    # installer based loaders too
+cargo run -p tntl-cli -- install 1.21.1 --loader neoforge # needs Java 21
+cargo run -p tntl-cli -- install 1.8.9 --loader legacyfabric
+cargo run -p tntl-cli -- java --offers                     # Mojang runtimes and Temurin JDKs
+cargo run -p tntl-cli -- java --install adoptium-21
+cargo run -p tntl-cli -- mods 1.20.1-fabric               # list, --disable / --enable
+cargo run -p tntl-cli -- search sodium --instance 1.20.1-fabric
+cargo run -p tntl-cli -- add iris 1.20.1-fabric           # also installs required dependencies
+cargo run -p tntl-cli -- deps 1.20.1-fabric               # install missing deps by exact Modrinth slug
+cargo run -p tntl-cli -- updates 1.20.1-fabric            # mods; --kind resourcepack|shader for the rest
+cargo run -p tntl-cli -- content 1.20.1-fabric --kind resourcepack   # list, --enable / --disable one
+cargo run -p tntl-cli -- modpack ./pack.mrpack            # new instance from a .mrpack
+cargo run -p tntl-cli -- pack 1.20.1-fabric               # newer build of the pack, --apply
+cargo run -p tntl-cli -- worlds 1.20.1-fabric             # list worlds, --backup/--import/--delete/--duplicate
+cargo run -p tntl-cli -- add-file 1.20.1-fabric mod.jar   # --kind resourcepack|shader for zips
+cargo run -p tntl-cli -- duplicate 1.20.1-fabric copy     # copy an instance
+cargo run -p tntl-cli -- export 1.20.1-fabric -o pack.mrpack
+cargo run -p tntl-cli -- archive 1.20.1-fabric -o inst.zip
+cargo run -p tntl-cli -- import-archive inst.zip --name copy
+cargo run -p tntl-cli -- accounts --add-offline Steve     # list, --use ID / --remove ID
+cargo run -p tntl-cli -- skin Steve --set skin.png --model slim --apply on
+cargo run -p tntl-cli -- login                            # Microsoft device code flow
+cargo run -p tntl-cli -- ping play.example.net
+cargo run -p tntl-cli -- packs fabulously                 # search Modrinth modpacks
+cargo run -p tntl-cli -- packs --install 1KVo5zza --name FO
+cargo run -p tntl-cli -- ftb skies                        # search the FTB catalogue
+cargo run -p tntl-cli -- ftb --pack 103                   # versions of one FTB pack
+cargo run -p tntl-cli -- ftb --install 103 --name skies   # newest build, or --version <id>
+cargo run -p tntl-cli -- servers 1.20.1-fabric            # --add "Name|host:port" / --remove INDEX
+cargo run -p tntl-cli -- crashes 1.20.1-fabric            # --show FILE / --delete FILE
+cargo run -p tntl-cli -- screenshots 1.20.1-fabric        # --delete FILE
+cargo run -p tntl-cli -- disk 1.20.1-fabric               # sizes of the instance and shared files
+cargo run -p tntl-cli -- cleanup 1.20.1-fabric            # remove logs, crash reports and natives
+cargo run -p tntl-cli -- meta 1.20.1-fabric --group Packs --notes "..." --icon icon.png
 ```
 
 ## Content sources
@@ -87,7 +87,7 @@ Modrinth works out of the box. CurseForge answers only with a developer key:
 
 1. Create a key on [curseforge.com](https://www.curseforge.com) (Account →
    API keys) and accept their terms.
-2. Paste it in Settings → CurseForge, or export `TNT_CURSEFORGE_API_KEY`.
+2. Paste it in Settings → CurseForge, or export `TNTL_CURSEFORGE_API_KEY`.
 
 The key is only sent in the `x-api-key` request header. Files whose author
 disabled third-party downloads are reported by name and have to be fetched from
@@ -95,8 +95,8 @@ the CurseForge website. CurseForge modpacks are not installed by the launcher
 yet; `.mrpack`, FTB and CurseForge mod/resource pack/shader files are.
 
 ```sh
-tnt search sodium --instance 1.20.1-fabric --source curseforge
-tnt add 394468 1.20.1-fabric --source curseforge   # project id or slug
+tntl search sodium --instance 1.20.1-fabric --source curseforge
+tntl add 394468 1.20.1-fabric --source curseforge   # project id or slug
 ```
 
 ## Accounts and skins
@@ -106,21 +106,21 @@ Offline accounts need no sign-in. The account list lives in
 one.
 
 Microsoft sign-in uses the device code flow, so it needs a public Entra client
-id with that flow enabled. Set it in Settings or `TNT_MSA_CLIENT_ID`; the
+id with that flow enabled. Set it in Settings or `TNTL_MSA_CLIENT_ID`; the
 launcher never sees a password. Skins and capes go through the official
 Minecraft services API, and the 3D preview uses the cached PNG.
 
 Offline skins have no Mojang signature, so vanilla clients ignore them. With
-"Use this skin in game" the launcher writes `resourcepacks/tnt-skin.zip`, which
+"Use this skin in game" the launcher writes `resourcepacks/tntl-skin.zip`, which
 replaces the default skins; that only makes sense in single-player or on a
 server where the other players also use default skins.
 
 The interface ships in English and Chinese; pick the language under Settings.
 
-The data directory defaults to the platform data dir (`~/.local/share/tntlauncher`
-on Linux, `%APPDATA%\tntlauncher` on Windows). Override it with `--root` or
-`TNT_ROOT`. `tnt import <path-to-.minecraft>` registers an existing installation
-instead of downloading. Pointing `tnt import` at a Prism Launcher or MultiMC
+The data directory defaults to the platform data dir (`~/.local/share/tntl`
+on Linux, `%APPDATA%\tntl` on Windows). Override it with `--root` or
+`TNTL_ROOT`. `tntl import <path-to-.minecraft>` registers an existing installation
+instead of downloading. Pointing `tntl import` at a Prism Launcher or MultiMC
 instance folder copies its game directory and installs the version and loader
 from `mmc-pack.json`.
 

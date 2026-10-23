@@ -1,6 +1,6 @@
 [package]
-name = "tntlauncher-desktop"
-version = "0.1.0"
+name = "tntl-desktop"
+version = "1.0.0"
 edition = "2021"
 license = "GPL-3.0-or-later"
 publish = false
@@ -16,12 +16,12 @@ custom-protocol = ["tauri/custom-protocol"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-tnt-app = { path = "../../../crates/tnt-app" }
-tnt-instance = { path = "../../../crates/tnt-instance" }
-tnt-launch = { path = "../../../crates/tnt-launch" }
-tnt-resolve = { path = "../../../crates/tnt-resolve" }
-tnt-source = { path = "../../../crates/tnt-source" }
-tnt-status = { path = "../../../crates/tnt-status" }
+tntl-app = { path = "../../../crates/tntl-app" }
+tntl-instance = { path = "../../../crates/tntl-instance" }
+tntl-launch = { path = "../../../crates/tntl-launch" }
+tntl-resolve = { path = "../../../crates/tntl-resolve" }
+tntl-source = { path = "../../../crates/tntl-source" }
+tntl-status = { path = "../../../crates/tntl-status" }
 anyhow = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

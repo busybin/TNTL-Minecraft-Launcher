@@ -1,0 +1,319 @@
+//! On-disk layout, hashing, atomic writes and safe archive extraction.
+
+#![forbid(unsafe_code)]
+
+use std::fs::{self, File};
+use std::io::{self, Read};
+use std::path::{Component, Path, PathBuf};
+
+use sha1::{Digest, Sha1};
+use thiserror::Error;
+
+#[derive(Debug, Error)]
+pub enum StoreError {
+    #[error("io error at {path}: {source}")]
+    Io {
+        path: PathBuf,
+        #[source]
+        source: io::Error,
+    },
+    #[error("unsafe archive entry: {0}")]
+    UnsafeEntry(String),
+    #[error("invalid archive: {0}")]
+    Zip(String),
+}
+
+fn io_err(path: &Path, source: io::Error) -> StoreError {
+    StoreError::Io {
+        path: path.to_path_buf(),
+        source,
+    }
+}
+
+/// Standard `.minecraft` layout.
+#[derive(Debug, Clone)]
+pub struct RootLayout {
+    pub root: PathBuf,
+}
+
+impl RootLayout {
+    pub fn new(root: impl Into<PathBuf>) -> Self {
+        Self { root: root.into() }
+    }
+
+    pub fn versions_dir(&self) -> PathBuf {
+        self.root.join("versions")
+    }
+
+    pub fn version_dir(&self, id: &str) -> PathBuf {
+        self.versions_dir().join(id)
+    }
+
+    pub fn version_json(&self, id: &str) -> PathBuf {
+        self.version_dir(id).join(format!("{id}.json"))
+    }
+
+    pub fn client_jar(&self, id: &str) -> PathBuf {
+        self.version_dir(id).join(format!("{id}.jar"))
+    }
+
+    pub fn libraries_dir(&self) -> PathBuf {
+        self.root.join("libraries")
+    }
+
+    pub fn library(&self, relative: &str) -> PathBuf {
+        self.libraries_dir().join(relative)
+    }
+
+    pub fn assets_dir(&self) -> PathBuf {
+        self.root.join("assets")
+    }
+
+    pub fn asset_index(&self, id: &str) -> PathBuf {
+        self.assets_dir().join("indexes").join(format!("{id}.json"))
+    }
+
+    /// Pre-1.7 indexes are virtual: the game reads a plain tree of asset names
+    /// instead of the hashed object store.
+    pub fn assets_virtual_dir(&self, id: &str) -> PathBuf {
+        self.assets_dir().join("virtual").join(id)
+    }
+
+    pub fn asset_object(&self, hash: &str) -> PathBuf {
+        let prefix = hash.get(..2).unwrap_or("00");
+        self.assets_dir().join("objects").join(prefix).join(hash)
+    }
+
+    pub fn asset_object_url(hash: &str) -> String {
+        let prefix = hash.get(..2).unwrap_or("00");
+        format!("{prefix}/{hash}")
+    }
+
+    pub fn natives_dir(&self, version: &str) -> PathBuf {
+        self.version_dir(version).join("natives")
+    }
+
+    pub fn log_config(&self, id: &str) -> PathBuf {
+        self.assets_dir().join("log_configs").join(id)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Verify {
+    Ok,
+    Missing,
+    SizeMismatch { actual: u64, expected: u64 },
+    Sha1Mismatch { actual: String },
+}
+
+impl Verify {
+    pub fn is_ok(&self) -> bool {
+        matches!(self, Verify::Ok)
+    }
+}
+
+pub fn sha1_bytes(bytes: &[u8]) -> String {
+    hex::encode(Sha1::digest(bytes))
+}
+
+pub fn sha1_file(path: &Path) -> io::Result<String> {
+    let mut file = File::open(path)?;
+    let mut hasher = Sha1::new();
+    let mut buffer = [0u8; 64 * 1024];
+    loop {
+        let read = file.read(&mut buffer)?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+    }
+    Ok(hex::encode(hasher.finalize()))
+}
+
+/// Check a file against an optional size and SHA-1. Size is checked first
+/// because it is much cheaper.
+pub fn verify_file(path: &Path, sha1: Option<&str>, size: Option<u64>) -> Verify {
+    let metadata = match fs::metadata(path) {
+        Ok(metadata) => metadata,
+        Err(_) => return Verify::Missing,
+    };
+    if let Some(expected) = size
+        && metadata.len() != expected
+    {
+        return Verify::SizeMismatch {
+            actual: metadata.len(),
+            expected,
+        };
+    }
+    if let Some(expected) = sha1 {
+        match sha1_file(path) {
+            Ok(actual) if actual.eq_ignore_ascii_case(expected) => Verify::Ok,
+            Ok(actual) => Verify::Sha1Mismatch { actual },
+            Err(_) => Verify::Missing,
+        }
+    } else {
+        Verify::Ok
+    }
+}
+
+/// Write `bytes` to `path` via a sibling temp file and a rename.
+pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), StoreError> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|error| io_err(parent, error))?;
+    }
+    let temp = path.with_extension(format!("tmp.{}", std::process::id()));
+    fs::write(&temp, bytes).map_err(|error| io_err(&temp, error))?;
+    fs::rename(&temp, path).map_err(|error| io_err(path, error))?;
+    Ok(())
+}
+
+/// Write JSON with stable pretty formatting.
+pub fn atomic_write_json<T: serde::Serialize>(path: &Path, value: &T) -> Result<(), StoreError> {
+    let mut bytes = serde_json::to_vec_pretty(value).map_err(|error| StoreError::Zip(format!("json: {error}")))?;
+    bytes.push(b'\n');
+    atomic_write(path, &bytes)
+}
+
+/// Reject absolute paths, `..`, prefixes and drive letters.
+pub fn safe_relative(name: &str) -> Option<PathBuf> {
+    let path = Path::new(name);
+    if path.is_absolute() {
+        return None;
+    }
+    let mut out = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::Normal(part) => out.push(part),
+            Component::CurDir => {}
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => return None,
+        }
+    }
+    if out.as_os_str().is_empty() { None } else { Some(out) }
+}
+
+/// Where a file should be written when the user may have switched it off.
+///
+/// `mods/example.jar.disabled` wins over `mods/example.jar` as long as the
+/// enabled file is missing, so downloads and pack updates keep the toggle.
+pub fn target_respecting_disabled(path: &Path) -> PathBuf {
+    if path.is_file() {
+        return path.to_path_buf();
+    }
+    let mut name = path.as_os_str().to_os_string();
+    name.push(".disabled");
+    let disabled = PathBuf::from(name);
+    if disabled.is_file() {
+        disabled
+    } else {
+        path.to_path_buf()
+    }
+}
+
+/// Extract a natives jar into `dest`, skipping excluded prefixes.
+pub fn extract_natives(jar: &Path, dest: &Path, excludes: &[String]) -> Result<usize, StoreError> {
+    let file = File::open(jar).map_err(|error| io_err(jar, error))?;
+    let mut archive = zip::ZipArchive::new(file).map_err(|error| StoreError::Zip(error.to_string()))?;
+    fs::create_dir_all(dest).map_err(|error| io_err(dest, error))?;
+    let mut written = 0;
+    for index in 0..archive.len() {
+        let mut entry = archive
+            .by_index(index)
+            .map_err(|error| StoreError::Zip(error.to_string()))?;
+        let name = entry.name().to_string();
+        if entry.is_dir() {
+            continue;
+        }
+        if excludes.iter().any(|prefix| name.starts_with(prefix)) {
+            continue;
+        }
+        let Some(relative) = safe_relative(&name) else {
+            return Err(StoreError::UnsafeEntry(name));
+        };
+        let target = dest.join(&relative);
+        if !target.starts_with(dest) {
+            return Err(StoreError::UnsafeEntry(name));
+        }
+        if let Some(parent) = target.parent() {
+            fs::create_dir_all(parent).map_err(|error| io_err(parent, error))?;
+        }
+        let mut out = File::create(&target).map_err(|error| io_err(&target, error))?;
+        io::copy(&mut entry, &mut out).map_err(|error| io_err(&target, error))?;
+        written += 1;
+    }
+    Ok(written)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    #[test]
+    fn verifies_size_and_hash() {
+        let dir = std::env::temp_dir().join(format!("tntl-store-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("a.txt");
+        fs::write(&path, b"hello").unwrap();
+        let hash = sha1_bytes(b"hello");
+        assert!(verify_file(&path, Some(&hash), Some(5)).is_ok());
+        assert!(matches!(
+            verify_file(&path, Some(&hash), Some(6)),
+            Verify::SizeMismatch { .. }
+        ));
+        assert!(matches!(
+            verify_file(&path, Some("00"), None),
+            Verify::Sha1Mismatch { .. }
+        ));
+        assert_eq!(verify_file(&dir.join("missing"), None, None), Verify::Missing);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn keeps_a_disabled_file_as_the_target() {
+        let dir = std::env::temp_dir().join(format!("tntl-disabled-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("mods")).unwrap();
+        let enabled = dir.join("mods/a.jar");
+        assert_eq!(target_respecting_disabled(&enabled), enabled);
+        fs::write(dir.join("mods/a.jar.disabled"), b"off").unwrap();
+        assert_eq!(target_respecting_disabled(&enabled), dir.join("mods/a.jar.disabled"));
+        fs::write(&enabled, b"on").unwrap();
+        assert_eq!(target_respecting_disabled(&enabled), enabled);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn rejects_unsafe_archive_paths() {
+        assert!(safe_relative("../escape").is_none());
+        assert!(safe_relative("/etc/passwd").is_none());
+        assert_eq!(
+            safe_relative("META-INF/MANIFEST.MF"),
+            Some(PathBuf::from("META-INF/MANIFEST.MF"))
+        );
+    }
+
+    #[test]
+    fn extracts_natives_and_honours_excludes() {
+        let dir = std::env::temp_dir().join(format!("tntl-natives-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let jar = dir.join("n.jar");
+        {
+            let file = File::create(&jar).unwrap();
+            let mut zip = zip::ZipWriter::new(file);
+            zip.start_file("libfoo.so", zip::write::SimpleFileOptions::default())
+                .unwrap();
+            zip.write_all(b"elf").unwrap();
+            zip.start_file("META-INF/MANIFEST.MF", zip::write::SimpleFileOptions::default())
+                .unwrap();
+            zip.write_all(b"manifest").unwrap();
+            zip.finish().unwrap();
+        }
+        let out = dir.join("out");
+        let count = extract_natives(&jar, &out, &["META-INF/".to_string()]).unwrap();
+        assert_eq!(count, 1);
+        assert!(out.join("libfoo.so").exists());
+        assert!(!out.join("META-INF").exists());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+}

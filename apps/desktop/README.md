@@ -1,13 +1,13 @@
 # Desktop shell
 
-Tauri 2 + Vue 3 + TypeScript shell over the `tnt-app` service layer. Windows and
+Tauri 2 + Vue 3 + TypeScript shell over the `tntl-app` service layer. Windows and
 Linux only; there is no macOS bundle target.
 
 ## Layout
 
 - `src/` — Vue UI. No game logic: everything goes through the commands in
   `src-tauri/src/main.rs`.
-- `src-tauri/` — Rust shell. Commands validate input, call `tnt-app` on a worker
+- `src-tauri/` — Rust shell. Commands validate input, call `tntl-app` on a worker
   thread and stream progress back as Tauri events (`install-progress`,
   `game-line`, `game-exit`, …).
 - The shell is a **separate Cargo workspace** so `cargo build --workspace` and CI
@@ -23,8 +23,8 @@ pnpm install
 pnpm tauri dev          # Vite on :1420 + the desktop window
 ```
 
-The data directory defaults to the platform data dir (`~/.local/share/tntlauncher`
-on Linux). Pass `TNT_ROOT` or a directory argument to use another one.
+The data directory defaults to the platform data dir (`~/.local/share/tntl`
+on Linux). Pass `TNTL_ROOT` or a directory argument to use another one.
 
 ## Build
 

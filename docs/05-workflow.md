@@ -19,7 +19,7 @@ cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 bash scripts/check-endpoints.sh
-cargo run -p tnt-cli -- --help
+cargo run -p tntl-cli -- --help
 ```
 
 ## Headless end-to-end check
@@ -28,12 +28,12 @@ The CLI is the integration test. On a machine without a display, run the game
 under Xvfb (Linux):
 
 ```sh
-export TNT_ROOT="$HOME/tmp/tnt-smoke"
+export TNTL_ROOT="$HOME/tmp/tntl-smoke"
 export JAVA_HOME=/path/to/jdk-17
-cargo run -p tnt-cli -- install 1.20.1
-cargo run -p tnt-cli -- verify 1.20.1
+cargo run -p tntl-cli -- install 1.20.1
+cargo run -p tntl-cli -- verify 1.20.1
 xvfb-run -a -s "-screen 0 1280x720x24 +extension GLX" \
-  cargo run -p tnt-cli -- launch 1.20.1 --timeout 40
+  cargo run -p tntl-cli -- launch 1.20.1 --timeout 40
 ```
 
 Success looks like `Setting user:`, `Backend library: LWJGL` and
@@ -74,7 +74,7 @@ core work, tests and CI; it cannot run Tauri or Minecraft.
 Keep the Cargo target directory outside the source tree to make cleaning trivial:
 
 ```sh
-export CARGO_TARGET_DIR="$HOME/target/tntlauncher"
+export CARGO_TARGET_DIR="$HOME/target/tntl"
 ```
 
 On Linux, `mold` as the linker cuts link time substantially:
@@ -91,7 +91,7 @@ build proves Windows behaviour.
 
 ## Source layout
 
-- `crates/tnt-*` — core. No UI dependencies, no global state.
+- `crates/tntl-*` — core. No UI dependencies, no global state.
 - `apps/desktop` — Tauri shell and Vue frontend.
 - `docs/` — architecture, scope, endpoints, licensing.
 - `scripts/` — developer and CI helpers.

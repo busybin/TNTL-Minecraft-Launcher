@@ -1,0 +1,867 @@
+//! Turn a version tree into a [`LaunchPlan`].
+//!
+//! Resolution is deterministic: same inputs, same plan. It reads file metadata
+//! to report what is missing but never downloads anything.
+
+#![forbid(unsafe_code)]
+
+use std::collections::{BTreeMap, HashSet};
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+use thiserror::Error;
+use tntl_model::{
+    AssetIndex, AssetRef, Environment, JavaVersion, Library, Logging, MavenName, VersionDownloads, VersionJson,
+    allowed, classifier_for, expand_placeholders,
+};
+use tntl_store::{RootLayout, verify_file};
+
+#[derive(Debug, Error)]
+pub enum ResolveError {
+    #[error("version chain is empty")]
+    EmptyChain,
+    #[error("version {0} has no main class")]
+    MissingMainClass(String),
+    #[error("invalid maven coordinate: {0}")]
+    InvalidMavenName(String),
+    #[error("invalid argument: {0}")]
+    InvalidArgument(String),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VerifyMode {
+    /// Only check that files exist.
+    Exists,
+    /// Check size and SHA-1 as well. Slow, used by `verify`/`repair`.
+    Hash,
+}
+
+pub use tntl_auth::Account;
+
+/// Offline UUID, re-exported for callers that only depend on this crate.
+pub use tntl_auth::offline_uuid;
+
+#[derive(Debug, Clone)]
+pub struct InstanceOptions {
+    pub game_dir: PathBuf,
+    pub natives_dir: PathBuf,
+    pub java: PathBuf,
+    pub min_memory_mb: Option<u32>,
+    pub max_memory_mb: u32,
+    pub extra_jvm_args: Vec<String>,
+    pub extra_game_args: Vec<String>,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+    pub demo: bool,
+    pub server: Option<(String, u16)>,
+    /// Use `--quickPlayMultiplayer` instead of `--server/--port` (1.20+).
+    pub quick_play: bool,
+    pub env: BTreeMap<String, String>,
+}
+
+impl InstanceOptions {
+    pub fn new(game_dir: impl Into<PathBuf>, natives_dir: impl Into<PathBuf>) -> Self {
+        Self {
+            game_dir: game_dir.into(),
+            natives_dir: natives_dir.into(),
+            java: PathBuf::from("java"),
+            min_memory_mb: None,
+            max_memory_mb: 2048,
+            extra_jvm_args: Vec::new(),
+            extra_game_args: Vec::new(),
+            width: None,
+            height: None,
+            demo: false,
+            server: None,
+            quick_play: false,
+            env: BTreeMap::new(),
+        }
+    }
+}
+
+/// One entry in `arguments.game` or `arguments.jvm`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NativeJar {
+    pub path: PathBuf,
+    pub excludes: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MissingKind {
+    VersionJson,
+    ClientJar,
+    Library,
+    Native,
+    AssetIndex,
+    Asset,
+    LoggingConfig,
+    Java,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MissingObject {
+    pub kind: MissingKind,
+    pub path: PathBuf,
+    pub sha1: Option<String>,
+    pub size: Option<u64>,
+    pub url: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Level {
+    Info,
+    Warning,
+    Error,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Diagnostic {
+    pub level: Level,
+    pub code: String,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LaunchPlan {
+    pub version_id: String,
+    pub java: PathBuf,
+    pub jvm_args: Vec<String>,
+    pub main_class: String,
+    pub classpath: Vec<PathBuf>,
+    pub natives_dir: PathBuf,
+    pub natives: Vec<NativeJar>,
+    pub game_args: Vec<String>,
+    pub working_dir: PathBuf,
+    pub env: BTreeMap<String, String>,
+    pub asset_index: Option<PathBuf>,
+    pub asset_dir: PathBuf,
+    pub warnings: Vec<Diagnostic>,
+    pub missing: Vec<MissingObject>,
+}
+
+impl LaunchPlan {
+    pub fn is_ready(&self) -> bool {
+        self.missing.is_empty()
+    }
+
+    pub fn executable(&self) -> bool {
+        !self
+            .missing
+            .iter()
+            .any(|missing| matches!(missing.kind, MissingKind::Java))
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct ResolveInput {
+    /// Target version first, then its parents (`inheritsFrom` chain).
+    pub chain: Vec<VersionJson>,
+    pub roots: RootLayout,
+    pub env: Environment,
+    pub account: Account,
+    pub options: InstanceOptions,
+    pub verify: VerifyMode,
+    /// Maven base used by libraries that carry a coordinate but no downloads.
+    pub library_base_url: String,
+    pub launcher_version: String,
+}
+
+/// What the merge of a version chain looks like.
+#[derive(Debug, Clone, Default)]
+pub struct MergedVersion {
+    pub id: String,
+    pub main_class: Option<String>,
+    pub libraries: Vec<Library>,
+    pub game_args: Vec<String>,
+    pub jvm_args: Vec<String>,
+    pub legacy_args: Option<String>,
+    pub asset_index: Option<AssetRef>,
+    pub assets: Option<String>,
+    pub downloads: Option<VersionDownloads>,
+    pub java_version: Option<JavaVersion>,
+    pub logging: Option<BTreeMap<String, Logging>>,
+    pub version_type: Option<String>,
+}
+
+/// Merge child-first chain. The child wins for scalars, libraries are
+/// concatenated child-first with duplicates removed, and arguments are ordered
+/// parent-first so the child's arguments come last.
+pub fn merge(chain: &[VersionJson], env: &Environment) -> Result<MergedVersion, ResolveError> {
+    let target = chain.first().ok_or(ResolveError::EmptyChain)?;
+    let mut merged = MergedVersion {
+        id: target.id.clone(),
+        ..MergedVersion::default()
+    };
+    let mut seen = HashSet::new();
+    for version in chain {
+        for library in &version.libraries {
+            let key = MavenName::parse(&library.name)
+                .map(|name| {
+                    format!(
+                        "{}:{}:{:?}:{}",
+                        name.group, name.artifact, name.classifier, name.extension
+                    )
+                })
+                .unwrap_or_else(|| library.name.clone());
+            if seen.insert(key) {
+                merged.libraries.push(library.clone());
+            }
+        }
+    }
+    for version in chain.iter().rev() {
+        if let Some(arguments) = &version.arguments {
+            merged.game_args.extend(arguments.game_args(env));
+            merged.jvm_args.extend(arguments.jvm_args(env));
+        }
+    }
+    for version in chain {
+        if merged.main_class.is_none() {
+            merged.main_class.clone_from(&version.main_class);
+        }
+        if merged.legacy_args.is_none() {
+            merged.legacy_args.clone_from(&version.minecraft_arguments);
+        }
+        if merged.asset_index.is_none() {
+            merged.asset_index.clone_from(&version.asset_index);
+        }
+        if merged.assets.is_none() {
+            merged.assets.clone_from(&version.assets);
+        }
+        if merged.downloads.is_none() {
+            merged.downloads.clone_from(&version.downloads);
+        }
+        if merged.java_version.is_none() {
+            merged.java_version.clone_from(&version.java_version);
+        }
+        if merged.logging.is_none() {
+            merged.logging.clone_from(&version.logging);
+        }
+        if merged.version_type.is_none() {
+            merged.version_type.clone_from(&version.version_type);
+        }
+    }
+    Ok(merged)
+}
+
+type ArtifactInfo = (PathBuf, Option<String>, Option<u64>, Option<String>);
+type LoggingInfo = (String, PathBuf, Option<String>, Option<u64>, Option<String>);
+
+struct Planner<'a> {
+    input: &'a ResolveInput,
+    merged: MergedVersion,
+    classpath: Vec<PathBuf>,
+    natives: Vec<NativeJar>,
+    missing: Vec<MissingObject>,
+    warnings: Vec<Diagnostic>,
+}
+
+impl<'a> Planner<'a> {
+    fn probe(&self, path: &Path, sha1: Option<&str>, size: Option<u64>) -> bool {
+        match self.input.verify {
+            VerifyMode::Exists => path.exists(),
+            VerifyMode::Hash => verify_file(path, sha1, size).is_ok(),
+        }
+    }
+
+    fn missing(
+        &mut self,
+        kind: MissingKind,
+        path: PathBuf,
+        sha1: Option<String>,
+        size: Option<u64>,
+        url: Option<String>,
+    ) {
+        if self
+            .missing
+            .iter()
+            .any(|entry| entry.kind == kind && entry.path == path)
+        {
+            return;
+        }
+        self.missing.push(MissingObject {
+            kind,
+            path,
+            sha1,
+            size,
+            url,
+        });
+    }
+
+    fn library_path(&self, library: &Library) -> Option<ArtifactInfo> {
+        let name = MavenName::parse(&library.name)?;
+        let (relative, artifact) = match &library.downloads {
+            Some(downloads) => match &downloads.artifact {
+                Some(artifact) => (artifact.path.clone().unwrap_or_else(|| name.path()), Some(artifact)),
+                None => (name.path(), None),
+            },
+            None => (name.path(), None),
+        };
+        let url = artifact
+            .map(|artifact| artifact.url.clone())
+            .filter(|url| !url.is_empty())
+            .or_else(|| {
+                library
+                    .url
+                    .as_ref()
+                    .map(|base| format!("{}{relative}", ensure_slash(base)))
+            })
+            .or_else(|| Some(format!("{}{relative}", ensure_slash(&self.input.library_base_url))));
+        Some((
+            self.input.roots.library(&relative),
+            artifact
+                .and_then(|artifact| artifact.sha1.clone())
+                .or_else(|| library.sha1.clone()),
+            artifact.and_then(|artifact| artifact.size).or(library.size),
+            url,
+        ))
+    }
+
+    fn natives(&mut self) {
+        let os = self.input.env.os_name();
+        let bits = self.input.env.arch.native_bits();
+        let libraries = std::mem::take(&mut self.merged.libraries);
+        for library in &libraries {
+            if !allowed(library.rules.as_deref().unwrap_or_default(), &self.input.env) {
+                continue;
+            }
+            let Some(classifier) = classifier_for(os, bits, library) else {
+                continue;
+            };
+            let excludes = library
+                .extract
+                .as_ref()
+                .and_then(|extract| extract.exclude.clone())
+                .unwrap_or_else(|| vec!["META-INF/".to_string()]);
+            let Some(name) = MavenName::parse(&library.name) else {
+                continue;
+            };
+            let native = library
+                .downloads
+                .as_ref()
+                .and_then(|downloads| downloads.classifiers.as_ref())
+                .and_then(|classifiers| classifiers.get(&classifier));
+            let relative = native
+                .and_then(|artifact| artifact.path.clone())
+                .unwrap_or_else(|| name.with_classifier(&classifier).path());
+            let sha1 = native
+                .and_then(|artifact| artifact.sha1.clone())
+                .or_else(|| library.sha1.clone());
+            let size = native.and_then(|artifact| artifact.size).or(library.size);
+            let url = native
+                .map(|artifact| artifact.url.clone())
+                .filter(|url| !url.is_empty())
+                .or_else(|| {
+                    library
+                        .url
+                        .as_ref()
+                        .map(|base| format!("{}{relative}", ensure_slash(base)))
+                })
+                .unwrap_or_else(|| format!("{}{relative}", ensure_slash(&self.input.library_base_url)));
+            let path = self.input.roots.library(&relative);
+            if !self.probe(&path, sha1.as_deref(), size) {
+                self.missing(MissingKind::Native, path.clone(), sha1, size, Some(url));
+            }
+            self.natives.push(NativeJar { path, excludes });
+        }
+        self.merged.libraries = libraries;
+    }
+}
+
+fn ensure_slash(url: &str) -> String {
+    if url.ends_with('/') {
+        url.to_string()
+    } else {
+        format!("{url}/")
+    }
+}
+
+pub fn plan(input: &ResolveInput) -> Result<LaunchPlan, ResolveError> {
+    let merged = merge(&input.chain, &input.env)?;
+    let version_id = merged.id.clone();
+    let main_class = merged
+        .main_class
+        .clone()
+        .ok_or_else(|| ResolveError::MissingMainClass(merged.id.clone()))?;
+    let mut planner = Planner {
+        input,
+        merged,
+        classpath: Vec::new(),
+        natives: Vec::new(),
+        missing: Vec::new(),
+        warnings: Vec::new(),
+    };
+
+    // Client jar: prefer the target version, fall back to an ancestor's jar
+    // (loader versions such as Forge ship no jar of their own).
+    let mut client_jar = None;
+    let mut client_download: Option<(String, tntl_model::Artifact)> = None;
+    for version in &input.chain {
+        let path = input.roots.client_jar(&version.id);
+        if path.exists() {
+            client_jar = Some(path);
+            break;
+        }
+        if client_download.is_none()
+            && let Some(download) = version
+                .downloads
+                .as_ref()
+                .and_then(|downloads| downloads.client.clone())
+        {
+            client_download = Some((version.id.clone(), download));
+        }
+    }
+    let client_jar = match client_jar {
+        Some(path) => path,
+        None => {
+            let (id, download) = match client_download {
+                Some(value) => value,
+                None => (version_id.clone(), tntl_model::Artifact::default()),
+            };
+            let path = input.roots.client_jar(&id);
+            planner.missing(
+                MissingKind::ClientJar,
+                path.clone(),
+                download.sha1.clone(),
+                download.size,
+                Some(download.url.clone()).filter(|url| !url.is_empty()),
+            );
+            path
+        }
+    };
+    planner.classpath.push(client_jar);
+
+    let mut seen = HashSet::new();
+    let libraries = std::mem::take(&mut planner.merged.libraries);
+    for library in &libraries {
+        if !allowed(library.rules.as_deref().unwrap_or_default(), &input.env) {
+            continue;
+        }
+        // Natives-only libraries (LWJGL 2 platform jars) have no plain
+        // artifact; the classifier jar is all the game needs.
+        let natives_only = library
+            .downloads
+            .as_ref()
+            .and_then(|downloads| downloads.artifact.as_ref())
+            .is_none()
+            && classifier_for(input.env.os_name(), input.env.arch.native_bits(), library).is_some();
+        if natives_only {
+            continue;
+        }
+        let Some((path, sha1, size, url)) = planner.library_path(library) else {
+            planner.warnings.push(Diagnostic {
+                level: Level::Warning,
+                code: "invalid-library".to_string(),
+                message: format!("library has an invalid maven coordinate: {}", library.name),
+            });
+            continue;
+        };
+        if !seen.insert(path.clone()) {
+            continue;
+        }
+        if !planner.probe(&path, sha1.as_deref(), size) {
+            planner.missing(MissingKind::Library, path.clone(), sha1, size, url);
+        }
+        planner.classpath.push(path);
+    }
+    planner.merged.libraries = libraries;
+    planner.natives();
+
+    // Asset index.
+    let mut asset_index = None;
+    if let Some(reference) = &planner.merged.asset_index {
+        let path = input.roots.asset_index(&reference.id);
+        asset_index = Some(path.clone());
+        if !planner.probe(&path, reference.sha1.as_deref(), reference.size) {
+            planner.missing(
+                MissingKind::AssetIndex,
+                path,
+                reference.sha1.clone(),
+                reference.size,
+                reference.url.clone(),
+            );
+        }
+    }
+
+    // Asset objects are only enumerated in hash mode: a full check touches
+    // thousands of files and is what `tntl verify` is for.
+    if input.verify == VerifyMode::Hash
+        && let Some(index_path) = &asset_index
+        && index_path.exists()
+        && let Ok(bytes) = std::fs::read(index_path)
+        && let Ok(index) = serde_json::from_slice::<AssetIndex>(&bytes)
+    {
+        for object in index.objects.values() {
+            let path = input.roots.asset_object(&object.hash);
+            if !planner.probe(&path, Some(&object.hash), Some(object.size)) {
+                let prefix = object.hash.get(..2).unwrap_or("00");
+                planner.missing(
+                    MissingKind::Asset,
+                    path,
+                    Some(object.hash.clone()),
+                    Some(object.size),
+                    Some(format!(
+                        "https://resources.download.minecraft.net/{prefix}/{}",
+                        object.hash
+                    )),
+                );
+            }
+        }
+    }
+
+    // Logging config.
+    let mut logging_arg = None;
+    let client_logging = planner
+        .merged
+        .logging
+        .as_ref()
+        .and_then(|logging| logging.get("client"))
+        .cloned();
+    if let Some(logging) = client_logging
+        && let Some((_id, path, sha1, size, url)) = logging_config(input, &logging)
+    {
+        if !planner.probe(&path, sha1.as_deref(), size) {
+            planner.missing(MissingKind::LoggingConfig, path.clone(), sha1, size, url);
+        }
+        if let Some(argument) = &logging.argument {
+            logging_arg = Some((argument.clone(), path));
+        }
+    }
+
+    if !planner.probe(&input.options.java, None, None) {
+        planner.missing(MissingKind::Java, input.options.java.clone(), None, None, None);
+    }
+
+    let features = |name: &str| input.env.features.get(name).copied().unwrap_or(false);
+    let classpath_separator = if input.env.os_name() == "windows" { ";" } else { ":" };
+    let classpath = planner
+        .classpath
+        .iter()
+        .map(|path| path.to_string_lossy())
+        .collect::<Vec<_>>()
+        .join(classpath_separator);
+
+    let virtual_assets = virtual_assets_dir(
+        &input.roots,
+        planner.merged.asset_index.as_ref(),
+        asset_index.as_deref(),
+    );
+    let assets_root = virtual_assets.clone().unwrap_or_else(|| input.roots.assets_dir());
+
+    let mut game_args = if planner.merged.legacy_args.is_some() {
+        planner
+            .merged
+            .legacy_args
+            .as_deref()
+            .unwrap_or_default()
+            .split_whitespace()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+    } else {
+        planner.merged.game_args.clone()
+    };
+    for arg in &mut game_args {
+        let value = expand_placeholders(arg, &|key| {
+            lookup_variable(
+                key,
+                &input.options,
+                &input.account,
+                &input.roots,
+                &planner.merged,
+                &assets_root,
+                &classpath,
+                classpath_separator,
+                &input.launcher_version,
+            )
+        });
+        *arg = value;
+    }
+    if let Some((host, port)) = &input.options.server {
+        if input.options.quick_play {
+            game_args.push("--quickPlayMultiplayer".to_string());
+            game_args.push(format!("{host}:{port}"));
+        } else {
+            game_args.push("--server".to_string());
+            game_args.push(host.clone());
+            game_args.push("--port".to_string());
+            game_args.push(port.to_string());
+        }
+    }
+    if features("is_demo_user") {
+        game_args.push("--demo".to_string());
+    }
+    game_args.extend(input.options.extra_game_args.iter().cloned());
+
+    let mut jvm_args = Vec::new();
+    if let Some(min) = input.options.min_memory_mb {
+        jvm_args.push(format!("-Xms{min}M"));
+    }
+    jvm_args.push(format!("-Xmx{}M", input.options.max_memory_mb));
+    if let Some(argument) = logging_arg {
+        let (template, path) = argument;
+        jvm_args.push(expand_placeholders(&template, &|key| {
+            (key == "path").then(|| path.display().to_string())
+        }));
+    }
+    let expanded_jvm = planner
+        .merged
+        .jvm_args
+        .iter()
+        .map(|arg| {
+            expand_placeholders(arg, &|key| {
+                lookup_variable(
+                    key,
+                    &input.options,
+                    &input.account,
+                    &input.roots,
+                    &planner.merged,
+                    &assets_root,
+                    &classpath,
+                    classpath_separator,
+                    &input.launcher_version,
+                )
+            })
+        })
+        .collect::<Vec<_>>();
+    jvm_args.extend(expanded_jvm);
+    if !jvm_args
+        .iter()
+        .any(|arg| arg == "-cp" || arg == "-classpath" || arg.starts_with("-cp="))
+    {
+        jvm_args.push("-cp".to_string());
+        jvm_args.push(classpath.clone());
+    }
+    jvm_args.extend(input.options.extra_jvm_args.iter().cloned());
+    // Versions before 1.13 list no JVM arguments at all, so nothing points the
+    // JVM at the extracted natives.
+    if !jvm_args.iter().any(|arg| arg.starts_with("-Djava.library.path")) {
+        jvm_args.push(format!("-Djava.library.path={}", input.options.natives_dir.display()));
+    }
+    // FML 1.6 and older check the certificate of the client jar. JDK builds
+    // that refuse SHA-1 signed jars report no certificates at all, so the
+    // check has to be relaxed or Forge refuses to start.
+    if virtual_assets.is_some()
+        && planner.merged.main_class.as_deref() == Some("net.minecraft.launchwrapper.Launch")
+        && planner
+            .merged
+            .legacy_args
+            .as_deref()
+            .is_some_and(|args| args.contains("cpw.mods.fml.common.launcher.FMLTweaker"))
+    {
+        jvm_args.push("-Dfml.ignoreInvalidMinecraftCertificates=true".to_string());
+    }
+
+    Ok(LaunchPlan {
+        version_id,
+        java: input.options.java.clone(),
+        jvm_args,
+        main_class,
+        classpath: planner.classpath,
+        natives_dir: input.options.natives_dir.clone(),
+        natives: planner.natives,
+        game_args,
+        working_dir: input.options.game_dir.clone(),
+        env: input.options.env.clone(),
+        asset_index,
+        asset_dir: assets_root,
+        warnings: planner.warnings,
+        missing: planner.missing,
+    })
+}
+
+fn logging_config(input: &ResolveInput, logging: &Logging) -> Option<LoggingInfo> {
+    let file = logging.file.as_ref()?;
+    let id = file.id.clone().unwrap_or_else(|| "client-log4j.xml".to_string());
+    let path = input.roots.log_config(&id);
+    Some((id, path, file.sha1.clone(), file.size, file.url.clone()))
+}
+
+/// Directory the game reads assets from. Pre-1.7 indexes are virtual: the game
+/// wants a plain name tree, which the installer unpacks next to the objects.
+fn virtual_assets_dir(roots: &RootLayout, index: Option<&AssetRef>, index_path: Option<&Path>) -> Option<PathBuf> {
+    let (Some(reference), Some(path)) = (index, index_path) else {
+        return None;
+    };
+    let bytes = std::fs::read(path).ok()?;
+    let parsed: AssetIndex = serde_json::from_slice(&bytes).ok()?;
+    (parsed.r#virtual == Some(true)).then(|| roots.assets_virtual_dir(&reference.id))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn lookup_variable(
+    key: &str,
+    options: &InstanceOptions,
+    account: &Account,
+    roots: &RootLayout,
+    merged: &MergedVersion,
+    assets_root: &Path,
+    classpath: &str,
+    classpath_separator: &str,
+    launcher_version: &str,
+) -> Option<String> {
+    let value = match key {
+        "auth_player_name" | "auth_name" => account.username.clone(),
+        "auth_uuid" => account.uuid.clone(),
+        "auth_access_token" | "auth_session" => account.access_token.clone(),
+        "user_type" => account.user_type.clone(),
+        "user_properties" => "{}".to_string(),
+        "version_name" => merged.id.clone(),
+        "version_type" => merged.version_type.clone().unwrap_or_else(|| "release".to_string()),
+        "game_directory" => options.game_dir.display().to_string(),
+        "assets_root" | "game_assets" => assets_root.display().to_string(),
+        "assets_index_name" => merged
+            .asset_index
+            .as_ref()
+            .map(|index| index.id.clone())
+            .or_else(|| merged.assets.clone())
+            .unwrap_or_else(|| "legacy".to_string()),
+        "natives_directory" => options.natives_dir.display().to_string(),
+        "launcher_name" => "tntl".to_string(),
+        "launcher_version" => launcher_version.to_string(),
+        "classpath" => classpath.to_string(),
+        "classpath_separator" => classpath_separator.to_string(),
+        "library_directory" => roots.libraries_dir().display().to_string(),
+        "resolution_width" => options.width.unwrap_or(854).to_string(),
+        "resolution_height" => options.height.unwrap_or(480).to_string(),
+        _ => return None,
+    };
+    Some(value)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tntl_model::OsName;
+
+    fn fixture() -> VersionJson {
+        serde_json::from_str(include_str!("../tests/fixtures/1.20.1-short.json")).unwrap()
+    }
+
+    fn input(os: OsName) -> ResolveInput {
+        ResolveInput {
+            chain: vec![fixture()],
+            roots: RootLayout::new("/nonexistent/root"),
+            env: Environment::fixed(os, tntl_model::Arch::X86_64),
+            account: Account::offline("Player").unwrap(),
+            options: InstanceOptions::new("/game", "/natives"),
+            verify: VerifyMode::Exists,
+            library_base_url: "https://libraries.minecraft.net/".to_string(),
+            launcher_version: "test".to_string(),
+        }
+    }
+
+    #[test]
+    fn resolves_linux_plan() {
+        let plan = super::plan(&input(OsName::Linux)).unwrap();
+        assert_eq!(plan.main_class, "net.minecraft.client.main.Main");
+        assert!(plan.game_args.iter().any(|arg| arg == "--username"));
+        assert!(plan.game_args.iter().any(|arg| arg == "Player"));
+        assert!(plan.jvm_args.iter().any(|arg| arg == "-Djava.library.path=/natives"));
+        assert!(plan.classpath.iter().any(|path| path.ends_with("lwjgl-3.3.1.jar")));
+        assert!(
+            !plan
+                .classpath
+                .iter()
+                .any(|path| path.ends_with("lwjgl-3.3.1-natives-windows.jar"))
+        );
+        assert_eq!(plan.natives.len(), 1);
+        assert!(plan.missing.iter().any(|m| m.kind == MissingKind::ClientJar));
+    }
+
+    #[test]
+    fn windows_uses_semicolon_and_windows_natives() {
+        let plan = super::plan(&input(OsName::Windows)).unwrap();
+        let classpath = plan
+            .jvm_args
+            .windows(2)
+            .find(|pair| pair[0] == "-cp")
+            .map(|pair| pair[1].clone())
+            .unwrap();
+        assert!(classpath.contains(';'));
+        assert!(plan.natives[0].path.to_string_lossy().contains("natives-windows"));
+    }
+
+    #[test]
+    fn virtual_asset_index_points_the_game_at_the_name_tree() {
+        let dir = std::env::temp_dir().join(format!("tntl-virtual-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let roots = RootLayout::new(&dir);
+        std::fs::create_dir_all(roots.assets_dir().join("indexes")).unwrap();
+        let index = roots.asset_index("legacy");
+        std::fs::write(&index, r#"{"virtual":true,"objects":{}}"#).unwrap();
+        let reference = AssetRef {
+            id: "legacy".to_string(),
+            ..AssetRef::default()
+        };
+        assert_eq!(
+            virtual_assets_dir(&roots, Some(&reference), Some(&index)),
+            Some(roots.assets_virtual_dir("legacy"))
+        );
+        std::fs::write(&index, r#"{"objects":{}}"#).unwrap();
+        assert_eq!(virtual_assets_dir(&roots, Some(&reference), Some(&index)), None);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn legacy_forge_ignores_the_jar_certificate() {
+        let dir = std::env::temp_dir().join(format!("tntl-legacy-forge-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let roots = RootLayout::new(&dir);
+        std::fs::create_dir_all(roots.assets_dir().join("indexes")).unwrap();
+        std::fs::write(roots.asset_index("legacy"), r#"{"virtual":true,"objects":{}}"#).unwrap();
+        let forge: VersionJson = serde_json::from_str(
+            r#"{"id":"1.6.4-Forge9.11.1.1345","inheritsFrom":"1.6.4",
+                "mainClass":"net.minecraft.launchwrapper.Launch",
+                "minecraftArguments":"--username ${auth_player_name} --tweakClass cpw.mods.fml.common.launcher.FMLTweaker",
+                "assetIndex":{"id":"legacy"}}"#,
+        )
+        .unwrap();
+        let parent: VersionJson = serde_json::from_str(
+            r#"{"id":"1.6.4","mainClass":"net.minecraft.client.main.Main","assetIndex":{"id":"legacy"}}"#,
+        )
+        .unwrap();
+        let mut input = input(OsName::Linux);
+        input.chain = vec![forge, parent];
+        input.roots = roots;
+        let plan = super::plan(&input).unwrap();
+        assert!(
+            plan.jvm_args
+                .iter()
+                .any(|arg| arg == "-Dfml.ignoreInvalidMinecraftCertificates=true")
+        );
+        assert_eq!(plan.asset_dir, input.roots.assets_virtual_dir("legacy"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn offline_uuid_is_stable() {
+        assert_eq!(offline_uuid("Player"), offline_uuid("Player"));
+        assert_eq!(offline_uuid("Player").len(), 32);
+        assert_ne!(offline_uuid("Player"), offline_uuid("Other"));
+    }
+
+    #[test]
+    fn merges_parent_libraries_once() {
+        let child: VersionJson = serde_json::from_str(
+            r#"{"id":"child","inheritsFrom":"1.20.1","mainClass":"child.Main",
+                "libraries":[{"name":"com.example:child:1.0","downloads":{"artifact":{"path":"com/example/child/1.0/child-1.0.jar","url":"https://libraries.minecraft.net/com/example/child/1.0/child-1.0.jar","sha1":"00"}}}]}"#,
+        )
+        .unwrap();
+        let merged = merge(
+            &[child.clone(), fixture()],
+            &Environment::fixed(OsName::Linux, tntl_model::Arch::X86_64),
+        )
+        .unwrap();
+        assert_eq!(merged.main_class.as_deref(), Some("child.Main"));
+        assert_eq!(
+            merged
+                .libraries
+                .iter()
+                .filter(|library| library.name == "org.lwjgl:lwjgl:3.3.1")
+                .count(),
+            1
+        );
+        assert!(merged.libraries[0].name.starts_with("com.example:child"));
+    }
+}

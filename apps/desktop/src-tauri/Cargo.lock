@@ -3766,112 +3766,130 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "fd3ca314f692efd6c868f8408f53fe444634a845f96c028b97d35f6a1f79f0ee"
 
 [[package]]
-name = "tnt-app"
-version = "0.0.0"
+name = "tntl-app"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "dirs 6.0.0",
  "serde",
  "serde_json",
  "tempfile",
- "tnt-auth",
- "tnt-curseforge",
- "tnt-forge",
- "tnt-ftb",
- "tnt-instance",
- "tnt-java",
- "tnt-launch",
- "tnt-model",
- "tnt-modpack",
- "tnt-modrinth",
- "tnt-resolve",
- "tnt-runtime",
- "tnt-source",
- "tnt-status",
- "tnt-store",
+ "tntl-auth",
+ "tntl-curseforge",
+ "tntl-forge",
+ "tntl-ftb",
+ "tntl-instance",
+ "tntl-java",
+ "tntl-launch",
+ "tntl-model",
+ "tntl-modpack",
+ "tntl-modrinth",
+ "tntl-resolve",
+ "tntl-runtime",
+ "tntl-source",
+ "tntl-status",
+ "tntl-store",
 ]
 
 [[package]]
-name = "tnt-auth"
-version = "0.0.0"
+name = "tntl-auth"
+version = "1.0.0"
 dependencies = [
  "reqwest 0.12.28",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
- "tnt-source",
- "tnt-store",
+ "tntl-source",
+ "tntl-store",
  "uuid",
 ]
 
 [[package]]
-name = "tnt-curseforge"
-version = "0.0.0"
+name = "tntl-curseforge"
+version = "1.0.0"
 dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.21",
- "tnt-modrinth",
- "tnt-source",
- "tnt-store",
+ "tntl-modrinth",
+ "tntl-source",
+ "tntl-store",
 ]
 
 [[package]]
-name = "tnt-forge"
-version = "0.0.0"
+name = "tntl-desktop"
+version = "1.0.0"
+dependencies = [
+ "anyhow",
+ "rfd",
+ "serde",
+ "serde_json",
+ "tauri",
+ "tauri-build",
+ "tntl-app",
+ "tntl-instance",
+ "tntl-launch",
+ "tntl-resolve",
+ "tntl-source",
+ "tntl-status",
+]
+
+[[package]]
+name = "tntl-forge"
+version = "1.0.0"
 dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.21",
- "tnt-model",
- "tnt-source",
- "tnt-store",
+ "tntl-model",
+ "tntl-source",
+ "tntl-store",
  "zip",
 ]
 
 [[package]]
-name = "tnt-ftb"
-version = "0.0.0"
+name = "tntl-ftb"
+version = "1.0.0"
 dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.21",
- "tnt-modpack",
- "tnt-source",
- "tnt-store",
+ "tntl-modpack",
+ "tntl-source",
+ "tntl-store",
 ]
 
 [[package]]
-name = "tnt-instance"
-version = "0.0.0"
+name = "tntl-instance"
+version = "1.0.0"
 dependencies = [
  "flate2",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
- "tnt-store",
+ "tntl-store",
  "zip",
 ]
 
 [[package]]
-name = "tnt-java"
-version = "0.0.0"
+name = "tntl-java"
+version = "1.0.0"
 dependencies = [
  "serde",
 ]
 
 [[package]]
-name = "tnt-launch"
-version = "0.0.0"
+name = "tntl-launch"
+version = "1.0.0"
 dependencies = [
  "thiserror 2.0.21",
- "tnt-resolve",
- "tnt-store",
+ "tntl-resolve",
+ "tntl-store",
 ]
 
 [[package]]
-name = "tnt-model"
-version = "0.0.0"
+name = "tntl-model"
+version = "1.0.0"
 dependencies = [
  "regex",
  "serde",
@@ -3879,42 +3897,42 @@ dependencies = [
 ]
 
 [[package]]
-name = "tnt-modpack"
-version = "0.0.0"
+name = "tntl-modpack"
+version = "1.0.0"
 dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.21",
- "tnt-source",
- "tnt-store",
+ "tntl-source",
+ "tntl-store",
  "zip",
 ]
 
 [[package]]
-name = "tnt-modrinth"
-version = "0.0.0"
+name = "tntl-modrinth"
+version = "1.0.0"
 dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.21",
- "tnt-source",
+ "tntl-source",
 ]
 
 [[package]]
-name = "tnt-resolve"
-version = "0.0.0"
+name = "tntl-resolve"
+version = "1.0.0"
 dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.21",
- "tnt-auth",
- "tnt-model",
- "tnt-store",
+ "tntl-auth",
+ "tntl-model",
+ "tntl-store",
 ]
 
 [[package]]
-name = "tnt-runtime"
-version = "0.0.0"
+name = "tntl-runtime"
+version = "1.0.0"
 dependencies = [
  "flate2",
  "hex",
@@ -3923,14 +3941,14 @@ dependencies = [
  "sha2",
  "tar",
  "thiserror 2.0.21",
- "tnt-source",
- "tnt-store",
+ "tntl-source",
+ "tntl-store",
  "zip",
 ]
 
 [[package]]
-name = "tnt-source"
-version = "0.0.0"
+name = "tntl-source"
+version = "1.0.0"
 dependencies = [
  "hex",
  "reqwest 0.12.28",
@@ -3938,13 +3956,13 @@ dependencies = [
  "serde_json",
  "sha1",
  "thiserror 2.0.21",
- "tnt-model",
- "tnt-store",
+ "tntl-model",
+ "tntl-store",
 ]
 
 [[package]]
-name = "tnt-status"
-version = "0.0.0"
+name = "tntl-status"
+version = "1.0.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -3952,34 +3970,16 @@ dependencies = [
 ]
 
 [[package]]
-name = "tnt-store"
-version = "0.0.0"
+name = "tntl-store"
+version = "1.0.0"
 dependencies = [
  "hex",
  "serde",
  "serde_json",
  "sha1",
  "thiserror 2.0.21",
- "tnt-model",
+ "tntl-model",
  "zip",
-]
-
-[[package]]
-name = "tntlauncher-desktop"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "rfd",
- "serde",
- "serde_json",
- "tauri",
- "tauri-build",
- "tnt-app",
- "tnt-instance",
- "tnt-launch",
- "tnt-resolve",
- "tnt-source",
- "tnt-status",
 ]
 
 [[package]]

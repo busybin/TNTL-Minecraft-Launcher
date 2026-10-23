@@ -12,9 +12,14 @@ export const LOCALES: Locale[] = ["en", "zh-CN"];
 
 const tables: Record<Locale, Record<string, string>> = { en, "zh-CN": zh };
 
+const LOCALE_KEY = "tntl.locale";
+/** The key used before the rename; read once so the choice survives. */
+const LEGACY_LOCALE_KEY = "tnt.locale";
+
 function stored(): Locale {
   try {
-    return localStorage.getItem("tnt.locale") === "zh-CN" ? "zh-CN" : "en";
+    const saved = localStorage.getItem(LOCALE_KEY) ?? localStorage.getItem(LEGACY_LOCALE_KEY);
+    return saved === "zh-CN" ? "zh-CN" : "en";
   } catch {
     return "en";
   }
@@ -26,7 +31,7 @@ export function setLocale(next: Locale) {
   locale.value = next;
   document.documentElement.lang = next;
   try {
-    localStorage.setItem("tnt.locale", next);
+    localStorage.setItem(LOCALE_KEY, next);
   } catch {
     // Storage can be unavailable; the session still uses `next`.
   }

@@ -410,7 +410,7 @@ onUnmounted(() => {
 
   <div class="shell">
     <aside class="rail">
-      <div class="logo" title="TNT Launcher">
+      <div class="logo" title="TNTL">
         <Icon name="cube" :size="22" />
       </div>
 

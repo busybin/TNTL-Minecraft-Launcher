@@ -1,6 +1,6 @@
 # Network endpoints
 
-All hosts are defined in `tnt-source`. Adding a host requires updating this
+All hosts are defined in `tntl-source`. Adding a host requires updating this
 document and `scripts/check-endpoints.sh`.
 
 ## Policy
@@ -91,7 +91,7 @@ Also forbidden: any time-zone or GeoID based region check, e.g. `the local zone`
 
 CurseForge only answers requests that carry a developer key. The launcher never
 ships one: each user creates a key on `curseforge.com` and pastes it in the
-settings (or exports `TNT_CURSEFORGE_API_KEY`). The key is sent in the
+settings (or exports `TNTL_CURSEFORGE_API_KEY`). The key is sent in the
 `x-api-key` header and is never written to a log. Without a key, CurseForge is
 hidden and Modrinth remains the content source.
 
@@ -100,4 +100,4 @@ distribution. Those files are reported by name instead of being fetched from a
 mirror.
 
 Microsoft device-code sign-in uses the same rule: the client id belongs to the
-user's own Entra app registration (`TNT_MSA_CLIENT_ID` or the settings).
+user's own Entra app registration (`TNTL_MSA_CLIENT_ID` or the settings).

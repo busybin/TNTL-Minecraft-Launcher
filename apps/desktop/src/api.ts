@@ -315,7 +315,7 @@ export type ModProgress =
     }
   | { stage: "skipped"; project: string; title: string; dependency: boolean };
 
-/** Mirrors `tnt_instance::Instance`. */
+/** Mirrors `tntl_instance::Instance`. */
 export interface InstanceConfig {
   name: string;
   version_id: string;
@@ -358,7 +358,7 @@ export interface LauncherSettings {
   curseforge_api_key: string | null;
 }
 
-/** Mirrors `tnt_instance::datapacks::DatapackInfo`. */
+/** Mirrors `tntl_instance::datapacks::DatapackInfo`. */
 export interface DatapackInfo {
   name: string;
   bytes: number;
@@ -378,7 +378,7 @@ export interface Screenshot {
   modified_ms: number | null;
 }
 
-/** Mirrors `tnt_instance::servers::ServerEntry`. */
+/** Mirrors `tntl_instance::servers::ServerEntry`. */
 export interface ServerEntry {
   name: string;
   ip: string;
@@ -409,7 +409,7 @@ export interface ArchiveReport {
   bytes: number;
 }
 
-/** Mirrors `tnt_instance::worlds::WorldInfo`. */
+/** Mirrors `tntl_instance::worlds::WorldInfo`. */
 export interface WorldInfo {
   dir: string;
   name: string;
@@ -421,7 +421,7 @@ export interface WorldInfo {
   size: number;
 }
 
-/** Mirrors `tnt_app::WorldBackup`. */
+/** Mirrors `tntl_app::WorldBackup`. */
 export interface WorldBackup {
   file: string;
   path: string;
