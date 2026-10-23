@@ -2666,12 +2666,21 @@ impl Launcher {
         let (dir, _, filter) = self.local_content(name, kind)?;
         let locals: Vec<(String, SourceEntry)> = entries
             .into_iter()
-            .map(|(base, entry)| {
+            .filter_map(|(base, entry)| {
                 let disabled = format!("{base}.disabled");
-                let file = if dir.join(&disabled).is_file() { disabled } else { base };
-                (file, entry)
+                // A file the user deleted needs no update.
+                if dir.join(&disabled).is_file() {
+                    Some((disabled, entry))
+                } else if dir.join(&base).is_file() {
+                    Some((base, entry))
+                } else {
+                    None
+                }
             })
             .collect();
+        if locals.is_empty() {
+            return Ok(Vec::new());
+        }
         let http = Http::new()?;
         Ok(self.curseforge(&http)?.updates(&locals, &filter, kind)?)
     }
@@ -3830,6 +3839,21 @@ mod tests {
         assert_eq!(loaded.proxy_url.as_deref(), Some("127.0.0.1:8080"));
         tnt_source::set_network_config(tnt_source::NetworkConfig::default());
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn normalizes_content_settings() {
+        let settings = LauncherSettings {
+            curseforge_api_key: Some("  $2a$10$abc  ".to_string()),
+            msa_client_id: Some("   ".to_string()),
+            ..LauncherSettings::default()
+        }
+        .normalized();
+        assert_eq!(settings.curseforge_api_key.as_deref(), Some("$2a$10$abc"));
+        assert!(settings.msa_client_id.is_none());
+        assert_eq!(ContentSource::from_key("CF"), Some(ContentSource::CurseForge));
+        assert_eq!(ContentSource::from_key("modrinth"), Some(ContentSource::Modrinth));
+        assert_eq!(ContentSource::from_key("bogus"), None);
     }
 
     #[test]
