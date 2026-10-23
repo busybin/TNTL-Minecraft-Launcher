@@ -58,7 +58,8 @@ hosts and mojmaps from the Mojang hosts listed above.
 |---|---|
 | `api.modrinth.com`, `cdn.modrinth.com` | Modrinth |
 | `api.modpacks.ch`, `dist.modpacks.ch`, `edge.forgecdn.net` | FTB modpacks (catalogue and pack files) |
-| `api.curseforge.com`, `media.forgecdn.net` | CurseForge |
+| `api.curseforge.com` | CurseForge catalogue, files and download links |
+| `mediafilez.forgecdn.net`, `edge.forgecdn.net` | CurseForge file downloads (the exact host comes from the API) |
 
 ### Runtime and updates
 

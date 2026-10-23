@@ -58,7 +58,7 @@ cd apps && pnpm create tauri-app@latest desktop --template vue-ts --manager pnpm
 ```sh
 cd apps/desktop
 pnpm tauri build --bundles deb,appimage   # Linux
-pnpm tauri build --bundles nsis           # Windows, on Windows only
+pnpm tauri build --bundles nsis           # Windows installer (works cross-compiled too)
 ```
 
 Bundles land in `$CARGO_TARGET_DIR/release/bundle/`. The AppImage is
