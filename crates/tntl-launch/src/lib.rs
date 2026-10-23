@@ -270,9 +270,22 @@ fn pump<R: Read + Send + 'static>(
     sink: Option<LineSink>,
 ) -> JoinHandle<()> {
     std::thread::spawn(move || {
-        let reader = BufReader::new(reader);
-        for line in reader.lines() {
-            let Ok(line) = line else { break };
+        let mut reader = BufReader::new(reader);
+        let mut buffer = Vec::new();
+        loop {
+            buffer.clear();
+            match reader.read_until(b'\n', &mut buffer) {
+                Ok(0) => break,
+                Ok(_) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(_) => break,
+            }
+            while matches!(buffer.last(), Some(b'\n' | b'\r')) {
+                buffer.pop();
+            }
+            // The JVM on Windows writes the console code page, not UTF-8; a
+            // single invalid line must not stop the log pump.
+            let line = String::from_utf8_lossy(&buffer);
             {
                 let mut file = log.lock().unwrap_or_else(|poison| poison.into_inner());
                 let _ = writeln!(file, "{line}");
@@ -443,6 +456,28 @@ mod tests {
         fs::write(&path, "0123456789").unwrap();
         assert_eq!(read_tail(&path, 4), "6789");
         assert_eq!(read_tail(&path, 100), "0123456789");
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn pump_keeps_going_after_invalid_utf8() {
+        let path = std::env::temp_dir().join(format!("tntl-pump-{}", std::process::id()));
+        let log = Arc::new(Mutex::new(File::create(&path).unwrap()));
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let collected = seen.clone();
+        let sink: LineSink = Arc::new(move |line: &str| {
+            collected.lock().unwrap().push(line.to_string());
+        });
+        let input = b"first\n\xff\xfe broken\nlast\n".to_vec();
+        pump(std::io::Cursor::new(input), log, false, false, Some(sink))
+            .join()
+            .unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(text.contains("first"), "{text}");
+        assert!(text.contains("last"), "{text}");
+        let lines = seen.lock().unwrap();
+        assert_eq!(lines.len(), 3);
+        assert_eq!(lines[2], "last");
         let _ = fs::remove_file(path);
     }
 }

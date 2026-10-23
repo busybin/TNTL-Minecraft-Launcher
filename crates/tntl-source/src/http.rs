@@ -54,6 +54,7 @@ pub struct DownloadRequest {
     pub url: String,
     pub dest: PathBuf,
     pub sha1: Option<String>,
+    pub sha512: Option<String>,
     pub size: Option<u64>,
 }
 
@@ -63,6 +64,7 @@ impl DownloadRequest {
             url: url.into(),
             dest: dest.into(),
             sha1: None,
+            sha512: None,
             size: None,
         }
     }
@@ -72,13 +74,27 @@ impl DownloadRequest {
         self
     }
 
+    /// Used when the index publishes no SHA-1.
+    pub fn with_sha512(mut self, sha512: impl Into<String>) -> Self {
+        self.sha512 = Some(sha512.into());
+        self
+    }
+
     pub fn with_size(mut self, size: u64) -> Self {
         self.size = Some(size);
         self
     }
 
     fn is_valid(&self) -> bool {
-        matches!(verify_file(&self.dest, self.sha1.as_deref(), self.size), Verify::Ok)
+        if !matches!(verify_file(&self.dest, self.sha1.as_deref(), self.size), Verify::Ok) {
+            return false;
+        }
+        match &self.sha512 {
+            Some(expected) if self.sha1.is_none() => {
+                tntl_store::sha512_file(&self.dest).is_ok_and(|actual| actual.eq_ignore_ascii_case(expected))
+            }
+            _ => true,
+        }
     }
 }
 
@@ -154,10 +170,16 @@ impl Http {
                     if status.is_success() {
                         let mut body = Vec::new();
                         let mut limited = response.take(limit as u64 + 1);
-                        limited.read_to_end(&mut body).map_err(|error| SourceError::Io {
-                            path: PathBuf::from(url),
-                            source: error,
-                        })?;
+                        // A connection can die after the headers; retry that
+                        // just like a failed connect instead of failing the
+                        // whole install.
+                        if let Err(error) = limited.read_to_end(&mut body) {
+                            last_error = Some(SourceError::Body(error.to_string()));
+                            continue;
+                        }
+                        if body.len() > limit {
+                            return Err(SourceError::Body(format!("{url} is larger than {limit} bytes")));
+                        }
                         return Ok(body);
                     }
                     if retryable(status.as_u16()) {
@@ -207,6 +229,17 @@ impl Http {
             }
             match self.fetch_to_file(&request.url, &temp, progress) {
                 Ok(()) => {
+                    if let Some(size) = request.size {
+                        let actual = fs::metadata(&temp).map(|meta| meta.len()).unwrap_or_default();
+                        if actual != size {
+                            let _ = fs::remove_file(&temp);
+                            last_error = Some(SourceError::Body(format!(
+                                "{} ended at {actual} bytes, expected {size}",
+                                request.url
+                            )));
+                            continue;
+                        }
+                    }
                     let actual = tntl_store::sha1_file(&temp).map_err(|error| io_error(&temp, error))?;
                     if let Some(expected) = &request.sha1
                         && !actual.eq_ignore_ascii_case(expected)
@@ -217,6 +250,19 @@ impl Http {
                             expected: expected.clone(),
                             actual,
                         });
+                    }
+                    if request.sha1.is_none()
+                        && let Some(expected) = &request.sha512
+                    {
+                        let actual = tntl_store::sha512_file(&temp).map_err(|error| io_error(&temp, error))?;
+                        if !actual.eq_ignore_ascii_case(expected) {
+                            let _ = fs::remove_file(&temp);
+                            return Err(SourceError::Hash {
+                                path: request.dest.clone(),
+                                expected: expected.clone(),
+                                actual,
+                            });
+                        }
                     }
                     fs::rename(&temp, &request.dest).map_err(|error| io_error(&request.dest, error))?;
                     return Ok(DownloadOutcome::Downloaded);

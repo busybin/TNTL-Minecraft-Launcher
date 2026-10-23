@@ -66,7 +66,11 @@ onMounted(async () => {
 
 onBeforeUnmount(() => unlisten?.());
 
+let requestId = 0;
+
 async function search(more: boolean) {
+  if (more && (searching.value || loadingMore.value)) return;
+  const serial = more ? requestId : ++requestId;
   const offset = more ? hits.value.length : 0;
   if (more) {
     loadingMore.value = true;
@@ -85,21 +89,26 @@ async function search(more: boolean) {
       20,
       offset,
     );
+    // A filter change while this request was in flight starts a new search;
+    // never append a page from the old query onto the new one.
+    if (serial !== requestId) return;
     game.value = page.game_version;
     loader.value = page.loader;
     total.value = page.total_hits;
     hits.value = more ? [...hits.value, ...page.hits] : page.hits;
     loaded.value = true;
   } catch (cause) {
-    error.value = String(cause);
+    if (serial === requestId) error.value = String(cause);
   } finally {
-    searching.value = false;
-    loadingMore.value = false;
+    if (serial === requestId) {
+      searching.value = false;
+      loadingMore.value = false;
+    }
   }
 }
 
 function pickKind(next: ProjectKind) {
-  if (kind.value === next) return;
+  if (kind.value === next || searching.value || loadingMore.value) return;
   kind.value = next;
   hits.value = [];
   total.value = 0;
@@ -107,7 +116,7 @@ function pickKind(next: ProjectKind) {
 }
 
 function pickSource(next: ContentSource) {
-  if (source.value === next || searching.value) return;
+  if (source.value === next || searching.value || loadingMore.value) return;
   source.value = next;
   hits.value = [];
   total.value = 0;
@@ -116,7 +125,7 @@ function pickSource(next: ContentSource) {
 }
 
 function pickVersion(next: string) {
-  if (version.value === next || searching.value) return;
+  if (version.value === next || searching.value || loadingMore.value) return;
   version.value = next;
   hits.value = [];
   total.value = 0;
@@ -124,7 +133,7 @@ function pickVersion(next: string) {
 }
 
 function pickSort(next: SearchIndex) {
-  if (sort.value === next || searching.value) return;
+  if (sort.value === next || searching.value || loadingMore.value) return;
   sort.value = next;
   hits.value = [];
   total.value = 0;

@@ -5,7 +5,6 @@ import {
   events,
   formatBytes,
   formatSpeed,
-  type InstallEvent,
   type LoaderKind,
   type LoaderView,
   type UnlistenFn,
@@ -14,10 +13,9 @@ import {
 import Icon from "../components/Icon.vue";
 import { t } from "../i18n";
 import { maybePromptJava } from "../javaPrompt";
-import { useTransfer } from "../progress";
+import { installSpeed as speed, installState, resetInstallTransfer } from "../installState";
 
 const props = defineProps<{ installed: string[] }>();
-const emit = defineEmits<{ installed: []; console: [name: string] }>();
 
 const versions = ref<VersionView[]>([]);
 const loading = ref(false);
@@ -28,12 +26,7 @@ const channel = ref<"release" | "snapshot" | "all">("release");
 const selected = ref<string | null>(null);
 const instanceName = ref("");
 const withAssets = ref(true);
-const installing = ref(false);
-const stage = ref<InstallEvent | null>(null);
-const progress = ref(0);
-const { speed, track, reset: resetTransfer } = useTransfer();
-const result = ref<string | null>(null);
-const installError = ref<string | null>(null);
+const { installing, stage, progress, result, installError } = installState;
 
 const loaderKind = ref<"vanilla" | LoaderKind>("vanilla");
 const loaderVersions = ref<LoaderView[]>([]);
@@ -127,12 +120,14 @@ const stageLabel = computed(() => {
 async function load() {
   loading.value = true;
   loadError.value = null;
+  const requested = channel.value;
   try {
-    versions.value = await api.listVersions(channel.value);
+    const list = await api.listVersions(requested);
+    if (requested === channel.value) versions.value = list;
   } catch (cause) {
-    loadError.value = String(cause);
+    if (requested === channel.value) loadError.value = String(cause);
   } finally {
-    loading.value = false;
+    if (requested === channel.value) loading.value = false;
   }
 }
 
@@ -173,12 +168,12 @@ async function start() {
 
 onMounted(async () => {
   await load();
-  for (const listen of [
-    () =>
-      events.onInstallStart((payload) => {
+  try {
+    unlisteners.push(
+      await events.onInstallStart((payload) => {
         stage.value = null;
         progress.value = 0;
-        resetTransfer();
+        resetInstallTransfer();
         result.value = null;
         installError.value = null;
         installing.value = true;
@@ -186,39 +181,9 @@ onMounted(async () => {
           instanceName.value =
             payload.instance ?? (payload.loader ? `${payload.version}-${payload.loader}` : payload.version);
       }),
-    () =>
-      events.onInstallProgress((event) => {
-        stage.value = event;
-        const total = event.bytes_total && event.bytes_total > 0 ? event.bytes_total : event.total;
-        const done = event.bytes_total && event.bytes_total > 0 ? event.bytes : event.done;
-        track(done, total || null);
-        if (total > 0) progress.value = Math.min(100, (done / total) * 100);
-      }),
-    () =>
-      events.onInstallDone((done) => {
-        installing.value = false;
-        progress.value = 100;
-        result.value = t("install.done", {
-          version: done.version,
-          files: done.downloaded,
-          bytes: formatBytes(done.bytes),
-          skipped: done.skipped,
-        });
-        selected.value = null;
-        emit("installed");
-        load();
-      }),
-    () =>
-      events.onInstallFailed((error) => {
-        installing.value = false;
-        installError.value = error;
-      }),
-  ]) {
-    try {
-      unlisteners.push(await listen());
-    } catch (cause) {
-      installError.value = String(cause);
-    }
+    );
+  } catch (cause) {
+    installError.value = String(cause);
   }
 });
 

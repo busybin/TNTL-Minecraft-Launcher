@@ -3,7 +3,7 @@
  * 3D player model built from CSS-transformed planes. Every face is one div
  * showing the matching region of the skin PNG, so no WebGL is involved.
  */
-import { onMounted, onUnmounted, ref } from "vue";
+import { onMounted, onUnmounted, ref, watch } from "vue";
 
 const props = defineProps<{
   skin: string | null;
@@ -217,6 +217,15 @@ onMounted(() => {
   render();
   frame = requestAnimationFrame(tick);
 });
+
+// Wide and slim arms have different geometry; the texture alone cannot fix it.
+watch(
+  () => props.model,
+  () => {
+    build();
+    render();
+  },
+);
 
 onUnmounted(() => cancelAnimationFrame(frame));
 

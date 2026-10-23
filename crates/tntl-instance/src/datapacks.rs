@@ -182,8 +182,11 @@ pub fn add(game_dir: &Path, world: &str, source: &Path) -> Result<DatapackInfo, 
     check_name(&name)?;
     let dir = active_dir(game_dir, world);
     fs::create_dir_all(&dir).map_err(|error| io_error(&dir, error))?;
+    let disabled = disabled_dir(game_dir, world);
+    let taken =
+        |candidate: &Path| candidate.exists() || candidate.file_name().is_some_and(|name| disabled.join(name).exists());
     let mut target = dir.join(&name);
-    if target.exists() {
+    if taken(&target) {
         let (stem, extension) = match name.rsplit_once('.') {
             Some((stem, extension)) => (stem.to_string(), format!(".{extension}")),
             None => (name.clone(), String::new()),
@@ -191,7 +194,7 @@ pub fn add(game_dir: &Path, world: &str, source: &Path) -> Result<DatapackInfo, 
         let mut index = 2;
         loop {
             let candidate = dir.join(format!("{stem} ({index}){extension}"));
-            if !candidate.exists() {
+            if !taken(&candidate) {
                 target = candidate;
                 break;
             }
@@ -224,6 +227,8 @@ fn copy_dir(source: &Path, target: &Path) -> Result<(), DatapackError> {
 pub fn delete(game_dir: &Path, world: &str, name: &str) -> Result<(), DatapackError> {
     check_world(game_dir, world)?;
     check_name(name)?;
+    let mut removed = false;
+    // Older builds could leave a copy in both stores; remove both.
     for path in [
         active_dir(game_dir, world).join(name),
         disabled_dir(game_dir, world).join(name),
@@ -236,12 +241,16 @@ pub fn delete(game_dir: &Path, world: &str, name: &str) -> Result<(), DatapackEr
         } else {
             fs::remove_file(&path).map_err(|error| io_error(&path, error))?;
         }
-        return Ok(());
+        removed = true;
     }
-    Err(DatapackError::Missing {
-        name: name.to_string(),
-        world: world.to_string(),
-    })
+    if removed {
+        Ok(())
+    } else {
+        Err(DatapackError::Missing {
+            name: name.to_string(),
+            world: world.to_string(),
+        })
+    }
 }
 
 #[cfg(test)]
@@ -277,6 +286,19 @@ mod tests {
         fs::write(&pack, b"zip").unwrap();
         add(&game_dir, "demo", &pack).unwrap();
         assert_eq!(add(&game_dir, "demo", &pack).unwrap().name, "pack (2).zip");
+    }
+
+    #[test]
+    fn does_not_shadow_a_disabled_copy() {
+        let game_dir = world("shadow");
+        let pack = game_dir.join("pack.zip");
+        fs::write(&pack, b"zip").unwrap();
+        add(&game_dir, "demo", &pack).unwrap();
+        set_enabled(&game_dir, "demo", "pack.zip", false).unwrap();
+        assert_eq!(add(&game_dir, "demo", &pack).unwrap().name, "pack (2).zip");
+        let packs = list(&game_dir, "demo").unwrap();
+        assert_eq!(packs.len(), 2);
+        assert_eq!(packs.iter().filter(|pack| pack.enabled).count(), 1);
     }
 
     #[test]

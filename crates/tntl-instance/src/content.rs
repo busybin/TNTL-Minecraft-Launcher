@@ -187,7 +187,12 @@ pub const SKIN_PACK: &str = "tntl-skin.zip";
 /// Write `png` over the default player skin through a resource pack and switch
 /// it on. Offline accounts have no Mojang-signed skin, so this is the only way
 /// their own skin shows up in single-player.
-pub fn apply_default_skin(game_dir: &Path, png: &[u8], _slim: bool) -> Result<PathBuf, ContentError> {
+pub fn apply_default_skin(
+    game_dir: &Path,
+    game_version: &str,
+    png: &[u8],
+    _slim: bool,
+) -> Result<PathBuf, ContentError> {
     let dir = game_dir.join("resourcepacks");
     fs::create_dir_all(&dir).map_err(|error| io_error(&dir, error))?;
     let path = dir.join(SKIN_PACK);
@@ -196,7 +201,12 @@ pub fn apply_default_skin(game_dir: &Path, png: &[u8], _slim: bool) -> Result<Pa
     let mut zip = zip::ZipWriter::new(std::io::BufWriter::new(file));
     let options = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
     use std::io::Write;
-    let meta = r#"{"pack":{"pack_format":15,"supported_formats":{"min_inclusive":15,"max_inclusive":99},"description":"Launcher skin"}}"#;
+    // `supported_formats` only exists from 1.20.2; older versions compare
+    // `pack_format` directly, so it has to match the game.
+    let meta = format!(
+        r#"{{"pack":{{"pack_format":{},"supported_formats":{{"min_inclusive":15,"max_inclusive":99}},"description":"Launcher skin"}}}}"#,
+        pack_format(game_version)
+    );
     zip.start_file("pack.mcmeta", options)
         .map_err(|error| ContentError::Zip(error.to_string()))?;
     zip.write_all(meta.as_bytes())
@@ -222,6 +232,33 @@ pub fn apply_default_skin(game_dir: &Path, png: &[u8], _slim: bool) -> Result<Pa
     fs::rename(&temporary, &path).map_err(|error| io_error(&path, error))?;
     set_resource_pack(game_dir, SKIN_PACK, true)?;
     Ok(path)
+}
+
+/// Resource pack format for a game version. From 1.20.2 the `supported_formats`
+/// range is honoured, so 15 covers everything newer.
+fn pack_format(game_version: &str) -> u32 {
+    let mut parts = game_version.trim().split('.');
+    let (Some(major), Some(minor)) = (
+        parts.next().and_then(|part| part.parse::<u32>().ok()),
+        parts.next().and_then(|part| part.parse::<u32>().ok()),
+    ) else {
+        return 15;
+    };
+    let patch = parts.next().and_then(|part| part.parse::<u32>().ok()).unwrap_or(0);
+    match (major, minor, patch) {
+        (1, 0..=8, _) => 1,
+        (1, 9..=10, _) => 2,
+        (1, 11..=12, _) => 3,
+        (1, 13..=14, _) => 4,
+        (1, 15, _) | (1, 16, 0..=1) => 5,
+        (1, 16, _) => 6,
+        (1, 17, _) => 7,
+        (1, 18, _) => 8,
+        (1, 19, 0..=2) => 9,
+        (1, 19, 3) => 12,
+        (1, 19, _) => 13,
+        _ => 15,
+    }
 }
 
 /// Drop the generated skin pack again. A no-op when it was never written.
@@ -450,5 +487,20 @@ mod tests {
         let dir = temp_dir("missing");
         assert!(list(&dir.join("resourcepacks")).unwrap().is_empty());
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn skin_pack_format_follows_the_game_version() {
+        assert_eq!(pack_format("1.8.9"), 1);
+        assert_eq!(pack_format("1.12.2"), 3);
+        assert_eq!(pack_format("1.16.1"), 5);
+        assert_eq!(pack_format("1.16.5"), 6);
+        assert_eq!(pack_format("1.18.2"), 8);
+        assert_eq!(pack_format("1.19.2"), 9);
+        assert_eq!(pack_format("1.19.3"), 12);
+        assert_eq!(pack_format("1.19.4"), 13);
+        assert_eq!(pack_format("1.20.1"), 15);
+        assert_eq!(pack_format("1.21.4"), 15);
+        assert_eq!(pack_format("2.0"), 15);
     }
 }

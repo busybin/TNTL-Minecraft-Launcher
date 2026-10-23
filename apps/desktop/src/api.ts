@@ -143,6 +143,12 @@ export interface DeviceCode {
   message: string;
 }
 
+/** Mirrors `tntl_app::MsaPoll`. */
+export type MsaPoll =
+  | { status: "pending" }
+  | { status: "slow_down" }
+  | { status: "signed_in"; account: AccountView };
+
 export interface PackSummary {
   project_id: string;
   slug: string;
@@ -541,7 +547,7 @@ export const api = {
   launcherSettings: () => invoke<LauncherSettings>("launcher_settings"),
   saveLauncherSettings: (settings: LauncherSettings) =>
     invoke<LauncherSettings>("save_launcher_settings", { settings }),
-  setInstanceIcon: (name: string, path: string) => invoke<void>("set_instance_icon", { name, path }),
+  setInstanceIcon: (name: string, path: string) => invoke<string>("set_instance_icon", { name, path }),
   clearInstanceIcon: (name: string) => invoke<void>("clear_instance_icon", { name }),
   instanceIcon: (name: string) => invoke<ArrayBuffer>("instance_icon", { name }),
   exportArchive: (name: string, path: string) =>
@@ -660,8 +666,7 @@ export const api = {
     invoke<AccountView>("set_account_cape", { id, cape }),
   refreshAccount: (id: string) => invoke<AccountView>("refresh_account", { id }),
   startMsaLogin: () => invoke<DeviceCode>("start_msa_login"),
-  pollMsaLogin: (deviceCode: string) =>
-    invoke<AccountView | null>("poll_msa_login", { deviceCode }),
+  pollMsaLogin: (deviceCode: string) => invoke<MsaPoll>("poll_msa_login", { deviceCode }),
   serverStatus: (host: string, port: number) =>
     invoke<ServerStatus>("server_status", { host, port }),
   javaOffers: () => invoke<JavaOffer[]>("java_offers"),

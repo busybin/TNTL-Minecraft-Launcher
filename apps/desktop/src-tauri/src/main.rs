@@ -354,6 +354,7 @@ fn load_instance(state: State<'_, AppState>, name: String) -> Result<Instance, S
 
 #[tauri::command]
 fn delete_instance(state: State<'_, AppState>, name: String) -> Result<(), String> {
+    ensure_stopped(&state, &name)?;
     state_launcher(&state).delete_instance(&name).map_err(message)
 }
 
@@ -909,7 +910,7 @@ fn save_launcher_settings(
 }
 
 #[tauri::command]
-async fn set_instance_icon(state: State<'_, AppState>, name: String, path: String) -> Result<(), String> {
+async fn set_instance_icon(state: State<'_, AppState>, name: String, path: String) -> Result<String, String> {
     let launcher = state_launcher(&state);
     tauri::async_runtime::spawn_blocking(move || {
         launcher
@@ -1233,7 +1234,7 @@ async fn start_msa_login(state: State<'_, AppState>) -> Result<tntl_app::DeviceC
 async fn poll_msa_login(
     state: State<'_, AppState>,
     device_code: String,
-) -> Result<Option<tntl_app::AccountView>, String> {
+) -> Result<tntl_app::MsaPoll, String> {
     let launcher = state_launcher(&state);
     tauri::async_runtime::spawn_blocking(move || launcher.poll_msa_login(&device_code).map_err(message))
         .await

@@ -200,7 +200,7 @@ interface PingState {
   loading: boolean;
 }
 
-const pings = ref<Record<number, PingState>>({});
+const pings = ref<Record<string, PingState>>({});
 const crashes = ref<CrashReport[]>([]);
 const crashFile = ref<string | null>(null);
 const crashText = ref<string | null>(null);
@@ -446,8 +446,9 @@ async function chooseIcon() {
   const path = await api.pickFile(t("editor.iconPicker"), ["png", "jpg", "jpeg", "webp", "gif"]);
   if (!path) return;
   try {
-    await api.setInstanceIcon(config.value?.name ?? props.name, path);
-    config.value = await api.loadInstance(config.value?.name ?? props.name);
+    // Do not reload the whole config here: it would throw away unsaved edits.
+    const icon = await api.setInstanceIcon(config.value?.name ?? props.name, path);
+    if (config.value) config.value.icon = icon;
     await loadIcon();
   } catch (cause) {
     error.value = String(cause);
@@ -467,6 +468,7 @@ async function clearIcon() {
 async function reloadServers() {
   try {
     servers.value = (await api.listServers(config.value?.name ?? props.name)).map((entry) => ({ ...entry }));
+    pings.value = {};
   } catch (cause) {
     error.value = String(cause);
   }
@@ -507,23 +509,29 @@ function splitAddress(text: string): { host: string; port: number } {
   return { host: value, port: 25565 };
 }
 
-async function pingServer(index: number) {
-  const entry = servers.value[index];
-  if (!entry || !entry.ip.trim()) return;
-  const { host, port } = splitAddress(entry.ip);
-  pings.value = { ...pings.value, [index]: { status: null, error: null, loading: true } };
+function pingOf(server: ServerEntry): PingState | undefined {
+  return pings.value[server.ip.trim()];
+}
+
+async function pingServer(server: ServerEntry) {
+  if (!server.ip.trim()) return;
+  // Results belong to the address, not the row: deleting or editing a row must
+  // not move another server's answer onto it.
+  const key = server.ip.trim();
+  const { host, port } = splitAddress(server.ip);
+  pings.value = { ...pings.value, [key]: { status: null, error: null, loading: true } };
   try {
     const status = await api.serverStatus(host, port);
-    pings.value = { ...pings.value, [index]: { status, error: null, loading: false } };
+    pings.value = { ...pings.value, [key]: { status, error: null, loading: false } };
   } catch (cause) {
-    pings.value = { ...pings.value, [index]: { status: null, error: String(cause), loading: false } };
+    pings.value = { ...pings.value, [key]: { status: null, error: String(cause), loading: false } };
   }
 }
 
 function pingAll() {
-  servers.value.forEach((entry, index) => {
-    if (entry.ip.trim()) void pingServer(index);
-  });
+  for (const entry of servers.value) {
+    if (entry.ip.trim()) void pingServer(entry);
+  }
 }
 
 async function reloadMedia() {
@@ -1201,7 +1209,7 @@ async function applyPackUpdate(target: PackTarget) {
     bundleStatus.value = t("editor.packUpdated", { version: report.version_number });
     packUpdate.value = null;
     config.value = await api.loadInstance(props.name);
-    await Promise.all([reloadMods(), reloadContent()]);
+    await Promise.all([reloadMods(), reloadContent(), reloadLoader()]);
     emit("saved", config.value.name);
   } catch (cause) {
     const message = String(cause);
@@ -1629,22 +1637,22 @@ async function save() {
                 <input v-model="server.name" :placeholder="t('editor.serverName')" spellcheck="false" />
                 <input v-model="server.ip" class="mono" :placeholder="t('editor.serverAddress')" spellcheck="false" />
                 <div class="server-ping">
-                  <button class="ghost small" :disabled="pings[index]?.loading" @click="pingServer(index)">
-                    {{ pings[index]?.loading ? t("editor.pinging") : t("editor.ping") }}
+                  <button class="ghost small" :disabled="pingOf(server)?.loading" @click="pingServer(server)">
+                    {{ pingOf(server)?.loading ? t("editor.pinging") : t("editor.ping") }}
                   </button>
                   <img
-                    v-if="pings[index]?.status?.icon"
-                    :src="pings[index]?.status?.icon ?? undefined"
+                    v-if="pingOf(server)?.status?.icon"
+                    :src="pingOf(server)?.status?.icon ?? undefined"
                     alt=""
                     class="server-icon"
                   />
-                  <span v-if="pings[index]?.status" class="mono server-answer">
-                    {{ pings[index]?.status?.motd || t("editor.noMotd") }} ·
-                    {{ pings[index]?.status?.online }}/{{ pings[index]?.status?.max }} ·
-                    {{ pings[index]?.status?.latency_ms }} ms
-                    <template v-if="pings[index]?.status?.version"> · {{ pings[index]?.status?.version }}</template>
+                  <span v-if="pingOf(server)?.status" class="mono server-answer">
+                    {{ pingOf(server)?.status?.motd || t("editor.noMotd") }} ·
+                    {{ pingOf(server)?.status?.online }}/{{ pingOf(server)?.status?.max }} ·
+                    {{ pingOf(server)?.status?.latency_ms }} ms
+                    <template v-if="pingOf(server)?.status?.version"> · {{ pingOf(server)?.status?.version }}</template>
                   </span>
-                  <span v-else-if="pings[index]?.error" class="server-error">{{ pings[index]?.error }}</span>
+                  <span v-else-if="pingOf(server)?.error" class="server-error">{{ pingOf(server)?.error }}</span>
                 </div>
               </div>
               <button class="icon danger" :title="t('editor.removeServer')" @click="servers.splice(index, 1)">

@@ -155,6 +155,18 @@ pub struct AccountsResponse {
     pub client_id: bool,
 }
 
+/// Result of one device-code poll.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum MsaPoll {
+    Pending,
+    /// Microsoft asked the client to poll less often.
+    SlowDown,
+    SignedIn {
+        account: AccountView,
+    },
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MissingDepsReport {
     pub installed: Vec<InstalledMod>,
@@ -578,8 +590,8 @@ impl Launcher {
     pub fn update_account(&self, id: &str, skin_model: Option<&str>, apply_skin: Option<bool>) -> Result<AccountView> {
         let mut store = AccountStore::load(&self.root)?;
         let account = store.get_mut(id).with_context(|| format!("no account {id}"))?;
-        if let Some(model) = skin_model.and_then(SkinModel::from_key) {
-            account.skin_model = model;
+        if let Some(model) = skin_model {
+            account.skin_model = SkinModel::from_key(model).with_context(|| format!("unknown skin model {model}"))?;
         }
         if let Some(apply) = apply_skin {
             account.apply_skin = apply;
@@ -593,8 +605,8 @@ impl Launcher {
         validate_skin(png)?;
         let mut store = AccountStore::load(&self.root)?;
         let mut account = store.get(id).cloned().with_context(|| format!("no account {id}"))?;
-        if let Some(model) = skin_model.and_then(SkinModel::from_key) {
-            account.skin_model = model;
+        if let Some(model) = skin_model {
+            account.skin_model = SkinModel::from_key(model).with_context(|| format!("unknown skin model {model}"))?;
         }
         if account.is_microsoft() {
             let session = self.refresh_msa(&mut store, id)?;
@@ -675,19 +687,20 @@ impl Launcher {
         Ok(tntl_auth::request_device_code(&client)?)
     }
 
-    /// `None` while the user has not finished; the new account otherwise.
-    pub fn poll_msa_login(&self, device_code: &str) -> Result<Option<AccountView>> {
+    /// `Pending` while the user has not finished; the new account otherwise.
+    pub fn poll_msa_login(&self, device_code: &str) -> Result<MsaPoll> {
         self.poll_msa_login_with(None, device_code)
     }
 
-    pub fn poll_msa_login_with(&self, client_id: Option<&str>, device_code: &str) -> Result<Option<AccountView>> {
+    pub fn poll_msa_login_with(&self, client_id: Option<&str>, device_code: &str) -> Result<MsaPoll> {
         let client = client_id
             .map(|id| id.trim().to_string())
             .filter(|id| !id.is_empty())
             .or_else(|| self.msa_client_id())
             .context("Microsoft sign-in needs a client ID; add one in Settings")?;
         let session = match tntl_auth::poll_device_code(&client, device_code)? {
-            tntl_auth::DevicePoll::Pending | tntl_auth::DevicePoll::SlowDown => return Ok(None),
+            tntl_auth::DevicePoll::Pending => return Ok(MsaPoll::Pending),
+            tntl_auth::DevicePoll::SlowDown => return Ok(MsaPoll::SlowDown),
             tntl_auth::DevicePoll::Done(session) => *session,
         };
         let mut account = StoredAccount {
@@ -705,7 +718,9 @@ impl Launcher {
         let id = store.upsert(account)?;
         store.set_current(&id)?;
         self.cache_profile_images(&id, &session.profile);
-        Ok(Some(self.view_of(&id)?))
+        Ok(MsaPoll::SignedIn {
+            account: self.view_of(&id)?,
+        })
     }
 
     /// Fresh Minecraft session for a Microsoft account, stored back on disk.
@@ -793,9 +808,12 @@ impl Launcher {
         let account = account.expect("checked above");
         match read_skin(&self.root, &account.id) {
             Some(png) => {
-                if let Err(error) =
-                    tntl_instance::content::apply_default_skin(&game_dir, &png, account.skin_model == SkinModel::Slim)
-                {
+                if let Err(error) = tntl_instance::content::apply_default_skin(
+                    &game_dir,
+                    &instance.version_id,
+                    &png,
+                    account.skin_model == SkinModel::Slim,
+                ) {
                     eprintln!("cannot apply the offline skin: {error}");
                 }
             }
@@ -924,10 +942,18 @@ impl Launcher {
         }
         let _report = self.install(&request, version_progress)?;
 
-        let instance = self.load_instance(&name)?;
+        let mut instance = self.load_instance(&name)?;
         let instance_dir = self.instance_dir(&name)?;
         let game_dir = instance.game_dir(&instance_dir);
         let files = ftb.install(&version, &game_dir, self.settings().concurrency, pack_progress)?;
+        // Large FTB packs rarely fit in the 4 GiB default.
+        if let Some(recommended) = version.recommended_memory_mb {
+            let recommended = recommended.clamp(1024, 65_536);
+            if recommended > instance.max_memory_mb {
+                instance.max_memory_mb = recommended;
+                self.save_instance(&instance)?;
+            }
+        }
         let source = FtbSource {
             pack_id,
             pack_name: pack.name.clone(),
@@ -959,6 +985,11 @@ impl Launcher {
     /// Add one finished game run to the instance's play time.
     pub fn record_playtime(&self, name: &str, duration_ms: u128) -> Result<()> {
         let dir = self.instance_dir(name)?;
+        // The instance may have been deleted while the game was running; do not
+        // resurrect a directory that no longer exists.
+        if !dir.join(tntl_instance::INSTANCE_FILE).exists() {
+            return Ok(());
+        }
         tntl_instance::playtime::Playtime::record(&dir, duration_ms)?;
         Ok(())
     }
@@ -1029,11 +1060,24 @@ impl Launcher {
     /// Launcher-wide settings; missing or broken files fall back to defaults.
     pub fn settings(&self) -> LauncherSettings {
         let path = self.root.join(SETTINGS_FILE);
-        fs::read(&path)
-            .ok()
-            .and_then(|bytes| serde_json::from_slice::<LauncherSettings>(&bytes).ok())
-            .unwrap_or_default()
-            .normalized()
+        let Ok(bytes) = fs::read(&path) else {
+            return LauncherSettings::default().normalized();
+        };
+        match serde_json::from_slice::<LauncherSettings>(&bytes) {
+            Ok(settings) => settings.normalized(),
+            Err(error) => {
+                // Keep the old file: it may still hold the Microsoft client id
+                // and the CurseForge key, which cannot be regenerated.
+                let stamp = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|duration| duration.as_secs())
+                    .unwrap_or_default();
+                let backup = path.with_extension(format!("broken-{stamp}"));
+                eprintln!("cannot read {}: {error}; keeping {}", path.display(), backup.display());
+                let _ = fs::rename(&path, &backup);
+                LauncherSettings::default().normalized()
+            }
+        }
     }
 
     pub fn save_settings(&self, settings: &LauncherSettings) -> Result<LauncherSettings> {
@@ -1044,7 +1088,7 @@ impl Launcher {
     }
 
     /// Copy an image into the instance directory and use it as the icon.
-    pub fn set_instance_icon(&self, name: &str, source: &Path) -> Result<()> {
+    pub fn set_instance_icon(&self, name: &str, source: &Path) -> Result<String> {
         const MAX_ICON: u64 = 4 * 1024 * 1024;
         const ICON_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "webp", "gif"];
         let mut instance = self.load_instance(name)?;
@@ -1067,9 +1111,9 @@ impl Launcher {
         for other in ICON_EXTENSIONS.iter().filter(|other| **other != extension) {
             let _ = fs::remove_file(dir.join(format!("icon.{other}")));
         }
-        instance.icon = Some(PathBuf::from(file));
+        instance.icon = Some(PathBuf::from(&file));
         instance.save(&dir)?;
-        Ok(())
+        Ok(file)
     }
 
     pub fn clear_instance_icon(&self, name: &str) -> Result<()> {
@@ -1110,6 +1154,10 @@ impl Launcher {
         let dir = tntl_instance::archive::import(archive, &self.instances_dir(), name)?;
         let mut instance = Instance::load(&dir)?;
         instance.name = name.to_string();
+        // Archives are portable: absolute paths from the exporting machine must
+        // not leak into the restored instance.
+        instance.root = None;
+        instance.game_dir = None;
         instance.save(&dir)?;
         Ok(instance)
     }
@@ -1299,14 +1347,20 @@ impl Launcher {
             concurrency: self.settings().concurrency,
             verify_assets: false,
         };
-        Installer::new(&http, instance.layout(&self.root), Environment::current())
-            .install(&game, &options, progress)?;
+        let result = (|| -> Result<Instance> {
+            Installer::new(&http, instance.layout(&self.root), Environment::current())
+                .install(&game, &options, progress)?;
 
-        if let Some((kind, build)) = detected.and_then(|found| found.loader) {
-            self.install_loader(&instance_name, kind, build.as_deref(), progress)?;
-            return self.load_instance(&instance_name);
+            if let Some((kind, build)) = detected.and_then(|found| found.loader) {
+                self.install_loader(&instance_name, kind, build.as_deref(), progress)?;
+                return self.load_instance(&instance_name);
+            }
+            Ok(instance)
+        })();
+        if result.is_err() {
+            let _ = fs::remove_dir_all(&dir);
         }
-        Ok(instance)
+        result
     }
 
     /// Import a Prism Launcher or MultiMC instance: copy its game directory,
@@ -1372,25 +1426,31 @@ impl Launcher {
         }
         self.install(&request, progress)?;
 
-        let game_source = if source.join(".minecraft").is_dir() {
-            source.join(".minecraft")
-        } else {
-            source.join("minecraft")
-        };
-        let mut instance = self.load_instance(&instance_name)?;
-        let game_dir = instance.game_dir(&dir);
-        if game_source.is_dir() && game_source != game_dir {
-            copy_game_dir(&game_source, &game_dir)?;
+        let result = (|| -> Result<Instance> {
+            let game_source = if source.join(".minecraft").is_dir() {
+                source.join(".minecraft")
+            } else {
+                source.join("minecraft")
+            };
+            let mut instance = self.load_instance(&instance_name)?;
+            let game_dir = instance.game_dir(&dir);
+            if game_source.is_dir() && game_source != game_dir {
+                copy_game_dir(&game_source, &game_dir)?;
+            }
+            if let Some(memory) = settings.max_memory_mb {
+                instance.max_memory_mb = memory;
+            }
+            if !settings.notes.trim().is_empty() {
+                instance.notes = settings.notes;
+            }
+            instance.group = Some("Imported".to_string());
+            self.save_instance(&instance)?;
+            Ok(instance)
+        })();
+        if result.is_err() {
+            let _ = fs::remove_dir_all(&dir);
         }
-        if let Some(memory) = settings.max_memory_mb {
-            instance.max_memory_mb = memory;
-        }
-        if !settings.notes.trim().is_empty() {
-            instance.notes = settings.notes;
-        }
-        instance.group = Some("Imported".to_string());
-        self.save_instance(&instance)?;
-        Ok(instance)
+        result
     }
 
     /// Read `id` and its `inheritsFrom` chain from disk.
@@ -1485,10 +1545,16 @@ impl Launcher {
             let game = environment_from_chain(&instance.version_id, &chain).game_version;
             options.quick_play = supports_quick_play(&game);
         }
+        let mut env = Environment::current();
+        if instance.width.is_some() || instance.height.is_some() {
+            // The `--width/--height` arguments in modern version JSON are gated
+            // on this feature; without it the requested window size is ignored.
+            env = env.with_feature("has_custom_resolution", true);
+        }
         let input = ResolveInput {
             chain,
             roots: layout,
-            env: Environment::current(),
+            env,
             account,
             options,
             verify,
@@ -1785,21 +1851,30 @@ impl Launcher {
         }
         let report = self.install(&request, version_progress)?;
 
-        let instance = self.load_instance(&name)?;
         let instance_dir = self.instance_dir(&name)?;
-        let game_dir = instance.game_dir(&instance_dir);
-        let http = Http::new()?;
-        let files = pack.install(&http, &game_dir, &mut |event| pack_progress(event))?;
-        tntl_store::atomic_write_json(&instance_dir.join(PACK_FILE), &pack.index)?;
-        self.identify_pack(&pack, archive, &http, &instance_dir);
-        Ok(ModpackReport {
-            instance: name,
-            name: pack.name(),
-            game_version: game,
-            loader: request.loader.map(|kind| kind.key().to_string()),
-            version_id: report.version_id,
-            files,
-        })
+        // A failure after the instance was registered would leave a half
+        // installed, unrepairable instance that cannot be retried under the
+        // same name. Drop it instead.
+        let result = (|| -> Result<ModpackReport> {
+            let instance = self.load_instance(&name)?;
+            let game_dir = instance.game_dir(&instance_dir);
+            let http = Http::new()?;
+            let files = pack.install(&http, &game_dir, &mut |event| pack_progress(event))?;
+            tntl_store::atomic_write_json(&instance_dir.join(PACK_FILE), &pack.index)?;
+            self.identify_pack(&pack, archive, &http, &instance_dir);
+            Ok(ModpackReport {
+                instance: name.clone(),
+                name: pack.name(),
+                game_version: game,
+                loader: request.loader.map(|kind| kind.key().to_string()),
+                version_id: report.version_id.clone(),
+                files,
+            })
+        })();
+        if result.is_err() {
+            let _ = fs::remove_dir_all(&instance_dir);
+        }
+        result
     }
 
     /// Remember which Modrinth project a freshly installed pack came from.
@@ -1923,7 +1998,11 @@ impl Launcher {
             .with_context(|| format!("version {} does not publish a .mrpack file", version.version_number))?;
         let temp_dir = self.root.join("tmp");
         fs::create_dir_all(&temp_dir)?;
-        let archive = temp_dir.join(sanitize_name(&file.filename));
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|duration| duration.as_millis())
+            .unwrap_or_default();
+        let archive = temp_dir.join(format!("{stamp}-{}", sanitize_name(&file.filename)));
         let mut request = DownloadRequest::new(&file.url, &archive);
         if let Some(sha1) = &file.hashes.sha1 {
             request = request.with_sha1(sha1.clone());
@@ -1934,45 +2013,48 @@ impl Launcher {
         let total = (file.size > 0).then_some(file.size);
         http.download(&request, &mut |done| pack_progress(PackEvent::Archive { done, total }))?;
 
-        let pack = Modpack::open(&archive)?;
-        let game = pack.game_version()?;
-        let mut install = InstallRequest::new(&game);
-        if let Some((loader, loader_version)) = pack.loader() {
-            let kind =
-                LoaderKind::from_key(loader.key()).with_context(|| format!("unsupported pack loader {loader}"))?;
-            install.loader = Some(kind);
-            install.loader_version = loader_version;
-        }
-        let report = self.install(&install, version_progress)?;
-
-        let game_dir = instance.game_dir(&dir);
-        // Drop files the new build no longer ships before the new ones land, so
-        // a path that became an override is written back by the extraction.
-        let removed = remove_stale_pack_files(&game_dir, &old_index, &pack.index);
-        let files = pack.install(&http, &game_dir, &mut |event| pack_progress(event))?;
-        tntl_store::atomic_write_json(&dir.join(PACK_FILE), &pack.index)?;
-        tntl_store::atomic_write_json(
-            &dir.join(PACK_SOURCE_FILE),
-            &PackSource {
-                project_id: version.project_id.clone(),
-                version_number: version.version_number.clone(),
-            },
-        )?;
         let mut instance = instance;
-        instance.version_id = report.version_id.clone();
-        self.save_instance(&instance)?;
-        let _ = fs::remove_file(&archive);
+        let result = (|| -> Result<PackUpdateReport> {
+            let pack = Modpack::open(&archive)?;
+            let game = pack.game_version()?;
+            let mut install = InstallRequest::new(&game);
+            if let Some((loader, loader_version)) = pack.loader() {
+                let kind =
+                    LoaderKind::from_key(loader.key()).with_context(|| format!("unsupported pack loader {loader}"))?;
+                install.loader = Some(kind);
+                install.loader_version = loader_version;
+            }
+            let report = self.install(&install, version_progress)?;
 
-        Ok(PackUpdateReport {
-            instance: name.to_string(),
-            name: pack.name(),
-            version_number: version.version_number,
-            version_id: report.version_id,
-            game_version: game,
-            loader: install.loader.map(|kind| kind.key().to_string()),
-            removed,
-            files,
-        })
+            let game_dir = instance.game_dir(&dir);
+            // Install first, then drop files the new build no longer ships; a
+            // failure halfway must not leave the instance without its mods.
+            let files = pack.install(&http, &game_dir, &mut |event| pack_progress(event))?;
+            let removed = remove_stale_pack_files(&game_dir, &old_index, &pack.index);
+            tntl_store::atomic_write_json(&dir.join(PACK_FILE), &pack.index)?;
+            tntl_store::atomic_write_json(
+                &dir.join(PACK_SOURCE_FILE),
+                &PackSource {
+                    project_id: version.project_id.clone(),
+                    version_number: version.version_number.clone(),
+                },
+            )?;
+            instance.version_id = report.version_id.clone();
+            self.save_instance(&instance)?;
+
+            Ok(PackUpdateReport {
+                instance: name.to_string(),
+                name: pack.name(),
+                version_number: version.version_number,
+                version_id: report.version_id,
+                game_version: game,
+                loader: install.loader.map(|kind| kind.key().to_string()),
+                removed,
+                files,
+            })
+        })();
+        let _ = fs::remove_file(&archive);
+        result
     }
 
     /// Re-check every file the launcher installed for an instance and fetch the
@@ -2983,9 +3065,23 @@ impl Launcher {
         if target.exists() {
             bail!("instance {new_name} already exists; pick another name");
         }
+        let source_instance = self.load_instance(name)?;
         copy_dir(&source, &target).with_context(|| format!("cannot copy {name} to {new_name}"))?;
         let mut instance = Instance::load(&target)?;
         instance.name = new_name.to_string();
+        let source_game = source_instance.game_dir(&source);
+        // An imported instance keeps its game directory outside the launcher.
+        // Copy it into the duplicate so the two instances stop sharing mods,
+        // saves and options.
+        if !source_game.starts_with(&source) {
+            let copy = copy_dir(&source_game, &target.join("minecraft"))
+                .with_context(|| format!("cannot copy the game directory of {name}"));
+            if let Err(error) = copy {
+                let _ = fs::remove_dir_all(&target);
+                return Err(error);
+            }
+            instance.game_dir = None;
+        }
         instance.save(&target)?;
         Ok(target)
     }
@@ -3232,7 +3328,12 @@ fn pack_target(version: &tntl_modrinth::Version, in_place: bool) -> Option<PackT
 /// Remove files the previous pack build shipped and the new one dropped. Files
 /// the user changed are left alone.
 fn remove_stale_pack_files(game_dir: &Path, old: &PackIndex, new: &PackIndex) -> usize {
-    let keep: HashSet<&str> = new.files.iter().map(|file| file.path.as_str()).collect();
+    let keep: HashSet<&str> = new
+        .files
+        .iter()
+        .filter(|file| file.client_side())
+        .map(|file| file.path.as_str())
+        .collect();
     let mut removed = 0;
     for file in old.files.iter().filter(|file| file.client_side()) {
         if keep.contains(file.path.as_str()) {

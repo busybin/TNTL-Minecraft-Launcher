@@ -235,7 +235,11 @@ pub fn merge(chain: &[VersionJson], env: &Environment) -> Result<MergedVersion, 
         if merged.java_version.is_none() {
             merged.java_version.clone_from(&version.java_version);
         }
-        if merged.logging.is_none() {
+        if merged.logging.as_ref().is_none_or(|logging| logging.is_empty())
+            && version.logging.as_ref().is_some_and(|logging| !logging.is_empty())
+        {
+            // Forge ships `"logging": {}` in its version JSON; an empty map
+            // must not hide the parent's client log4j config.
             merged.logging.clone_from(&version.logging);
         }
         if merged.version_type.is_none() {
@@ -703,9 +707,15 @@ fn lookup_variable(
     let value = match key {
         "auth_player_name" | "auth_name" => account.username.clone(),
         "auth_uuid" => account.uuid.clone(),
-        "auth_access_token" | "auth_session" => account.access_token.clone(),
+        "auth_access_token" => account.access_token.clone(),
+        // 1.5/1.6 pass `--session` and have no `--uuid`; the UUID only reaches
+        // the client through the session string.
+        "auth_session" => format!("token:{}:{}", account.access_token, account.uuid),
         "user_type" => account.user_type.clone(),
         "user_properties" => "{}".to_string(),
+        // Telemetry-only values. Leaving the placeholders in makes the game
+        // parse the literal `${clientid}` text.
+        "clientid" | "auth_xuid" => String::new(),
         "version_name" => merged.id.clone(),
         "version_type" => merged.version_type.clone().unwrap_or_else(|| "release".to_string()),
         "game_directory" => options.game_dir.display().to_string(),
@@ -767,6 +777,62 @@ mod tests {
         );
         assert_eq!(plan.natives.len(), 1);
         assert!(plan.missing.iter().any(|m| m.kind == MissingKind::ClientJar));
+    }
+
+    #[test]
+    fn custom_resolution_is_passed_when_the_feature_is_on() {
+        let mut plan_input = input(OsName::Linux);
+        plan_input.options.width = Some(1280);
+        plan_input.options.height = Some(720);
+        plan_input.env = plan_input.env.clone().with_feature("has_custom_resolution", true);
+        let plan = super::plan(&plan_input).unwrap();
+        assert!(
+            plan.game_args.iter().any(|arg| arg == "--width"),
+            "{:?}",
+            plan.game_args
+        );
+        assert!(plan.game_args.iter().any(|arg| arg == "1280"));
+        assert!(plan.game_args.iter().any(|arg| arg == "720"));
+
+        let plain = super::plan(&input(OsName::Linux)).unwrap();
+        assert!(!plain.game_args.iter().any(|arg| arg == "--width"));
+    }
+
+    #[test]
+    fn legacy_sessions_carry_the_uuid() {
+        let legacy: VersionJson = serde_json::from_str(
+            r#"{"id":"1.6.4","mainClass":"net.minecraft.client.main.Main",
+                "minecraftArguments":"--username ${auth_player_name} --session ${auth_session}"}"#,
+        )
+        .unwrap();
+        let mut input = input(OsName::Linux);
+        input.chain = vec![legacy];
+        let plan = super::plan(&input).unwrap();
+        let expected = format!("token:0:{}", input.account.uuid);
+        assert!(
+            plan.game_args.iter().any(|arg| arg == &expected),
+            "{:?}",
+            plan.game_args
+        );
+    }
+
+    #[test]
+    fn empty_logging_does_not_hide_the_parent_config() {
+        let child: VersionJson =
+            serde_json::from_str(r#"{"id":"child","inheritsFrom":"1.20.1","logging":{}}"#).unwrap();
+        let mut parent = fixture();
+        parent.logging = Some(
+            serde_json::from_str(
+                r#"{"client":{"argument":"-Dlog4j.configurationFile=${path}","file":{"id":"client-1.12.xml","sha1":"00","size":1,"url":"https://example.invalid/client-1.12.xml"}}}"#,
+            )
+            .unwrap(),
+        );
+        let merged = merge(
+            &[child, parent],
+            &Environment::fixed(OsName::Linux, tntl_model::Arch::X86_64),
+        )
+        .unwrap();
+        assert!(merged.logging.as_ref().is_some_and(|logging| !logging.is_empty()));
     }
 
     #[test]

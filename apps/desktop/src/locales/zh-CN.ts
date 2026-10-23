@@ -465,6 +465,7 @@ const zh: Record<string, string> = {
   "accounts.added": "已添加 {name}",
   "accounts.switched": "当前玩家：{name}",
   "accounts.signedIn": "已登录 {name}",
+  "accounts.loginExpired": "登录码已过期，请重新开始登录。",
   "accounts.empty": "还没有账户",
   "accounts.emptyHint": "添加一个离线账户就能开始玩；想要自己的皮肤就用微软账户登录。",
   "accounts.name": "玩家名",

@@ -111,6 +111,7 @@ pub fn scan(dir: &Path) -> io::Result<Vec<ModInfo>> {
     }
     let installed: Vec<String> = mods
         .iter()
+        .filter(|(info, _, _)| info.enabled)
         .flat_map(|(info, _, provides)| std::iter::once(info.id.clone()).chain(provides.iter().cloned()))
         .collect();
     let fabric_api = installed.iter().any(|id| id == "fabric-api");

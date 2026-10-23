@@ -24,6 +24,7 @@ import ModpackDialog from "./views/ModpackDialog.vue";
 import OnboardingDialog from "./views/OnboardingDialog.vue";
 import { t } from "./i18n";
 import { maybePromptJava } from "./javaPrompt";
+import { startInstallListeners } from "./installState";
 
 type Page = "instances" | "install" | "accounts" | "settings";
 
@@ -301,7 +302,10 @@ function onSystemTheme() {
   applyTheme("system");
 }
 
+let backgroundRequest = 0;
+
 async function loadBackground(path: string | null) {
+  const token = ++backgroundRequest;
   if (backgroundUrl.value) {
     URL.revokeObjectURL(backgroundUrl.value);
     backgroundUrl.value = null;
@@ -309,6 +313,7 @@ async function loadBackground(path: string | null) {
   if (!path) return;
   try {
     const bytes = await api.backgroundImage();
+    if (token !== backgroundRequest) return;
     if (bytes.byteLength) backgroundUrl.value = imageUrl(bytes, path);
   } catch {
     // A missing background file is not worth an error banner.
@@ -366,6 +371,7 @@ const unlisteners: UnlistenFn[] = [];
 
 onMounted(async () => {
   await refresh();
+  void startInstallListeners();
   try {
     settings.value = await api.launcherSettings();
   } catch (cause) {
@@ -373,10 +379,10 @@ onMounted(async () => {
   }
   applyTheme(settings.value.theme);
   followSystemTheme();
-  await loadBackground(settings.value.background);
   onboardingOpen.value = !settings.value.onboarded;
   for (const listen of [
     () => events.onGameLine((line) => pushLine(line)),
+    () => events.onInstallDone(() => void refresh()),
     () =>
       getCurrentWindow().onDragDropEvent((event) => {
         if (event.payload.type === "drop") void onDrop(event.payload.paths);

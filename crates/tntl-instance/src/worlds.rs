@@ -80,7 +80,25 @@ pub fn list(game_dir: &Path) -> Result<Vec<WorldInfo>, WorldError> {
         if !valid_name(&name) || !entry.path().join("level.dat").is_file() {
             continue;
         }
-        worlds.push(read_world(&entry.path(), &name)?);
+        // One unreadable world (Bedrock copy, truncated file) must not hide the
+        // rest of the list.
+        match read_world(&entry.path(), &name) {
+            Ok(world) => worlds.push(world),
+            Err(_) => worlds.push(WorldInfo {
+                dir: name.clone(),
+                name,
+                version: None,
+                game_mode: None,
+                hardcore: false,
+                seed: None,
+                last_played_ms: fs::metadata(entry.path())
+                    .and_then(|meta| meta.modified())
+                    .ok()
+                    .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+                    .map(|duration| duration.as_millis() as i64),
+                size: directory_size(&entry.path()),
+            }),
+        }
     }
     worlds.sort_by(|left, right| {
         right
@@ -141,11 +159,15 @@ fn read_world(path: &Path, dir: &str) -> Result<WorldInfo, WorldError> {
 fn read_level(world: &Path) -> Result<BTreeMap<String, Nbt>, WorldError> {
     let path = world.join("level.dat");
     let file = File::open(&path).map_err(|error| io_err(&path, error))?;
-    let mut decoder = GzDecoder::new(file.take(MAX_NBT_BYTES));
+    let mut decoder = GzDecoder::new(file);
     let mut bytes = Vec::new();
-    decoder
+    (&mut decoder)
+        .take(MAX_NBT_BYTES + 1)
         .read_to_end(&mut bytes)
         .map_err(|error| WorldError::Nbt(path.clone(), error.to_string()))?;
+    if bytes.len() as u64 > MAX_NBT_BYTES {
+        return Err(WorldError::Nbt(path, "level.dat is too large".to_string()));
+    }
     let root = parse_nbt(&bytes).map_err(|error| WorldError::Nbt(path, error))?;
     let data = root
         .as_compound()
@@ -181,11 +203,16 @@ pub fn backup(game_dir: &Path, world: &str, backup_dir: &Path) -> Result<PathBuf
     fs::create_dir_all(backup_dir).map_err(|error| io_err(backup_dir, error))?;
     let stamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_secs())
+        .map(|duration| duration.as_millis())
         .unwrap_or_default();
     let stem = sanitize(world);
-    let target = backup_dir.join(format!("{stem}-{stamp}.zip"));
-    let temporary = backup_dir.join(format!(".{stem}-{stamp}.zip.part"));
+    let mut target = backup_dir.join(format!("{stem}-{stamp}.zip"));
+    let mut unique = 1;
+    while target.exists() {
+        target = backup_dir.join(format!("{stem}-{stamp}-{unique}.zip"));
+        unique += 1;
+    }
+    let temporary = backup_dir.join(format!(".{stem}-{stamp}-{unique}.zip.part"));
     let result = write_archive(&source, world, &temporary);
     if let Err(error) = result {
         let _ = fs::remove_file(&temporary);
@@ -296,7 +323,14 @@ pub fn import(game_dir: &Path, archive: &Path) -> Result<WorldInfo, WorldError> 
         .file_name()
         .map(|name| name.to_string_lossy().to_string())
         .unwrap_or(name);
-    read_world(&destination, &dir)
+    match read_world(&destination, &dir) {
+        Ok(world) => Ok(world),
+        Err(error) => {
+            // Do not leave a world the game cannot open in `saves/`.
+            let _ = fs::remove_dir_all(&destination);
+            Err(error)
+        }
+    }
 }
 
 fn extract(zip: &mut zip::ZipArchive<File>, prefix: &str, destination: &Path) -> Result<(), WorldError> {

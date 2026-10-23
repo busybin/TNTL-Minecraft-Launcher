@@ -22,6 +22,8 @@ const loginError = ref<string | null>(null);
 const loggingIn = ref(false);
 const started = ref(false);
 let timer = 0;
+let startedAt = 0;
+let slowDown = 0;
 
 const editor = ref<AccountView | null>(null);
 
@@ -110,12 +112,16 @@ function goToSettings() {
 }
 
 async function startLogin() {
+  // "Restart" used to leave the previous poll loop running.
+  stopLogin();
   loginError.value = null;
   loggingIn.value = true;
   try {
     code.value = await api.startMsaLogin();
     started.value = true;
-    poll();
+    startedAt = Date.now();
+    slowDown = 0;
+    void poll();
   } catch (cause) {
     loginError.value = String(cause);
     loggingIn.value = false;
@@ -125,8 +131,9 @@ async function startLogin() {
 async function poll() {
   if (!code.value) return;
   try {
-    const account = await api.pollMsaLogin(code.value.device_code);
-    if (account) {
+    const result = await api.pollMsaLogin(code.value.device_code);
+    if (result.status === "signed_in") {
+      const account = result.account;
       stopLogin();
       loginOpen.value = false;
       code.value = null;
@@ -134,12 +141,20 @@ async function poll() {
       emit("notify", t("accounts.signedIn", { name: account.name }));
       return;
     }
+    if (result.status === "slow_down") slowDown += 5;
   } catch (cause) {
     loginError.value = String(cause);
     stopLogin();
     return;
   }
-  timer = window.setTimeout(poll, Math.max(2, code.value.interval) * 1000);
+  if (!code.value) return;
+  if (Date.now() - startedAt > Math.max(60, code.value.expires_in) * 1000) {
+    loginError.value = t("accounts.loginExpired");
+    stopLogin();
+    return;
+  }
+  const wait = Math.min(60, Math.max(2, code.value.interval) + slowDown);
+  timer = window.setTimeout(poll, wait * 1000);
 }
 
 function openInBrowser() {

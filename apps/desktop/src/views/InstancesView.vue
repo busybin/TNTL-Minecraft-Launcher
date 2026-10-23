@@ -26,9 +26,61 @@ defineEmits<{
 
 const query = ref("");
 const activeGroup = ref("*");
-const iconUrls = ref<Record<string, string>>({});
-const broken = ref<Record<string, boolean>>({});
+type IconEntry = { path: string; url: string };
 
+const iconCache = ref<Record<string, IconEntry>>({});
+const broken = ref<Record<string, string>>({});
+
+function iconFor(instance: InstanceView): string | null {
+  const path = instance.icon;
+  if (!path || broken.value[instance.name] === path) return null;
+  const cached = iconCache.value[instance.name];
+  return cached && cached.path === path ? cached.url : null;
+}
+
+function markBroken(name: string) {
+  const icon = props.instances.find((instance) => instance.name === name)?.icon;
+  if (icon) broken.value[name] = icon;
+}
+
+function forgetIcon(name: string) {
+  const cached = iconCache.value[name];
+  if (cached) URL.revokeObjectURL(cached.url);
+  delete iconCache.value[name];
+}
+
+async function loadIcons() {
+  const live = new Map(props.instances.map((instance) => [instance.name, instance.icon ?? ""]));
+  for (const name of Object.keys(iconCache.value)) {
+    if (!live.has(name)) forgetIcon(name);
+  }
+  for (const instance of props.instances) {
+    const path = instance.icon ?? "";
+    if (!path) {
+      forgetIcon(instance.name);
+      delete broken.value[instance.name];
+      continue;
+    }
+    if (iconCache.value[instance.name]?.path === path) continue;
+    forgetIcon(instance.name);
+    delete broken.value[instance.name];
+    try {
+      const bytes = await api.instanceIcon(instance.name);
+      // The icon may have changed again while this request was in flight.
+      const current = props.instances.find((entry) => entry.name === instance.name)?.icon;
+      if (!bytes.byteLength || current !== instance.icon) continue;
+      iconCache.value[instance.name] = { path, url: imageUrl(bytes, path) };
+    } catch {
+      // An unreadable icon just falls back to the generated cover.
+    }
+  }
+}
+
+watch(() => props.instances, loadIcons, { immediate: true });
+
+onBeforeUnmount(() => {
+  Object.keys(iconCache.value).forEach(forgetIcon);
+});
 const groups = computed(() => {
   const seen = new Set<string>();
   for (const instance of props.instances) {
@@ -70,33 +122,6 @@ const featured = computed(() => {
 });
 
 const rest = computed(() => visible.value.filter((instance) => instance !== featured.value));
-
-function iconFor(instance: InstanceView): string | null {
-  if (broken.value[instance.name]) return null;
-  return iconUrls.value[instance.name] ?? null;
-}
-
-function markBroken(name: string) {
-  broken.value[name] = true;
-}
-
-async function loadIcons() {
-  for (const instance of props.instances) {
-    if (!instance.icon || iconUrls.value[instance.name]) continue;
-    try {
-      const bytes = await api.instanceIcon(instance.name);
-      if (bytes.byteLength) iconUrls.value[instance.name] = imageUrl(bytes, instance.icon);
-    } catch {
-      // An unreadable icon just falls back to the generated cover.
-    }
-  }
-}
-
-watch(() => props.instances, loadIcons, { immediate: true });
-
-onBeforeUnmount(() => {
-  Object.values(iconUrls.value).forEach((url) => URL.revokeObjectURL(url));
-});
 </script>
 
 <template>

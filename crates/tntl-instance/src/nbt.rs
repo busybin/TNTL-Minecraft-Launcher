@@ -179,7 +179,7 @@ fn write_payload(tag: &Tag, out: &mut Vec<u8>) -> Result<(), NbtError> {
             out.extend_from_slice(&(bytes.len() as i32).to_be_bytes());
             out.extend_from_slice(bytes);
         }
-        Tag::String(value) => write_string(value, out),
+        Tag::String(value) => write_string(value, out)?,
         Tag::List(entries) => {
             let id = entries.first().map(tag_id).unwrap_or(0);
             out.push(id);
@@ -191,7 +191,7 @@ fn write_payload(tag: &Tag, out: &mut Vec<u8>) -> Result<(), NbtError> {
         Tag::Compound(entries) => {
             for (name, value) in entries {
                 out.push(tag_id(value));
-                write_string(name, out);
+                write_string(name, out)?;
                 write_payload(value, out)?;
             }
             out.push(0);
@@ -200,10 +200,30 @@ fn write_payload(tag: &Tag, out: &mut Vec<u8>) -> Result<(), NbtError> {
     Ok(())
 }
 
-fn write_string(value: &str, out: &mut Vec<u8>) {
-    let bytes = value.as_bytes();
-    out.extend_from_slice(&(bytes.len() as u16).to_be_bytes());
-    out.extend_from_slice(bytes);
+/// Java's `DataOutput.writeUTF`: modified UTF-8, bounded by an unsigned 16-bit
+/// byte count. Supplementary characters become a surrogate pair of 3-byte
+/// sequences, exactly like the game writes them.
+fn write_string(value: &str, out: &mut Vec<u8>) -> Result<(), NbtError> {
+    let mut bytes = Vec::with_capacity(value.len() + 2);
+    for unit in value.encode_utf16() {
+        match unit {
+            0 => bytes.extend_from_slice(&[0xc0, 0x80]),
+            0x0001..=0x007f => bytes.push(unit as u8),
+            0x0080..=0x07ff => {
+                bytes.push(0xc0 | (unit >> 6) as u8);
+                bytes.push(0x80 | (unit & 0x3f) as u8);
+            }
+            _ => {
+                bytes.push(0xe0 | (unit >> 12) as u8);
+                bytes.push(0x80 | ((unit >> 6) & 0x3f) as u8);
+                bytes.push(0x80 | (unit & 0x3f) as u8);
+            }
+        }
+    }
+    let length = u16::try_from(bytes.len()).map_err(|_| NbtError::Invalid("string is too long".to_string()))?;
+    out.extend_from_slice(&length.to_be_bytes());
+    out.extend_from_slice(&bytes);
+    Ok(())
 }
 
 fn read_tag(id: u8, cursor: &mut io::Cursor<&[u8]>, depth: usize) -> Result<Tag, NbtError> {
@@ -264,11 +284,46 @@ fn read_length(cursor: &mut io::Cursor<&[u8]>) -> Result<usize, NbtError> {
     Ok(length)
 }
 
+/// Java's `DataInput.readUTF`: modified UTF-8 (CESU-8, `C0 80` for NUL).
 fn read_string(cursor: &mut io::Cursor<&[u8]>) -> Result<String, NbtError> {
     let length = read_u16(cursor)? as usize;
     let mut bytes = vec![0u8; length];
     cursor.read_exact(&mut bytes).map_err(read_error)?;
-    String::from_utf8(bytes).map_err(|_| NbtError::Invalid("string is not UTF-8".to_string()))
+    let mut units = Vec::with_capacity(length);
+    let mut index = 0;
+    while index < bytes.len() {
+        let first = bytes[index];
+        match first {
+            0x00..=0x7f => {
+                units.push(first as u16);
+                index += 1;
+            }
+            0xc0..=0xdf => {
+                let Some(second) = bytes.get(index + 1).copied() else {
+                    return Err(NbtError::Invalid("string is not modified UTF-8".to_string()));
+                };
+                if second & 0xc0 != 0x80 {
+                    return Err(NbtError::Invalid("string is not modified UTF-8".to_string()));
+                }
+                units.push((((first & 0x1f) as u16) << 6) | (second & 0x3f) as u16);
+                index += 2;
+            }
+            0xe0..=0xef => {
+                let (Some(second), Some(third)) = (bytes.get(index + 1).copied(), bytes.get(index + 2).copied()) else {
+                    return Err(NbtError::Invalid("string is not modified UTF-8".to_string()));
+                };
+                if second & 0xc0 != 0x80 || third & 0xc0 != 0x80 {
+                    return Err(NbtError::Invalid("string is not modified UTF-8".to_string()));
+                }
+                units.push((((first & 0x0f) as u16) << 12) | (((second & 0x3f) as u16) << 6) | (third & 0x3f) as u16);
+                index += 3;
+            }
+            _ => return Err(NbtError::Invalid("string is not modified UTF-8".to_string())),
+        }
+    }
+    // Unpaired surrogates cannot exist in a Rust string; the game never writes
+    // them in practice, and losing one is recoverable where a hard error is not.
+    Ok(String::from_utf16_lossy(&units))
 }
 
 fn read_u8(cursor: &mut io::Cursor<&[u8]>) -> Result<u8, NbtError> {
@@ -331,5 +386,39 @@ mod tests {
     #[test]
     fn rejects_truncated_files() {
         assert!(from_bytes(&[10, 0, 0, 8, 0, 4]).is_err());
+    }
+
+    #[test]
+    fn round_trips_modified_utf8() {
+        for value in ["hello", "héllo", "emoji \u{1f600}", "nul\0inside"] {
+            let root = Tag::Compound(vec![("name".to_string(), Tag::String(value.to_string()))]);
+            let bytes = to_bytes(&root).unwrap();
+            assert_eq!(from_bytes(&bytes).unwrap(), root);
+        }
+    }
+
+    #[test]
+    fn reads_java_encoded_surrogate_pairs() {
+        // "OfflinePlayer:\u{1f600}" as Java writes it: the emoji is two 3-byte
+        // surrogate halves, not a 4-byte UTF-8 sequence.
+        let name = "a\u{1f600}";
+        let mut raw = vec![b'a'];
+        for unit in name.encode_utf16().skip(1) {
+            raw.push(0xe0 | (unit >> 12) as u8);
+            raw.push(0x80 | ((unit >> 6) & 0x3f) as u8);
+            raw.push(0x80 | (unit & 0x3f) as u8);
+        }
+        let mut utf = Vec::new();
+        utf.extend_from_slice(&(raw.len() as u16).to_be_bytes());
+        utf.extend_from_slice(&raw);
+        let mut bytes = vec![8u8, 0, 0];
+        bytes.extend_from_slice(&utf);
+        assert_eq!(from_bytes(&bytes).unwrap(), Tag::String(name.to_string()));
+    }
+
+    #[test]
+    fn rejects_strings_longer_than_16_bits() {
+        let long = "a".repeat(65_536);
+        assert!(to_bytes(&Tag::Compound(vec![("name".to_string(), Tag::String(long))])).is_err());
     }
 }

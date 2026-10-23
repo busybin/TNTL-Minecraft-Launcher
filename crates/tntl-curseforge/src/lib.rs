@@ -325,10 +325,24 @@ impl<'a> CurseForge<'a> {
 
     /// Files of a project that match the filter, newest first.
     pub fn files(&self, project: u64, filter: &Filter) -> Result<Vec<File>, CurseForgeError> {
-        let url = files_url(project, filter);
-        let page: Paged<File> = self.get_json(&url)?;
-        let mut files: Vec<File> = page
-            .data
+        // The endpoint caps pageSize at 50; walk the pages so an older release
+        // is still found behind a wall of betas.
+        let mut data = Vec::new();
+        let mut index = 0u32;
+        for _ in 0..20 {
+            let page: Paged<File> = self.get_json(&files_url(project, filter, index))?;
+            let received = page.data.len() as u32;
+            let total = page.pagination.total_count;
+            data.extend(page.data);
+            if received == 0 {
+                break;
+            }
+            index = index.saturating_add(page.pagination.page_size.max(received));
+            if total == 0 || index >= total {
+                break;
+            }
+        }
+        let mut files: Vec<File> = data
             .into_iter()
             .filter(|file| file.is_available && file.id != 0)
             .filter(|file| compatible(file, filter))
@@ -361,18 +375,25 @@ impl<'a> CurseForge<'a> {
                     .data
                     .filter(|url| !url.trim().is_empty())
                     .ok_or_else(|| CurseForgeError::Unavailable {
-                        name: file.mod_id.to_string(),
+                        name: self.project_name(file.mod_id),
                         file: file.file_name.clone(),
                     })
             }
-            Err(CurseForgeError::Source(SourceError::Status { status: 404, .. })) => {
+            // CurseForge answers 403 here for files whose author disabled
+            // third-party downloads; that is not a bad API key.
+            Err(CurseForgeError::Source(SourceError::Status { status: 403 | 404, .. })) => {
                 Err(CurseForgeError::Unavailable {
-                    name: file.mod_id.to_string(),
+                    name: self.project_name(file.mod_id),
                     file: file.file_name.clone(),
                 })
             }
             Err(error) => Err(error),
         }
+    }
+
+    fn project_name(&self, project: u64) -> String {
+        self.title(project, &mut HashMap::new())
+            .unwrap_or_else(|_| project.to_string())
     }
 
     /// Download each project (and, for mods, its required dependencies) into
@@ -637,8 +658,11 @@ fn search_url(query: &str, filter: &Filter, kind: ProjectKind, index: SearchInde
     url
 }
 
-fn files_url(project: u64, filter: &Filter) -> String {
-    let mut url = format!("{}/mods/{project}/files?pageSize=50&index=0", endpoints::CURSEFORGE_API);
+fn files_url(project: u64, filter: &Filter, index: u32) -> String {
+    let mut url = format!(
+        "{}/mods/{project}/files?pageSize=50&index={index}",
+        endpoints::CURSEFORGE_API
+    );
     if !filter.game_version.trim().is_empty() {
         url.push_str(&format!("&gameVersion={}", encode(&filter.game_version)));
     }

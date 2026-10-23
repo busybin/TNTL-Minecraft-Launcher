@@ -895,13 +895,16 @@ fn cmd_login(launcher: &Launcher, client_id: Option<&str>) -> Result<i32> {
             bail!("the sign-in code expired");
         }
         match launcher.poll_msa_login_with(client_id, &code.device_code)? {
-            Some(view) => {
-                println!("signed in as {} ({})", view.name, view.id);
+            tntl_app::MsaPoll::SignedIn { account } => {
+                println!("signed in as {} ({})", account.name, account.id);
                 return Ok(0);
             }
-            None => std::thread::sleep(interval),
+            tntl_app::MsaPoll::SlowDown => {
+                interval = (interval + Duration::from_secs(5)).min(Duration::from_secs(60));
+                std::thread::sleep(interval);
+            }
+            tntl_app::MsaPoll::Pending => std::thread::sleep(interval),
         }
-        interval = Duration::from_secs(code.interval.max(1));
     }
 }
 

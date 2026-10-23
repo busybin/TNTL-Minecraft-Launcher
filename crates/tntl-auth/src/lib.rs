@@ -4,9 +4,10 @@
 
 use std::path::PathBuf;
 
+use md5::Digest as _;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
-use uuid::Uuid;
+use uuid::{Builder, Variant, Version};
 
 mod msa;
 mod skin;
@@ -68,8 +69,8 @@ pub struct Account {
 }
 
 impl Account {
-    /// Offline account. UUID v5 of `OfflinePlayer:<name>`, as the vanilla
-    /// launcher does.
+    /// Offline account. The UUID follows the vanilla launcher's
+    /// `UUID.nameUUIDFromBytes("OfflinePlayer:<name>")` (MD5, version 3).
     pub fn offline(username: &str) -> Result<Self, AuthError> {
         if !valid_username(username) {
             return Err(AuthError::InvalidName(username.to_string()));
@@ -84,8 +85,16 @@ impl Account {
 }
 
 pub fn offline_uuid(username: &str) -> String {
-    let uuid = Uuid::new_v5(&Uuid::NAMESPACE_OID, format!("OfflinePlayer:{username}").as_bytes());
-    uuid.simple().to_string()
+    // Vanilla hashes the raw bytes with MD5 and sets version 3, variant RFC
+    // 4122. There is no namespace, unlike a regular v3 UUID.
+    let digest = md5::Md5::digest(format!("OfflinePlayer:{username}").as_bytes());
+    Builder::from_slice(&digest)
+        .expect("MD5 is 16 bytes")
+        .with_version(Version::Md5)
+        .with_variant(Variant::RFC4122)
+        .into_uuid()
+        .simple()
+        .to_string()
 }
 
 /// Vanilla rule: 3-16 characters, ASCII letters, digits and underscore.
@@ -107,13 +116,6 @@ pub(crate) fn io_error(path: &std::path::Path, source: std::io::Error) -> AuthEr
     }
 }
 
-pub(crate) fn json_error(path: &std::path::Path, source: serde_json::Error) -> AuthError {
-    AuthError::Json {
-        path: path.to_path_buf(),
-        source,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -124,6 +126,8 @@ mod tests {
         let second = Account::offline("Player").unwrap();
         assert_eq!(first.uuid, second.uuid);
         assert_eq!(first.uuid.len(), 32);
+        // Vanilla vector: nameUUIDFromBytes("OfflinePlayer:Notch").
+        assert_eq!(offline_uuid("Notch"), "b50ad385829d3141a2167e7d7539ba7f");
         assert!(Account::offline("ab").is_err());
         assert!(Account::offline("bad name").is_err());
         assert!(Account::offline("ok_name123").is_ok());

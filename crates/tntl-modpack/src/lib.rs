@@ -198,6 +198,8 @@ fn download_files(
         let mut request = DownloadRequest::new(url, &dest);
         if let Some(sha1) = &file.hashes.sha1 {
             request = request.with_sha1(sha1.clone());
+        } else if let Some(sha512) = &file.hashes.sha512 {
+            request = request.with_sha512(sha512.clone());
         }
         if file.file_size > 0 {
             request = request.with_size(file.file_size);

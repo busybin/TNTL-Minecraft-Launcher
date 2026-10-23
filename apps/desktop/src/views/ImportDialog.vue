@@ -59,7 +59,7 @@ async function run() {
 </script>
 
 <template>
-  <div class="overlay" @click.self="$emit('close')">
+  <div class="overlay" @click.self="!busy && $emit('close')">
     <section class="dialog">
       <header>
         <span class="chip"><Icon name="folder" :size="16" /></span>
@@ -67,7 +67,9 @@ async function run() {
           <h2>{{ t("import.title") }}</h2>
           <p>{{ t("import.subtitle") }}</p>
         </div>
-        <button class="icon" :title="t('action.close')" @click="$emit('close')"><Icon name="close" /></button>
+        <button class="icon" :disabled="busy" :title="t('action.close')" @click="$emit('close')">
+          <Icon name="close" />
+        </button>
       </header>
 
       <p v-if="error" class="error">{{ error }}</p>
@@ -100,7 +102,7 @@ async function run() {
       </div>
 
       <footer>
-        <button class="ghost" @click="$emit('close')">{{ t("action.cancel") }}</button>
+        <button class="ghost" :disabled="busy" @click="$emit('close')">{{ t("action.cancel") }}</button>
         <button class="primary" :disabled="busy" @click="run">
           {{ busy ? t("import.busy") : t("import.button") }}
         </button>

@@ -121,9 +121,16 @@ pub fn installer_url(kind: ForgeKind, game: &str, version: &str) -> String {
 pub fn installer_versions(game: &str, version: &str) -> Vec<String> {
     let suffix = format!("-{game}");
     if version.ends_with(&suffix) {
-        vec![version.to_string()]
-    } else {
+        return vec![version.to_string()];
+    }
+    // Only the 1.7/1.8 era republished builds with a trailing game suffix.
+    // Modern builds already start with the game version and must not be
+    // probed as `1.20.1-47.2.0-1.20.1`.
+    let legacy = game.starts_with("1.7.") || game.starts_with("1.8.");
+    if legacy && version.starts_with(&format!("{game}-")) {
         vec![version.to_string(), format!("{version}{suffix}")]
+    } else {
+        vec![version.to_string()]
     }
 }
 
@@ -302,10 +309,8 @@ mod tests {
             installer_versions("1.7.10", "1.7.10-10.13.4.1614-1.7.10"),
             ["1.7.10-10.13.4.1614-1.7.10"]
         );
-        assert_eq!(
-            installer_versions("1.20.1", "1.20.1-47.2.0"),
-            ["1.20.1-47.2.0", "1.20.1-47.2.0-1.20.1"]
-        );
+        assert_eq!(installer_versions("1.20.1", "1.20.1-47.2.0"), ["1.20.1-47.2.0"]);
+        assert_eq!(installer_versions("1.20.1", "47.2.0"), ["47.2.0"]);
     }
 
     #[test]

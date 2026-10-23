@@ -176,20 +176,27 @@ impl AccountStore {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(store),
             Err(error) => return Err(crate::io_error(&store.path, error)),
         };
-        store.data = serde_json::from_slice(&bytes).map_err(|error| crate::json_error(&store.path, error))?;
+        store.data = match serde_json::from_slice(&bytes) {
+            Ok(data) => data,
+            Err(error) => {
+                // Keep the tokens in a backup instead of blocking the whole
+                // launcher on one bad file.
+                let stamp = crate::now_secs();
+                let backup = store.path.with_extension(format!("broken-{stamp}"));
+                eprintln!(
+                    "cannot read {}: {error}; keeping {}",
+                    store.path.display(),
+                    backup.display()
+                );
+                let _ = std::fs::rename(&store.path, &backup);
+                AccountViews::default()
+            }
+        };
         Ok(store)
     }
 
     pub fn save(&self) -> Result<(), AuthError> {
-        if let Some(parent) = self.path.parent() {
-            std::fs::create_dir_all(parent).map_err(|error| crate::io_error(parent, error))?;
-        }
-        tntl_store::atomic_write_json(&self.path, &self.data)?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(&self.path, std::fs::Permissions::from_mode(0o600));
-        }
+        tntl_store::atomic_write_private_json(&self.path, &self.data)?;
         Ok(())
     }
 

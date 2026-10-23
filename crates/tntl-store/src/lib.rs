@@ -7,6 +7,7 @@ use std::io::{self, Read};
 use std::path::{Component, Path, PathBuf};
 
 use sha1::{Digest, Sha1};
+use sha2::Sha512;
 use thiserror::Error;
 
 #[derive(Debug, Error)]
@@ -117,8 +118,16 @@ pub fn sha1_bytes(bytes: &[u8]) -> String {
 }
 
 pub fn sha1_file(path: &Path) -> io::Result<String> {
+    hash_file(Sha1::new(), path)
+}
+
+/// SHA-512 of a file, used by `.mrpack` indexes that publish no SHA-1.
+pub fn sha512_file(path: &Path) -> io::Result<String> {
+    hash_file(Sha512::new(), path)
+}
+
+fn hash_file<D: Digest>(mut hasher: D, path: &Path) -> io::Result<String> {
     let mut file = File::open(path)?;
-    let mut hasher = Sha1::new();
     let mut buffer = [0u8; 64 * 1024];
     loop {
         let read = file.read(&mut buffer)?;
@@ -172,6 +181,48 @@ pub fn atomic_write_json<T: serde::Serialize>(path: &Path, value: &T) -> Result<
     let mut bytes = serde_json::to_vec_pretty(value).map_err(|error| StoreError::Zip(format!("json: {error}")))?;
     bytes.push(b'\n');
     atomic_write(path, &bytes)
+}
+
+/// Write a file only the current user may read (0600 on Unix).
+pub fn atomic_write_private(path: &Path, bytes: &[u8]) -> Result<(), StoreError> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|error| io_err(parent, error))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(parent, fs::Permissions::from_mode(0o700));
+        }
+    }
+    let temp = path.with_extension(format!("tmp.{}", std::process::id()));
+    #[cfg(unix)]
+    {
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(&temp)
+            .map_err(|error| io_err(&temp, error))?;
+        file.write_all(bytes).map_err(|error| io_err(&temp, error))?;
+    }
+    #[cfg(not(unix))]
+    fs::write(&temp, bytes).map_err(|error| io_err(&temp, error))?;
+    fs::rename(&temp, path).map_err(|error| io_err(path, error))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
+    }
+    Ok(())
+}
+
+/// Write private JSON with stable pretty formatting.
+pub fn atomic_write_private_json<T: serde::Serialize>(path: &Path, value: &T) -> Result<(), StoreError> {
+    let mut bytes = serde_json::to_vec_pretty(value).map_err(|error| StoreError::Zip(format!("json: {error}")))?;
+    bytes.push(b'\n');
+    atomic_write_private(path, &bytes)
 }
 
 /// Reject absolute paths, `..`, prefixes and drive letters.
@@ -265,6 +316,19 @@ mod tests {
             Verify::Sha1Mismatch { .. }
         ));
         assert_eq!(verify_file(&dir.join("missing"), None, None), Verify::Missing);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn hashes_with_sha512() {
+        let dir = std::env::temp_dir().join(format!("tntl-sha512-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("a.txt");
+        fs::write(&path, b"hello").unwrap();
+        assert_eq!(
+            sha512_file(&path).unwrap(),
+            "9b71d224bd62f3785d96d46ad3ea3d73319bfbc2890caadae2dff72519673ca72323c3d99ba5c11d7c7acc6e14b8c5da0c4663475c2e5c3adef46f73bcdec043"
+        );
         fs::remove_dir_all(&dir).unwrap();
     }
 

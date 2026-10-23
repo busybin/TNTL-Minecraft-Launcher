@@ -465,6 +465,7 @@ const en: Record<string, string> = {
   "accounts.added": "Added {name}",
   "accounts.switched": "Now playing as {name}",
   "accounts.signedIn": "Signed in as {name}",
+  "accounts.loginExpired": "The sign-in code expired; start again.",
   "accounts.empty": "No accounts yet",
   "accounts.emptyHint": "Add an offline account to start playing, or sign in with Microsoft for your own skin.",
   "accounts.name": "Player name",

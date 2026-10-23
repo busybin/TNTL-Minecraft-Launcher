@@ -44,9 +44,17 @@ pub struct Filter {
 
 impl Filter {
     pub fn new(game_version: impl Into<String>, loader: impl Into<String>) -> Self {
+        let loader = loader.into();
+        // Modrinth has no Legacy Fabric loader; those instances run ordinary
+        // Fabric mods against the legacy game build.
+        let loader = if loader.eq_ignore_ascii_case("legacyfabric") {
+            "fabric".to_string()
+        } else {
+            loader
+        };
         Self {
             game_version: game_version.into(),
-            loader: loader.into(),
+            loader,
         }
     }
 
@@ -464,9 +472,13 @@ impl<'a> Modrinth<'a> {
     }
 
     fn latest(&self, project: &str, filter: &Filter) -> Result<Version, ModrinthError> {
-        self.versions(project, filter)?
-            .into_iter()
-            .next()
+        let versions = self.versions(project, filter)?;
+        // Installing a stable project must not silently hand the user a beta.
+        versions
+            .iter()
+            .find(|version| version.version_type == "release")
+            .or_else(|| versions.first())
+            .cloned()
             .ok_or_else(|| ModrinthError::Invalid(format!("{project} has no build for {}", describe(filter))))
     }
 
@@ -515,6 +527,15 @@ impl<'a> Modrinth<'a> {
             let Some(version) = latest.get(&sha1) else {
                 continue;
             };
+            // Do not move a release install onto a beta/alpha. Only ask for the
+            // current channel when the candidate actually is a prerelease.
+            if version.version_type != "release"
+                && self
+                    .version_by_hash(&sha1)?
+                    .is_none_or(|current| current.version_type == "release")
+            {
+                continue;
+            }
             updates.extend(update_for(local, version, kind));
         }
         updates.sort_by_key(|update| update.name.to_lowercase());
@@ -905,6 +926,13 @@ mod tests {
         assert_eq!(encode("sodium extra"), "sodium%20extra");
         assert_eq!(encode("a/b?c=d"), "a%2Fb%3Fc%3Dd");
         assert_eq!(encode("1.20.1"), "1.20.1");
+    }
+
+    #[test]
+    fn legacy_fabric_searches_as_fabric() {
+        let filter = Filter::new("1.12.2", "legacyfabric");
+        assert_eq!(filter.loader, "fabric");
+        assert_eq!(Filter::new("1.20.1", "Forge").loader, "Forge");
     }
 
     #[test]

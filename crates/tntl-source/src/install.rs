@@ -339,7 +339,13 @@ impl<'a> Installer<'a> {
                         };
                         let mut last = 0u64;
                         let result = self.http.download(request, &mut |size| {
-                            bytes.fetch_add((size - last) as usize, Ordering::Relaxed);
+                            // A retry restarts the byte counter of this file;
+                            // drop the bytes it reported before so the total
+                            // does not shrink (or wrap around).
+                            if size < last {
+                                bytes.fetch_sub(last as usize, Ordering::Relaxed);
+                            }
+                            bytes.fetch_add(size.saturating_sub(last) as usize, Ordering::Relaxed);
                             last = size;
                             // At most one event per 100 ms keeps the channel
                             // cheap while still tracking slow connections.

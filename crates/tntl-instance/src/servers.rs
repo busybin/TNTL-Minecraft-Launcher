@@ -74,7 +74,13 @@ pub fn list(game_dir: &Path) -> Result<Vec<ServerEntry>, ServerError> {
 /// exist. Rows without an index are appended.
 pub fn save(game_dir: &Path, entries: &[ServerEntry]) -> Result<(), ServerError> {
     let path = servers_file(game_dir);
-    let mut root = nbt::read_file(&path).unwrap_or(Tag::Compound(Vec::new()));
+    let mut root = match nbt::read_file(&path) {
+        Ok(root) => root,
+        Err(NbtError::Io { source, .. }) if source.kind() == std::io::ErrorKind::NotFound => Tag::Compound(Vec::new()),
+        // Never overwrite a file that exists but cannot be decoded: the user's
+        // server list would be gone for good.
+        Err(error) => return Err(error.into()),
+    };
     if !matches!(root, Tag::Compound(_)) {
         root = Tag::Compound(Vec::new());
     }
@@ -165,6 +171,36 @@ mod tests {
             panic!("no server list");
         };
         assert_eq!(rows[0].get("icon").and_then(Tag::as_str), Some("keep-me"));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn keeps_names_with_supplementary_characters() {
+        let dir = temp_dir("emoji");
+        let entries = vec![ServerEntry {
+            name: "Fun \u{1f600}".to_string(),
+            ip: "mc.example.com".to_string(),
+            accept_textures: true,
+            index: None,
+        }];
+        save(&dir, &entries).unwrap();
+        let reread = list(&dir).unwrap();
+        assert_eq!(reread[0].name, "Fun \u{1f600}");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn refuses_to_overwrite_a_broken_file() {
+        let dir = temp_dir("broken");
+        fs::write(servers_file(&dir), b"not nbt").unwrap();
+        let entries = vec![ServerEntry {
+            name: "New".to_string(),
+            ip: "new.example.com".to_string(),
+            accept_textures: true,
+            index: None,
+        }];
+        assert!(save(&dir, &entries).is_err());
+        assert_eq!(fs::read(servers_file(&dir)).unwrap(), b"not nbt");
         fs::remove_dir_all(dir).unwrap();
     }
 }

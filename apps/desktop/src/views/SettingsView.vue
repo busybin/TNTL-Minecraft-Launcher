@@ -89,18 +89,25 @@ async function clearBackground() {
   backgroundBusy.value = false;
 }
 
+let usageRequest = 0;
+
 async function loadUsage() {
-  if (!storageInstance.value) {
-    usage.value = null;
+  const name = storageInstance.value;
+  const token = ++usageRequest;
+  usage.value = null;
+  storageStatus.value = null;
+  if (!name) {
+    storageBusy.value = false;
     return;
   }
   storageBusy.value = true;
   try {
-    usage.value = await api.diskUsage(storageInstance.value);
+    const next = await api.diskUsage(name);
+    if (token === usageRequest) usage.value = next;
   } catch (cause) {
-    storageStatus.value = String(cause);
+    if (token === usageRequest) storageStatus.value = String(cause);
   } finally {
-    storageBusy.value = false;
+    if (token === usageRequest) storageBusy.value = false;
   }
 }
 

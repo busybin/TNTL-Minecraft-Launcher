@@ -7,7 +7,7 @@
 
 #![forbid(unsafe_code)]
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -127,6 +127,17 @@ impl PackVersion {
     }
 }
 
+/// Client files without duplicate destinations. The API sometimes lists the
+/// same path twice, and two workers downloading to one file would clobber each
+/// other.
+fn unique_client_files(version: &PackVersion) -> Vec<&PackFile> {
+    let mut seen = HashSet::new();
+    version
+        .client_files()
+        .filter(|file| seen.insert(file.path.trim_start_matches("./").to_string()))
+        .collect()
+}
+
 /// Pack with its version history, newest last.
 #[derive(Debug, Clone)]
 pub struct Pack {
@@ -223,7 +234,10 @@ impl Ftb {
                 .iter()
                 .find(|target| target.name == "java")
                 .map(|target| target.version.clone()),
-            recommended_memory_mb: raw.specs.as_ref().map(|specs| (specs.recommended / 1024) as u32),
+            recommended_memory_mb: raw
+                .specs
+                .as_ref()
+                .map(|specs| specs.recommended.min(u32::MAX as u64) as u32),
             files: raw.files.into_iter().filter_map(file_from_raw).collect(),
         })
     }
@@ -241,7 +255,7 @@ impl Ftb {
             path: game_dir.to_path_buf(),
             source,
         })?;
-        let files: Vec<&PackFile> = version.client_files().collect();
+        let files = unique_client_files(version);
         let files_total = files.len();
         let bytes_total: u64 = files.iter().map(|file| file.size).sum();
         let workers = concurrency.clamp(1, 32).min(files.len().max(1));
@@ -460,7 +474,10 @@ fn pack_from_raw(raw: RawPack) -> Pack {
                     .iter()
                     .find(|target| target.name == "java")
                     .map(|target| target.version.clone()),
-                recommended_memory_mb: version.specs.as_ref().map(|specs| (specs.recommended / 1024) as u32),
+                recommended_memory_mb: version
+                    .specs
+                    .as_ref()
+                    .map(|specs| specs.recommended.min(u32::MAX as u64) as u32),
                 game_version,
             }
         })
@@ -663,7 +680,7 @@ mod tests {
         let first = &pack.versions[0];
         assert_eq!(first.game_version, "1.19.2");
         assert_eq!(first.loader.as_ref().unwrap().version, "1.19.2-43.2.6");
-        assert_eq!(first.recommended_memory_mb, Some(6));
+        assert_eq!(first.recommended_memory_mb, Some(6144));
         assert_eq!(pack.versions_after(1).len(), 1);
     }
 
@@ -685,5 +702,40 @@ mod tests {
         let missing_sha: RawFile =
             serde_json::from_str(r#"{"name":"x.jar","path":"./mods","url":"https://edge/x.jar","size":5}"#).unwrap();
         assert!(file_from_raw(missing_sha).is_none());
+    }
+
+    #[test]
+    fn duplicate_paths_are_downloaded_once() {
+        let file = |path: &str, server_only: bool| PackFile {
+            path: path.to_string(),
+            url: format!("https://edge/{path}"),
+            sha1: Some("aa".to_string()),
+            size: 5,
+            kind: "mod".to_string(),
+            client_only: false,
+            server_only,
+            optional: false,
+        };
+        let version = PackVersion {
+            id: 1,
+            name: "1.0.0".to_string(),
+            changelog: String::new(),
+            kind: "release".to_string(),
+            updated: 0,
+            game_version: "1.20.1".to_string(),
+            loader: None,
+            java: None,
+            recommended_memory_mb: None,
+            files: vec![
+                file("./mods/a.jar", false),
+                file("mods/a.jar", false),
+                file("mods/b.jar", false),
+                file("mods/server.jar", true),
+            ],
+        };
+        let files = unique_client_files(&version);
+        assert_eq!(files.len(), 2);
+        assert_eq!(files[0].path, "./mods/a.jar");
+        assert_eq!(files[1].path, "mods/b.jar");
     }
 }
