@@ -399,7 +399,7 @@ const en: Record<string, string> = {
   "settings.javaInstalled": "Installed {component} {version}",
   "settings.javaAlready": "{component} {version} is already installed",
   "settings.about": "About",
-  "settings.aboutText": "TNTL 1.0.0 · GPL-3.0-or-later",
+  "settings.aboutText": "TNTL (TNT Launcher) 1.0.0 · GPL-3.0-or-later",
   "settings.instances": "Instances",
   "settings.gameFiles": "Game files",
   "settings.platforms": "Platforms",
@@ -421,7 +421,7 @@ const en: Record<string, string> = {
   "settings.quitOnLaunch": "Quit launcher when the game starts",
   "settings.quitOnLaunchHint": "The game keeps running; its log is still written to the instance.",
 
-  "onboarding.title": "Welcome to TNTL",
+  "onboarding.title": "Welcome to TNTL (TNT Launcher)",
   "onboarding.body": "Official Mojang downloads, Fabric, Quilt, Forge and NeoForge, Modrinth mods and packs — no mirrors and no telemetry.",
   "onboarding.language": "Language",
   "onboarding.theme": "Theme",

@@ -1,10 +1,15 @@
-# TNTL
+# TNTL — TNT Launcher
+
+<p align="center">
+  <img src="assets/logo.png" alt="TNTL" width="180">
+</p>
 
 <p align="center">
 </p>
 
-A Minecraft launcher for **Windows and Linux**, built from scratch. Rust core,
-headless CLI and a Tauri 2 desktop shell.
+TNTL stands for **TNT Launcher**. It is a Minecraft launcher for **Windows and
+Linux**, built from scratch: a Rust core, a headless CLI and a Tauri 2 desktop
+shell. It is in beta, and the current release is a test build.
 
 Status: the core installs vanilla, Fabric, Quilt, Legacy Fabric, Forge and
 NeoForge versions from the official upstreams and launches them, including

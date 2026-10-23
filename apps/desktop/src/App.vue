@@ -416,8 +416,8 @@ onUnmounted(() => {
 
   <div class="shell">
     <aside class="rail">
-      <div class="logo" title="TNTL">
-        <Icon name="cube" :size="22" />
+      <div class="logo" title="TNTL (TNT Launcher)">
+        <img src="/logo.png" alt="TNTL" />
       </div>
 
       <nav>
@@ -629,9 +629,15 @@ onUnmounted(() => {
   width: 44px;
   height: 44px;
   border-radius: 14px;
-  color: #06210f;
-  background: linear-gradient(145deg, #7cf0a5, #43cf7c);
-  box-shadow: 0 10px 26px rgba(92, 224, 140, 0.3);
+  overflow: hidden;
+  background: rgba(124, 240, 165, 0.08);
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.28);
+}
+
+.logo img {
+  width: 44px;
+  height: 44px;
+  object-fit: contain;
 }
 
 nav {

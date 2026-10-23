@@ -399,7 +399,7 @@ const zh: Record<string, string> = {
   "settings.javaInstalled": "已安装 {component} {version}",
   "settings.javaAlready": "{component} {version} 已经装好了",
   "settings.about": "关于",
-  "settings.aboutText": "TNTL 1.0.0 · GPL-3.0-or-later",
+  "settings.aboutText": "TNTL（TNT Launcher）1.0.0 · GPL-3.0-or-later",
   "settings.instances": "实例",
   "settings.gameFiles": "游戏文件",
   "settings.platforms": "平台",
@@ -421,7 +421,7 @@ const zh: Record<string, string> = {
   "settings.quitOnLaunch": "游戏启动后退出启动器",
   "settings.quitOnLaunchHint": "游戏会继续运行，日志仍写进实例目录。",
 
-  "onboarding.title": "欢迎使用 TNTL",
+  "onboarding.title": "欢迎使用 TNTL（TNT Launcher）",
   "onboarding.body": "Mojang 官方下载、Fabric / Quilt / Forge / NeoForge、Modrinth 模组与整合包 —— 无镜像、无遥测。",
   "onboarding.language": "语言",
   "onboarding.theme": "主题",

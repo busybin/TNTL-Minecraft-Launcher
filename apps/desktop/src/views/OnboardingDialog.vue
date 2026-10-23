@@ -37,7 +37,7 @@ async function finish(action: "close" | "install" | "importMc") {
   <div class="onboarding-overlay">
     <section class="onboarding">
       <div class="head">
-        <span class="logo"><Icon name="cube" :size="26" /></span>
+        <span class="logo"><img src="/logo.png" alt="TNTL" /></span>
         <div>
           <h2>{{ t("onboarding.title") }}</h2>
           <p>{{ t("onboarding.body") }}</p>
@@ -123,9 +123,15 @@ async function finish(action: "close" | "install" | "importMc") {
   height: 52px;
   flex: none;
   border-radius: 16px;
-  color: #06210f;
-  background: linear-gradient(145deg, #7cf0a5, #43cf7c);
-  box-shadow: 0 10px 26px rgba(92, 224, 140, 0.3);
+  overflow: hidden;
+  background: rgba(124, 240, 165, 0.08);
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.28);
+}
+
+.logo img {
+  width: 52px;
+  height: 52px;
+  object-fit: contain;
 }
 
 h2 {
