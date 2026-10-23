@@ -45,6 +45,7 @@ const props = defineProps<{
   modpack?: string | null;
   running?: boolean;
   busy?: boolean;
+  reload?: number;
 }>();
 const emit = defineEmits<{
   close: [];
@@ -376,26 +377,40 @@ onMounted(async () => {
       .map(([key, value]) => `${key}=${value}`)
       .join("\n");
     serverText.value = serverToText(config.value.server);
-    const boot = await api.bootstrap();
-    java.value = boot.java;
-    accounts.value = boot.accounts;
-    const view = boot.instances.find((entry) => entry.name === props.name);
-    if (view) {
-      playtime.value = { seconds: view.playtime_seconds, launches: view.launches, last: view.last_played };
-    }
-    mods.value = await api.listMods(props.name);
-    await Promise.all([
-      reloadContent(),
-      reloadWorlds(),
-      loadIcon(),
-      reloadServers().then(pingAll),
-      reloadMedia(),
-      reloadLoader(),
-    ]);
+    await reloadLists();
+    await loadIcon();
   } catch (cause) {
     error.value = String(cause);
   }
 });
+
+/** The toolbar refresh keeps the form as typed and only reloads derived lists. */
+async function reloadLists() {
+  const instance = config.value?.name ?? props.name;
+  const boot = await api.bootstrap();
+  java.value = boot.java;
+  accounts.value = boot.accounts;
+  const view = boot.instances.find((entry) => entry.name === instance);
+  if (view) {
+    playtime.value = { seconds: view.playtime_seconds, launches: view.launches, last: view.last_played };
+  }
+  mods.value = await api.listMods(instance);
+  await Promise.all([
+    reloadContent(),
+    reloadWorlds(),
+    reloadServers().then(pingAll),
+    reloadMedia(),
+    reloadLoader(),
+  ]);
+}
+
+watch(
+  () => props.reload,
+  () => {
+    if (!config.value) return;
+    reloadLists().catch((cause) => (error.value = String(cause)));
+  },
+);
 
 onBeforeUnmount(() => {
   unlisten.forEach((off) => off());

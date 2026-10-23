@@ -44,6 +44,7 @@ const logLoading = ref(false);
 
 const detailInstance = ref<string | null>(null);
 const detailKey = ref(0);
+const reloadTick = ref(0);
 const detailModpack = computed(
   () => instances.value.find((instance) => instance.name === detailInstance.value)?.modpack ?? null,
 );
@@ -180,13 +181,25 @@ async function showLog(name: string) {
   }
 }
 
+function refreshAll() {
+  if (detailInstance.value) reloadTick.value += 1;
+  refresh();
+}
+
+function goPage(next: Page) {
+  detailInstance.value = null;
+  page.value = next;
+}
+
 function openDetail(name: string) {
+  page.value = "instances";
   detailInstance.value = name;
   detailKey.value += 1;
 }
 
 function closeDetail() {
   detailInstance.value = null;
+  page.value = "instances";
 }
 
 async function remove(name: string) {
@@ -342,7 +355,7 @@ async function onDrop(paths: string[]) {
       await api.addLocalContent(detailInstance.value, "resourcepack", file);
       notify(t("app.droppedContent", { file: file.split(/[\\/]/).pop() ?? file }));
     }
-    detailKey.value += 1;
+    reloadTick.value += 1;
   } catch (cause) {
     error.value = String(cause);
   }
@@ -407,7 +420,7 @@ onUnmounted(() => {
           class="nav-item"
           :class="{ active: page === item.id }"
           :title="item.label"
-          @click="page = item.id"
+          @click="goPage(item.id)"
         >
           <Icon :name="item.icon" :size="20" />
           <span>{{ item.label }}</span>
@@ -415,7 +428,7 @@ onUnmounted(() => {
       </nav>
 
       <div class="rail-foot">
-        <button class="icon" :title="t('app.refresh')" @click="refresh">
+        <button class="icon" :title="t('app.refresh')" @click="refreshAll">
           <Icon name="refresh" />
         </button>
       </div>
@@ -431,6 +444,7 @@ onUnmounted(() => {
         :modpack="detailModpack"
         :running="running === detailInstance"
         :busy="busy === detailInstance"
+        :reload="reloadTick"
         @close="closeDetail"
         @saved="onSaved"
         @duplicated="onDuplicated"
@@ -467,7 +481,7 @@ onUnmounted(() => {
             @log="showLog"
             @open="openDetail"
             @remove="remove"
-            @new="page = 'install'"
+            @new="goPage('install')"
             @import-mc="openImport()"
             @import-archive="pickArchive"
             @modpack="openModpack"
@@ -488,7 +502,7 @@ onUnmounted(() => {
             :accounts="bootstrap?.accounts ?? { current: null, accounts: [], client_id: false }"
             @changed="refresh"
             @notify="notify"
-            @open-settings="page = 'settings'"
+            @open-settings="goPage('settings')"
           />
 
           <SettingsView
@@ -556,7 +570,7 @@ onUnmounted(() => {
       :settings="settings"
       @close="onboardingOpen = false"
       @settings="onSettings"
-      @install="page = 'install'"
+      @install="goPage('install')"
       @import-mc="openImport()"
     />
 
