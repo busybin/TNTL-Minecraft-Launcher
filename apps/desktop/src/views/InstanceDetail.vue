@@ -40,8 +40,70 @@ import { t } from "../i18n";
 import { maybePromptJava } from "../javaPrompt";
 import { useTransfer } from "../progress";
 
-const props = defineProps<{ name: string; modpack?: string | null; running?: boolean }>();
-const emit = defineEmits<{ close: []; saved: []; duplicated: [name: string] }>();
+const props = defineProps<{
+  name: string;
+  modpack?: string | null;
+  running?: boolean;
+  busy?: boolean;
+}>();
+const emit = defineEmits<{
+  close: [];
+  saved: [name: string];
+  duplicated: [name: string];
+  launch: [name: string];
+  stop: [];
+  log: [name: string];
+  remove: [name: string];
+}>();
+
+type Tab =
+  | "overview"
+  | "loader"
+  | "launch"
+  | "mods"
+  | "resourcepacks"
+  | "shaders"
+  | "worlds"
+  | "datapacks"
+  | "servers"
+  | "logs"
+  | "integrity"
+  | "manage";
+
+const tab = ref<Tab>("overview");
+
+const TAB_GROUPS: { label: string; items: { id: Tab; label: string; icon: string }[] }[] = [
+  {
+    label: "detail.group.instance",
+    items: [
+      { id: "overview", label: "detail.overview", icon: "cube" },
+      { id: "loader", label: "editor.loader", icon: "package" },
+      { id: "launch", label: "editor.launch", icon: "play" },
+    ],
+  },
+  {
+    label: "detail.group.content",
+    items: [
+      { id: "mods", label: "editor.mods", icon: "spark" },
+      { id: "resourcepacks", label: "editor.resourcePacks", icon: "image" },
+      { id: "shaders", label: "editor.shaders", icon: "image" },
+      { id: "worlds", label: "editor.worlds", icon: "folder" },
+      { id: "datapacks", label: "editor.datapacks", icon: "package" },
+    ],
+  },
+  {
+    label: "detail.group.data",
+    items: [
+      { id: "servers", label: "editor.servers", icon: "server" },
+      { id: "logs", label: "detail.logsTab", icon: "terminal" },
+      { id: "integrity", label: "editor.integrity", icon: "check" },
+    ],
+  },
+  {
+    label: "detail.group.manage",
+    items: [{ id: "manage", label: "detail.manage", icon: "settings" }],
+  },
+];
 
 const config = ref<InstanceConfig | null>(null);
 const playtime = ref<{ seconds: number; launches: number; last: number | null } | null>(null);
@@ -991,6 +1053,37 @@ const missingDeps = computed(() => {
   return [...ids];
 });
 
+function tabCount(id: Tab): number | null {
+  switch (id) {
+    case "mods":
+      return mods.value.length || null;
+    case "resourcepacks":
+      return resourcePacks.value.length || null;
+    case "shaders":
+      return shaders.value.length || null;
+    case "worlds":
+      return worlds.value.length || null;
+    case "datapacks":
+      return datapacks.value.length || null;
+    case "servers":
+      return servers.value.length || null;
+    case "logs":
+      return crashes.value.length + shots.value.length || null;
+    default:
+      return null;
+  }
+}
+
+function openGameDir() {
+  const gameDir = config.value?.game_dir;
+  if (!gameDir) return;
+  api.openPath(gameDir).catch((cause) => (error.value = String(cause)));
+}
+
+function removeInstance() {
+  emit("remove", props.name);
+}
+
 async function installMissingDeps() {
   if (props.running) return;
   depsBusy.value = true;
@@ -1053,7 +1146,7 @@ async function applyPackUpdate(target: PackTarget) {
     packUpdate.value = null;
     config.value = await api.loadInstance(props.name);
     await Promise.all([reloadMods(), reloadContent()]);
-    emit("saved");
+    emit("saved", config.value.name);
   } catch (cause) {
     const message = String(cause);
     if (!maybePromptJava(message, () => void applyPackUpdate(target))) error.value = message;
@@ -1085,6 +1178,7 @@ async function save() {
     if (nextName !== props.name) {
       await api.renameInstance(props.name, nextName);
       config.value.name = nextName;
+      name.value = nextName;
     }
     await api.saveInstance({
       ...config.value,
@@ -1101,7 +1195,7 @@ async function save() {
       notes: config.value.notes?.trim() ?? "",
       account: config.value.account,
     });
-    emit("saved");
+    emit("saved", nextName);
   } catch (cause) {
     error.value = String(cause);
   } finally {
@@ -1111,23 +1205,78 @@ async function save() {
 </script>
 
 <template>
-  <div class="overlay" @click.self="$emit('close')">
-    <section class="dialog">
-      <header>
-        <span class="chip"><Icon name="edit" :size="16" /></span>
-        <div class="head-text">
-          <h2>{{ name }}</h2>
-          <p>{{ t("editor.instanceSettings") }}</p>
-          <p v-if="playtimeText" class="mono">{{ playtimeText }}</p>
+  <section class="detail">
+    <header class="detail-head">
+      <button class="icon back" :title="t('detail.back')" @click="$emit('close')">
+        <Icon name="chevron" />
+      </button>
+      <div class="head-art">
+        <img v-if="iconUrl" :src="iconUrl" alt="" />
+        <Icon v-else name="cube" :size="26" />
+      </div>
+      <div class="head-text">
+        <h1>{{ name }}</h1>
+        <div class="chips">
+          <span class="badge version mono">{{ config?.version_id ?? "…" }}</span>
+          <span v-if="loaderStatus?.kind" class="badge">
+            {{ LOADER_LABELS[loaderStatus.kind] }} {{ loaderStatus.version }}
+          </span>
+          <span v-else class="badge">Vanilla</span>
+          <span v-if="modpack" class="badge"><Icon name="package" :size="12" />{{ modpack }}</span>
+          <span v-if="playtimeText" class="badge"><Icon name="clock" :size="12" />{{ playtimeText }}</span>
+          <span v-if="running" class="badge ok">{{ t("detail.running") }}</span>
         </div>
-        <button class="icon" :title="t('action.close')" @click="$emit('close')"><Icon name="close" /></button>
-      </header>
+      </div>
+      <div class="head-actions">
+        <button class="ghost" @click="$emit('log', props.name)">
+          <Icon name="terminal" :size="15" />{{ t("detail.logs") }}
+        </button>
+        <button v-if="running" class="danger" @click="$emit('stop')">
+          <Icon name="stop" :size="14" />{{ t("detail.stop") }}
+        </button>
+        <button
+          v-else
+          class="primary play"
+          :disabled="props.busy"
+          @click="$emit('launch', props.name)"
+        >
+          <Icon name="play" :size="16" />
+          {{ props.busy ? t("instances.starting") : t("detail.play") }}
+        </button>
+      </div>
+    </header>
 
-      <p v-if="error" class="error">{{ error }}</p>
-      <p v-if="running" class="warn-note"><Icon name="alert" :size="15" />{{ t("editor.runningLocked") }}</p>
+    <div class="detail-body">
+      <nav class="side">
+        <div class="side-scroll scroll">
+          <template v-for="group in TAB_GROUPS" :key="group.label">
+            <p class="side-label">{{ t(group.label) }}</p>
+            <button
+              v-for="item in group.items"
+              :key="item.id"
+              class="side-item"
+              :class="{ active: tab === item.id }"
+              @click="tab = item.id"
+            >
+              <Icon :name="item.icon" :size="16" />
+              <span>{{ t(item.label) }}</span>
+              <span v-if="tabCount(item.id)" class="count">{{ tabCount(item.id) }}</span>
+            </button>
+          </template>
+        </div>
+        <div class="side-foot">
+          <button class="primary" :disabled="saving || !config || running" @click="save">
+            {{ saving ? t("editor.saving") : t("editor.save") }}
+          </button>
+        </div>
+      </nav>
 
-      <div v-if="config" class="body scroll">
-        <div v-if="modpack" class="group">
+      <div class="panel scroll">
+        <p v-if="error" class="error" @click="error = null">{{ error }}</p>
+        <p v-if="running" class="warn-note"><Icon name="alert" :size="15" />{{ t("editor.runningLocked") }}</p>
+
+        <div v-if="config" class="pane-body">
+        <div v-if="tab === 'overview' && modpack" class="group">
           <div class="group-head">
             <h3>
               {{ t("editor.modpack") }}
@@ -1173,7 +1322,7 @@ async function save() {
           <p v-else-if="bundleStatus" class="hint">{{ bundleStatus }}</p>
         </div>
 
-        <div class="group">
+        <div v-if="tab === 'overview'" class="group">
           <h3>{{ t("editor.identity") }}</h3>
           <div class="identity-row">
             <div class="icon-preview">
@@ -1203,7 +1352,7 @@ async function save() {
           </label>
         </div>
 
-        <div class="group">
+        <div v-if="tab === 'overview'" class="group">
           <h3>{{ t("editor.game") }}</h3>
           <div class="grid">
             <label>
@@ -1248,7 +1397,17 @@ async function save() {
           </div>
         </div>
 
-        <div class="group">
+        <div v-if="tab === 'overview' && config.game_dir" class="group">
+          <h3>{{ t("detail.gameDir") }}</h3>
+          <div class="field-row">
+            <span class="path mono">{{ config.game_dir }}</span>
+            <button class="ghost small" @click="openGameDir">
+              <Icon name="folder" :size="13" /> {{ t("editor.openFolder") }}
+            </button>
+          </div>
+        </div>
+
+        <div v-if="tab === 'loader'" class="group">
           <div class="group-head">
             <h3>
               {{ t("editor.loader") }}
@@ -1373,7 +1532,7 @@ async function save() {
           <p class="hint">{{ t("editor.loaderHint") }}</p>
         </div>
 
-        <div class="group">
+        <div v-if="tab === 'launch'" class="group">
           <h3>{{ t("editor.launch") }}</h3>
           <div class="grid">
             <label>
@@ -1396,7 +1555,7 @@ async function save() {
           </label>
         </div>
 
-        <div class="group">
+        <div v-if="tab === 'servers'" class="group">
           <div class="group-head">
             <h3>{{ t("editor.servers") }} <span v-if="servers.length" class="count">{{ servers.length }}</span></h3>
             <button class="ghost small" @click="addServer">
@@ -1439,7 +1598,7 @@ async function save() {
           </ul>
         </div>
 
-        <div class="group">
+        <div v-if="tab === 'worlds'" class="group">
           <div class="group-head">
             <h3>{{ t("editor.worlds") }} <span v-if="worlds.length" class="count">{{ worlds.length }}</span></h3>
             <button class="ghost small" :disabled="worldBusy !== null" @click="importWorld">
@@ -1499,7 +1658,7 @@ async function save() {
           </template>
         </div>
 
-        <div class="group">
+        <div v-if="tab === 'datapacks'" class="group">
           <div class="group-head">
             <h3>{{ t("editor.datapacks") }} <span v-if="datapacks.length" class="count">{{ datapacks.length }}</span></h3>
             <button class="ghost small" :disabled="datapackBusy !== null || running || !datapackWorld" @click="addDatapack">
@@ -1551,7 +1710,7 @@ async function save() {
           <p v-if="datapackStatus" class="hint">{{ datapackStatus }}</p>
         </div>
 
-        <div class="group">
+        <div v-if="tab === 'logs'" class="group">
           <div class="group-head">
             <h3>{{ t("editor.crashes") }} <span v-if="crashes.length" class="count">{{ crashes.length }}</span></h3>
             <button class="ghost small" @click="reloadMedia">
@@ -1597,7 +1756,7 @@ async function save() {
           </div>
         </div>
 
-        <div class="group">
+        <div v-if="tab === 'launch'" class="group">
           <h3>{{ t("editor.arguments") }}</h3>
           <label>
             <span>{{ t("editor.jvmArgs") }} <small>{{ t("editor.onePerLine") }}</small></span>
@@ -1617,7 +1776,7 @@ async function save() {
           </label>
         </div>
 
-        <div class="group">
+        <div v-if="tab === 'mods'" class="group">
           <div class="group-head">
             <h3>
               {{ t("editor.mods") }}
@@ -1700,7 +1859,7 @@ async function save() {
           </ul>
         </div>
 
-        <div class="group">
+        <div v-if="tab === 'resourcepacks'" class="group">
           <div class="group-head">
             <h3>
               {{ t("editor.resourcePacks") }}
@@ -1747,7 +1906,7 @@ async function save() {
           </ul>
         </div>
 
-        <div class="group">
+        <div v-if="tab === 'shaders'" class="group">
           <div class="group-head">
             <h3>
               {{ t("editor.shaders") }}
@@ -1792,7 +1951,7 @@ async function save() {
           <p v-if="shaders.length && !shaderToggle" class="hint">{{ t("editor.shadersNeedIris") }}</p>
         </div>
 
-        <div class="group">
+        <div v-if="tab === 'integrity'" class="group">
           <div class="group-head">
             <h3>{{ t("editor.integrity") }}</h3>
             <button
@@ -1818,35 +1977,44 @@ async function save() {
           </p>
         </div>
 
-        <p v-if="config.game_dir" class="hint">
-          <Icon name="folder" :size="13" /><span class="mono">{{ config.game_dir }}</span>
-        </p>
-      </div>
-      <p v-if="exportStatus" class="hint">{{ exportStatus }}</p>
-      <p v-if="archiveStatus" class="hint">{{ archiveStatus }}</p>
+        <div v-if="tab === 'manage'" class="group">
+          <h3>{{ t("detail.manage") }}</h3>
+          <div class="manage-row">
+            <button class="ghost" @click="duplicateOpen = !duplicateOpen">
+              <Icon name="copy" :size="14" />{{ t("editor.duplicate") }}
+            </button>
+            <button class="ghost" :disabled="archiving" @click="exportArchive">
+              <Icon name="package" :size="14" />
+              {{ archiving ? t("editor.working") : t("editor.exportArchive") }}
+            </button>
+            <button class="ghost" :disabled="exporting" @click="exportPack">
+              <Icon name="download" :size="14" />
+              {{ exporting ? t("editor.working") : t("editor.export") }}
+            </button>
+          </div>
+          <div v-if="duplicateOpen" class="field-row">
+            <input v-model="duplicateName" spellcheck="false" :placeholder="t('editor.duplicateName')" />
+            <button class="ghost small" @click="duplicateOpen = false">{{ t("action.cancel") }}</button>
+            <button class="primary small" :disabled="duplicating || !duplicateName.trim()" @click="duplicate">
+              {{ duplicating ? t("editor.working") : t("editor.duplicate") }}
+            </button>
+          </div>
+          <p v-if="exportStatus" class="hint">{{ exportStatus }}</p>
+          <p v-if="archiveStatus" class="hint">{{ archiveStatus }}</p>
+        </div>
 
-      <div v-if="duplicateOpen" class="duplicate-bar">
-        <input v-model="duplicateName" spellcheck="false" :placeholder="t('editor.duplicateName')" />
-        <button class="ghost small" @click="duplicateOpen = false">{{ t("action.cancel") }}</button>
-        <button class="primary small" :disabled="duplicating || !duplicateName.trim()" @click="duplicate">
-          {{ duplicating ? t("editor.working") : t("editor.duplicate") }}
-        </button>
+        <div v-if="tab === 'manage'" class="group danger-zone">
+          <h3>{{ t("detail.dangerZone") }}</h3>
+          <p class="hint">{{ t("detail.deleteHint") }}</p>
+          <div class="manage-row">
+            <button class="danger" :disabled="running" @click="removeInstance">
+              <Icon name="trash" :size="14" />{{ t("detail.delete") }}
+            </button>
+          </div>
+        </div>
+        </div>
       </div>
-
-      <footer>
-        <button class="ghost" @click="duplicateOpen = !duplicateOpen">{{ t("editor.duplicate") }}</button>
-        <button class="ghost" :disabled="archiving" @click="exportArchive">
-          {{ archiving ? t("editor.working") : t("editor.exportArchive") }}
-        </button>
-        <button class="ghost" :disabled="exporting" @click="exportPack">
-          {{ exporting ? t("editor.working") : t("editor.export") }}
-        </button>
-        <button class="ghost" @click="$emit('close')">{{ t("action.cancel") }}</button>
-        <button class="primary" :disabled="saving || !config || running" @click="save">
-          {{ saving ? t("editor.saving") : t("editor.save") }}
-        </button>
-      </footer>
-    </section>
+    </div>
 
     <ModrinthDialog
       v-if="browsing"
@@ -1855,76 +2023,220 @@ async function save() {
       @close="browsing = false"
       @installed="onBrowsed"
     />
-  </div>
+  </section>
 </template>
 
 <style scoped>
-.overlay {
-  position: fixed;
-  inset: 0;
-  background: var(--overlay);
-  backdrop-filter: blur(6px);
-  display: grid;
-  place-items: center;
-  padding: 36px;
-  z-index: 21;
-}
-
-.dialog {
-  width: min(640px, 100%);
-  max-height: 100%;
+.detail {
+  flex: 1;
+  min-height: 0;
   display: flex;
   flex-direction: column;
-  background: linear-gradient(180deg, var(--dialog-a), var(--dialog-b));
-  border: 1px solid var(--border-strong);
-  border-radius: 18px;
-  box-shadow: 0 30px 80px rgba(0, 0, 0, 0.6);
-  overflow: hidden;
+  gap: 14px;
   animation: rise 180ms ease both;
 }
 
-header {
+.detail-head {
+  flex: none;
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 14px;
   padding: 16px 18px;
-  border-bottom: 1px solid var(--border);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: linear-gradient(180deg, var(--card-a), var(--card-b));
 }
 
-.chip {
+.back svg {
+  transform: rotate(180deg);
+}
+
+.head-art {
+  flex: none;
+  width: 54px;
+  height: 54px;
+  border-radius: 14px;
+  overflow: hidden;
   display: grid;
   place-items: center;
-  width: 34px;
-  height: 34px;
-  border-radius: 10px;
   color: var(--accent);
   background: rgba(92, 224, 140, 0.1);
   border: 1px solid rgba(92, 224, 140, 0.2);
 }
 
+.head-art img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
 .head-text {
   flex: 1;
   min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
 }
 
-h2 {
+.head-text h1 {
   margin: 0;
-  font-size: 15px;
+  font-size: 20px;
+  line-height: 1.15;
+  letter-spacing: -0.01em;
+  word-break: break-word;
+}
+
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.chips .badge svg {
+  opacity: 0.75;
+}
+
+.badge.version {
+  color: var(--text);
+  border-color: var(--border-strong);
+  background: var(--surface-4);
+}
+
+.head-actions {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.head-actions .play {
+  height: 40px;
+  padding: 0 20px;
+}
+
+.detail-body {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: 208px minmax(0, 1fr);
+  gap: 14px;
+}
+
+.side {
+  min-height: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: linear-gradient(180deg, var(--card-a), var(--card-b));
+}
+
+.side-scroll {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.side-label {
+  margin: 8px 6px 2px;
+  font-size: 9px;
+  font-weight: 650;
+  line-height: 1.2;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--muted-2);
+}
+
+.side-label:first-child {
+  margin-top: 0;
+}
+
+.side-item {
+  width: 100%;
+  flex-direction: row;
+  justify-content: flex-start;
+  gap: 8px;
+  padding: 6px 9px;
+  border-color: transparent;
+  background: transparent;
+  color: var(--muted);
+  font-size: 12px;
+  border-radius: 9px;
+  text-align: left;
+}
+
+.side-item:hover:not(:disabled) {
+  color: var(--text);
+  background: var(--surface-3);
+  border-color: transparent;
+}
+
+.side-item.active {
+  color: var(--text);
+  background: var(--accent-soft);
+  border-color: rgba(92, 224, 140, 0.22);
+}
+
+.side-item.active svg {
+  color: var(--accent);
+}
+
+.side-item .count {
+  margin-left: auto;
+  font-size: 10px;
+  color: var(--muted-2);
+}
+
+.side-foot {
+  margin-top: auto;
+  padding-top: 10px;
+}
+
+.side-foot .primary {
+  width: 100%;
+  justify-content: center;
+}
+
+.panel {
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding: 18px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: linear-gradient(180deg, var(--dialog-a), var(--dialog-b));
+}
+
+.pane-body {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+.path {
+  flex: 1;
+  min-width: 0;
+  font-size: 11px;
+  color: var(--muted-2);
   word-break: break-all;
 }
 
-.head-text p {
-  margin: 2px 0 0;
-  font-size: 11px;
-  color: var(--muted);
+.manage-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
 }
 
-.body {
-  padding: 18px;
-  display: flex;
-  flex-direction: column;
-  gap: 18px;
-  min-height: 0;
+.danger-zone {
+  border-top: 1px solid var(--border);
+  padding-top: 16px;
 }
 
 .group {
@@ -1972,7 +2284,7 @@ textarea {
   display: flex;
   align-items: center;
   gap: 8px;
-  margin: 0 18px;
+  margin: 0;
   font-size: 12px;
   color: var(--warning);
   background: rgba(255, 200, 87, 0.08);
@@ -2098,8 +2410,6 @@ textarea {
   display: flex;
   flex-direction: column;
   gap: 6px;
-  max-height: 190px;
-  overflow-y: auto;
 }
 
 .mods li {
@@ -2151,31 +2461,6 @@ textarea {
   color: var(--accent);
   border-color: rgba(92, 224, 140, 0.4);
   background: rgba(92, 224, 140, 0.12);
-}
-
-footer {
-  display: flex;
-  justify-content: flex-end;
-  gap: 8px;
-  padding: 14px 18px;
-  border-top: 1px solid var(--border);
-  background: var(--surface-1);
-}
-
-footer .ghost:first-child {
-  margin-right: auto;
-}
-
-.duplicate-bar {
-  display: flex;
-  gap: 8px;
-  padding: 10px 18px;
-  border-top: 1px solid var(--border);
-  background: rgba(92, 224, 140, 0.04);
-}
-
-.duplicate-bar input {
-  flex: 1;
 }
 
 .field-row {

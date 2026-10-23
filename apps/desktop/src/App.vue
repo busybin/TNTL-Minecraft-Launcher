@@ -18,7 +18,7 @@ import InstallView from "./views/InstallView.vue";
 import SettingsView from "./views/SettingsView.vue";
 import AccountsView from "./views/AccountsView.vue";
 import GameConsole from "./views/GameConsole.vue";
-import InstanceEditor from "./views/InstanceEditor.vue";
+import InstanceDetail from "./views/InstanceDetail.vue";
 import ImportDialog from "./views/ImportDialog.vue";
 import ModpackDialog from "./views/ModpackDialog.vue";
 import OnboardingDialog from "./views/OnboardingDialog.vue";
@@ -42,11 +42,10 @@ const consoleLines = ref<string[]>([]);
 const consoleExit = ref<GameExit | null>(null);
 const logLoading = ref(false);
 
-const editorOpen = ref(false);
-const editorInstance = ref<string | null>(null);
-const editorKey = ref(0);
-const editorModpack = computed(
-  () => instances.value.find((instance) => instance.name === editorInstance.value)?.modpack ?? null,
+const detailInstance = ref<string | null>(null);
+const detailKey = ref(0);
+const detailModpack = computed(
+  () => instances.value.find((instance) => instance.name === detailInstance.value)?.modpack ?? null,
 );
 
 const importOpen = ref(false);
@@ -181,15 +180,20 @@ async function showLog(name: string) {
   }
 }
 
-function edit(name: string) {
-  editorInstance.value = name;
-  editorOpen.value = true;
+function openDetail(name: string) {
+  detailInstance.value = name;
+  detailKey.value += 1;
+}
+
+function closeDetail() {
+  detailInstance.value = null;
 }
 
 async function remove(name: string) {
   if (!window.confirm(t("app.deleteConfirm", { name }))) return;
   try {
     await api.deleteInstance(name);
+    if (detailInstance.value === name) detailInstance.value = null;
     notify(t("app.deleted", { name }));
     await refresh();
   } catch (cause) {
@@ -197,14 +201,16 @@ async function remove(name: string) {
   }
 }
 
-function onSaved() {
-  editorOpen.value = false;
+function onSaved(next: string) {
   notify(t("app.saved"));
+  if (next !== detailInstance.value) {
+    detailInstance.value = next;
+    detailKey.value += 1;
+  }
   refresh();
 }
 
 function onDuplicated(name: string) {
-  editorOpen.value = false;
   notify(t("app.duplicated", { name }));
   refresh();
 }
@@ -324,19 +330,19 @@ async function onDrop(paths: string[]) {
     return;
   }
   if (!lower.endsWith(".jar") && !lower.endsWith(".zip")) return;
-  if (!editorOpen.value || !editorInstance.value) {
+  if (!detailInstance.value) {
     notify(t("app.dropNeedInstance"));
     return;
   }
   try {
     if (lower.endsWith(".jar")) {
-      await api.addLocalMod(editorInstance.value, file);
+      await api.addLocalMod(detailInstance.value, file);
       notify(t("app.droppedMod", { file: file.split(/[\\/]/).pop() ?? file }));
     } else {
-      await api.addLocalContent(editorInstance.value, "resourcepack", file);
+      await api.addLocalContent(detailInstance.value, "resourcepack", file);
       notify(t("app.droppedContent", { file: file.split(/[\\/]/).pop() ?? file }));
     }
-    editorKey.value += 1;
+    detailKey.value += 1;
   } catch (cause) {
     error.value = String(cause);
   }
@@ -416,69 +422,87 @@ onUnmounted(() => {
     </aside>
 
     <main>
-      <header class="topbar">
-        <div class="titles">
-          <h1>{{ heading.title }}</h1>
-          <p class="sub">{{ heading.subtitle }}</p>
-        </div>
-        <div class="top-actions">
-          <span class="root mono" :title="root"><Icon name="folder" :size="13" />{{ shortRoot }}</span>
-          <button v-if="running" class="running-pill" @click="consoleOpen = true">
-            <i class="dot" />
-            {{ running }}
-          </button>
-        </div>
-      </header>
-
       <p v-if="error" class="error" @click="error = null">{{ error }}</p>
 
-      <Transition name="page" mode="out-in">
-        <InstancesView
-          v-if="page === 'instances'"
-          key="instances"
-          :instances="instances"
-          :running="running"
-          :busy="busy"
-          @launch="launch"
-          @stop="stop"
-          @log="showLog"
-          @edit="edit"
-          @remove="remove"
-          @new="page = 'install'"
-          @import-mc="openImport()"
-          @import-archive="pickArchive"
-          @modpack="openModpack"
-          @refresh="refresh"
-        />
+      <InstanceDetail
+        v-if="detailInstance"
+        :key="`${detailInstance}-${detailKey}`"
+        :name="detailInstance"
+        :modpack="detailModpack"
+        :running="running === detailInstance"
+        :busy="busy === detailInstance"
+        @close="closeDetail"
+        @saved="onSaved"
+        @duplicated="onDuplicated"
+        @launch="launch"
+        @stop="stop"
+        @log="showLog"
+        @remove="remove"
+      />
 
-        <InstallView
-          v-else-if="page === 'install'"
-          key="install"
-          :installed="bootstrap?.installed_versions ?? []"
-          @installed="refresh"
-          @console="showLog"
-        />
+      <template v-else>
+        <header class="topbar">
+          <div class="titles">
+            <h1>{{ heading.title }}</h1>
+            <p class="sub">{{ heading.subtitle }}</p>
+          </div>
+          <div class="top-actions">
+            <span class="root mono" :title="root"><Icon name="folder" :size="13" />{{ shortRoot }}</span>
+            <button v-if="running" class="running-pill" @click="consoleOpen = true">
+              <i class="dot" />
+              {{ running }}
+            </button>
+          </div>
+        </header>
 
-        <AccountsView
-          v-else-if="page === 'accounts'"
-          key="accounts"
-          :accounts="bootstrap?.accounts ?? { current: null, accounts: [], client_id: false }"
-          @changed="refresh"
-          @notify="notify"
-          @open-settings="page = 'settings'"
-        />
+        <Transition name="page" mode="out-in">
+          <InstancesView
+            v-if="page === 'instances'"
+            key="instances"
+            :instances="instances"
+            :running="running"
+            :busy="busy"
+            @launch="launch"
+            @stop="stop"
+            @log="showLog"
+            @open="openDetail"
+            @remove="remove"
+            @new="page = 'install'"
+            @import-mc="openImport()"
+            @import-archive="pickArchive"
+            @modpack="openModpack"
+            @refresh="refresh"
+          />
 
-        <SettingsView
-          v-else
-          key="settings"
-          :root="root"
-          :java="bootstrap?.java ?? []"
-          :instances="instances"
-          :settings="settings"
-          @settings="onSettings"
-          @refresh="refresh"
-        />
-      </Transition>
+          <InstallView
+            v-else-if="page === 'install'"
+            key="install"
+            :installed="bootstrap?.installed_versions ?? []"
+            @installed="refresh"
+            @console="showLog"
+          />
+
+          <AccountsView
+            v-else-if="page === 'accounts'"
+            key="accounts"
+            :accounts="bootstrap?.accounts ?? { current: null, accounts: [], client_id: false }"
+            @changed="refresh"
+            @notify="notify"
+            @open-settings="page = 'settings'"
+          />
+
+          <SettingsView
+            v-else
+            key="settings"
+            :root="root"
+            :java="bootstrap?.java ?? []"
+            :instances="instances"
+            :settings="settings"
+            @settings="onSettings"
+            @refresh="refresh"
+          />
+        </Transition>
+      </template>
     </main>
 
     <GameConsole
@@ -534,17 +558,6 @@ onUnmounted(() => {
       @settings="onSettings"
       @install="page = 'install'"
       @import-mc="openImport()"
-    />
-
-    <InstanceEditor
-      v-if="editorOpen && editorInstance"
-      :key="`${editorInstance}-${editorKey}`"
-      :name="editorInstance"
-      :modpack="editorModpack"
-      :running="running === editorInstance"
-      @close="editorOpen = false"
-      @saved="onSaved"
-      @duplicated="onDuplicated"
     />
 
     <Transition name="toast">
@@ -662,6 +675,10 @@ main {
   justify-content: space-between;
   gap: 18px;
   margin-bottom: 18px;
+}
+
+main > .error {
+  margin-bottom: 14px;
 }
 
 h1 {

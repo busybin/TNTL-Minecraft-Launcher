@@ -15,7 +15,7 @@ defineEmits<{
   launch: [name: string];
   stop: [];
   log: [name: string];
-  edit: [name: string];
+  open: [name: string];
   remove: [name: string];
   new: [];
   importMc: [];
@@ -142,14 +142,14 @@ onBeforeUnmount(() => {
 
       <section v-if="featured" class="hero card">
         <div class="hero-wash" aria-hidden="true"><CoverArt :seed="featured.name" /></div>
-        <div class="hero-art">
+        <div class="hero-art" :title="t('instances.openTitle')" @click="$emit('open', featured.name)">
           <img v-if="iconFor(featured)" :src="iconFor(featured)!" alt="" @error="markBroken(featured.name)" />
           <CoverArt v-else :seed="featured.name" rounded />
         </div>
 
         <div class="hero-body">
           <span class="eyebrow"><Icon name="spark" :size="13" />{{ t("instances.ready") }}</span>
-          <h2>{{ featured.name }}</h2>
+          <h2 :title="t('instances.openTitle')" @click="$emit('open', featured.name)">{{ featured.name }}</h2>
 
           <div class="chips">
             <span class="badge version mono">{{ featured.version_id }}</span>
@@ -190,7 +190,7 @@ onBeforeUnmount(() => {
             <button class="ghost" @click="$emit('importMc')">
               <Icon name="folder" :size="15" />{{ t("instances.import") }}
             </button>
-            <button class="icon" :title="t('instances.editTitle')" @click="$emit('edit', featured.name)">
+            <button class="icon" :title="t('instances.openTitle')" @click="$emit('open', featured.name)">
               <Icon name="edit" />
             </button>
             <button
@@ -213,7 +213,13 @@ onBeforeUnmount(() => {
         </header>
 
         <div class="grid">
-          <article v-for="instance in rest" :key="instance.name" class="tile">
+          <article
+            v-for="instance in rest"
+            :key="instance.name"
+            class="tile openable"
+            :title="t('instances.openTitle')"
+            @click="$emit('open', instance.name)"
+          >
             <div class="tile-art">
               <img v-if="iconFor(instance)" :src="iconFor(instance)!" alt="" @error="markBroken(instance.name)" />
               <CoverArt v-else :seed="instance.name" />
@@ -223,11 +229,16 @@ onBeforeUnmount(() => {
                   class="play-btn"
                   :disabled="busy === instance.name"
                   :title="t('instances.playTitle', { name: instance.name })"
-                  @click="$emit('launch', instance.name)"
+                  @click.stop="$emit('launch', instance.name)"
                 >
                   <Icon name="play" :size="18" />
                 </button>
-                <button v-else class="play-btn stop" :title="t('instances.stopTitle')" @click="$emit('stop')">
+                <button
+                  v-else
+                  class="play-btn stop"
+                  :title="t('instances.stopTitle')"
+                  @click.stop="$emit('stop')"
+                >
                   <Icon name="stop" :size="14" />
                 </button>
               </div>
@@ -242,17 +253,17 @@ onBeforeUnmount(() => {
                 <p class="pack">{{ playtimeText(instance) }}</p>
               </div>
               <div class="tile-actions">
-                <button class="icon" :title="t('instances.logsTitle')" @click="$emit('log', instance.name)">
+                <button class="icon" :title="t('instances.logsTitle')" @click.stop="$emit('log', instance.name)">
                   <Icon name="terminal" :size="15" />
                 </button>
-                <button class="icon" :title="t('instances.editShort')" @click="$emit('edit', instance.name)">
+                <button class="icon" :title="t('instances.openTitle')" @click.stop="$emit('open', instance.name)">
                   <Icon name="edit" :size="15" />
                 </button>
                 <button
                   class="icon danger"
                   :title="t('instances.deleteShort')"
                   :disabled="running === instance.name"
-                  @click="$emit('remove', instance.name)"
+                  @click.stop="$emit('remove', instance.name)"
                 >
                   <Icon name="trash" :size="15" />
                 </button>
@@ -424,6 +435,11 @@ onBeforeUnmount(() => {
   border-radius: 18px;
   overflow: hidden;
   box-shadow: 0 20px 40px rgba(0, 0, 0, 0.45), 0 0 0 1px var(--surface-4);
+  cursor: pointer;
+}
+
+.hero h2 {
+  cursor: pointer;
 }
 
 .hero-body {
@@ -546,6 +562,10 @@ onBeforeUnmount(() => {
   transform: translateY(-3px);
   border-color: var(--border-strong);
   box-shadow: var(--shadow);
+}
+
+.tile.openable {
+  cursor: pointer;
 }
 
 .tile-art {
