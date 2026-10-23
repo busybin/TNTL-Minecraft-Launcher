@@ -32,6 +32,9 @@ pub struct ModInfo {
     pub loader: ModLoader,
     pub enabled: bool,
     pub size: u64,
+    /// Seconds since the Unix epoch when the file was last changed, 0 if unknown.
+    #[serde(default)]
+    pub modified: u64,
     /// Required mod ids that no installed jar provides.
     #[serde(default)]
     pub missing_dependencies: Vec<String>,
@@ -42,6 +45,14 @@ pub struct ModInfo {
 
 pub fn mods_dir(game_dir: &Path) -> PathBuf {
     game_dir.join("mods")
+}
+
+fn modified_secs(meta: &fs::Metadata) -> Option<u64> {
+    meta.modified()
+        .ok()?
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .map(|elapsed| elapsed.as_secs())
 }
 
 /// Every jar in `dir` that looks like a mod. A missing directory is empty.
@@ -61,7 +72,9 @@ pub fn scan(dir: &Path) -> io::Result<Vec<ModInfo>> {
         if !stem.ends_with(".jar") {
             continue;
         }
-        let size = entry.metadata().map(|meta| meta.len()).unwrap_or_default();
+        let meta = entry.metadata().ok();
+        let size = meta.as_ref().map(|meta| meta.len()).unwrap_or_default();
+        let modified = meta.as_ref().and_then(modified_secs).unwrap_or_default();
         let metadata = read_metadata(&entry.path()).unwrap_or_default();
         let Metadata {
             id,
@@ -80,6 +93,7 @@ pub fn scan(dir: &Path) -> io::Result<Vec<ModInfo>> {
             loader,
             enabled,
             size,
+            modified,
             file,
             missing_dependencies: Vec::new(),
             duplicate: false,

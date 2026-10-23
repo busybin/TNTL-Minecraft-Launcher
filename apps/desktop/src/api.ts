@@ -90,6 +90,8 @@ export interface ModInfo {
   loader: "fabric" | "quilt" | "forge" | "neoforge" | "unknown";
   enabled: boolean;
   size: number;
+  /** Seconds since the Unix epoch, 0 when unknown. */
+  modified: number;
   missing_dependencies: string[];
   duplicate: boolean;
 }
@@ -200,12 +202,14 @@ export type ProjectKind = "mod" | "resourcepack" | "shader";
 export interface ContentFile {
   file: string;
   bytes: number;
+  /** Seconds since the Unix epoch, 0 when unknown. */
+  modified: number;
   enabled: boolean;
 }
 
 export interface ContentListing {
   files: ContentFile[];
-  /** Shaders can only be switched when Iris is installed. */
+  /** Shaders can only be switched when Iris or OptiFine is installed. */
   toggle_supported: boolean;
 }
 

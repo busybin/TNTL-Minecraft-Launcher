@@ -2564,11 +2564,19 @@ impl Launcher {
         let files = content_files(&dir)
             .into_iter()
             .map(|file| {
-                let bytes = fs::metadata(dir.join(&file)).map(|meta| meta.len()).unwrap_or(0);
+                let meta = fs::metadata(dir.join(&file)).ok();
+                let bytes = meta.as_ref().map(|meta| meta.len()).unwrap_or(0);
+                let modified = meta
+                    .as_ref()
+                    .and_then(|meta| meta.modified().ok())
+                    .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map(|elapsed| elapsed.as_secs())
+                    .unwrap_or_default();
                 ContentFile {
                     enabled: enabled.iter().any(|entry| entry == &file),
                     file,
                     bytes,
+                    modified,
                 }
             })
             .collect();
@@ -2792,6 +2800,9 @@ pub struct WorldBackup {
 pub struct ContentFile {
     pub file: String,
     pub bytes: u64,
+    /// Seconds since the Unix epoch when the file was last changed, 0 if unknown.
+    #[serde(default)]
+    pub modified: u64,
     /// Whether the game currently has it switched on.
     pub enabled: bool,
 }
@@ -2799,7 +2810,7 @@ pub struct ContentFile {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ContentListing {
     pub files: Vec<ContentFile>,
-    /// Shaders can only be switched when Iris is installed.
+    /// Shaders can only be switched when Iris or OptiFine is installed.
     pub toggle_supported: bool,
 }
 

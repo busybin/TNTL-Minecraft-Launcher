@@ -126,8 +126,13 @@ const name = ref("");
 const mods = ref<ModInfo[]>([]);
 const modFilter = ref("");
 const modOnlyDisabled = ref(false);
+const modSort = ref<SortKey>("name");
 const resourcePacks = ref<ContentFile[]>([]);
+const packFilter = ref("");
+const packSort = ref<SortKey>("name");
 const shaders = ref<ContentFile[]>([]);
+const shaderFilter = ref("");
+const shaderSort = ref<SortKey>("name");
 const shaderToggle = ref(false);
 const worlds = ref<WorldInfo[]>([]);
 const datapacks = ref<DatapackInfo[]>([]);
@@ -144,7 +149,8 @@ const duplicateName = ref("");
 const duplicating = ref(false);
 const exporting = ref(false);
 const exportStatus = ref<string | null>(null);
-const browseKind = ref<ProjectKind>("mod");const toggling = ref<string | null>(null);
+const browseKind = ref<ProjectKind>("mod");
+const toggling = ref<string | null>(null);
 const togglingContent = ref<string | null>(null);
 const browsing = ref(false);
 const modUpdates = ref<ModUpdate[]>([]);
@@ -184,6 +190,8 @@ const {
 const iconUrl = ref<string | null>(null);
 const servers = ref<ServerEntry[]>([]);
 const serverStatus = ref<string | null>(null);
+/** Absolute game directory, resolved once the instance list is loaded. */
+const gameDir = ref<string | null>(null);
 const accounts = ref<AccountsResponse>({ current: null, accounts: [], client_id: false });
 
 interface PingState {
@@ -393,6 +401,7 @@ async function reloadLists() {
   const view = boot.instances.find((entry) => entry.name === instance);
   if (view) {
     playtime.value = { seconds: view.playtime_seconds, launches: view.launches, last: view.last_played };
+    gameDir.value = view.game_dir;
   }
   mods.value = await api.listMods(instance);
   await Promise.all([
@@ -791,12 +800,16 @@ async function deleteDatapack(pack: DatapackInfo) {
   }
 }
 
+function openInGameDir(relative = "") {
+  const dir = gameDir.value ?? config.value?.game_dir;
+  if (!dir) return;
+  const target = relative ? `${dir}/${relative}` : dir;
+  api.openPath(target).catch((cause) => (error.value = String(cause)));
+}
+
 function openDatapacks() {
-  const gameDir = config.value?.game_dir;
-  if (!gameDir || !datapackWorld.value) return;
-  api
-    .openPath(`${gameDir}/saves/${datapackWorld.value}`)
-    .catch((cause) => (error.value = String(cause)));
+  if (!datapackWorld.value) return;
+  openInGameDir(`saves/${datapackWorld.value}`);
 }
 
 function worldPlayed(world: WorldInfo): string {
@@ -877,9 +890,7 @@ async function restoreWorld(backup: WorldBackup) {
 }
 
 function openSaves() {
-  const gameDir = config.value?.game_dir;
-  if (!gameDir) return;
-  api.openPath(`${gameDir}/saves`).catch((cause) => (error.value = String(cause)));
+  openInGameDir("saves");
 }
 
 async function addLocal(kind: ProjectKind) {
@@ -1046,9 +1057,30 @@ async function repairInstance() {
 
 const modsEnabled = computed(() => mods.value.filter((mod) => mod.enabled).length);
 
+type SortKey = "name" | "size" | "modified";
+
+function sortBy<T>(
+  key: SortKey,
+  name: (entry: T) => string,
+  size: (entry: T) => number,
+  modified: (entry: T) => number,
+): (left: T, right: T) => number {
+  return (left, right) => {
+    if (key === "size") return size(right) - size(left);
+    if (key === "modified") return modified(right) - modified(left);
+    return name(left).localeCompare(name(right), undefined, { numeric: true, sensitivity: "base" });
+  };
+}
+
+function matchFiles(files: ContentFile[], needle: string): ContentFile[] {
+  const query = needle.trim().toLowerCase();
+  if (!query) return files;
+  return files.filter((file) => file.file.toLowerCase().includes(query));
+}
+
 const filteredMods = computed(() => {
   const needle = modFilter.value.trim().toLowerCase();
-  return mods.value.filter((mod) => {
+  const list = mods.value.filter((mod) => {
     if (modOnlyDisabled.value && mod.enabled) return false;
     if (!needle) return true;
     return (
@@ -1058,6 +1090,17 @@ const filteredMods = computed(() => {
       mod.loader.toLowerCase().includes(needle)
     );
   });
+  return [...list].sort(sortBy<ModInfo>(modSort.value, (mod) => mod.name, (mod) => mod.size, (mod) => mod.modified));
+});
+
+const filteredPacks = computed(() => {
+  const list = matchFiles(resourcePacks.value, packFilter.value);
+  return [...list].sort(sortBy<ContentFile>(packSort.value, (pack) => pack.file, (pack) => pack.bytes, (pack) => pack.modified));
+});
+
+const filteredShaders = computed(() => {
+  const list = matchFiles(shaders.value, shaderFilter.value);
+  return [...list].sort(sortBy<ContentFile>(shaderSort.value, (shader) => shader.file, (shader) => shader.bytes, (shader) => shader.modified));
 });
 
 const missingDeps = computed(() => {
@@ -1090,9 +1133,7 @@ function tabCount(id: Tab): number | null {
 }
 
 function openGameDir() {
-  const gameDir = config.value?.game_dir;
-  if (!gameDir) return;
-  api.openPath(gameDir).catch((cause) => (error.value = String(cause)));
+  openInGameDir();
 }
 
 function removeInstance() {
@@ -1808,6 +1849,9 @@ async function save() {
             <button class="ghost small" :disabled="localBusy !== null" @click="addLocal('mod')">
               <Icon name="plus" :size="13" /> {{ localBusy === "mod" ? t("editor.working") : t("editor.addFile") }}
             </button>
+            <button v-if="mods.length" class="ghost small" @click="openInGameDir('mods')">
+              <Icon name="folder" :size="13" /> {{ t("editor.openFolder") }}
+            </button>
             <button
               v-if="missingDeps.length"
               class="ghost small"
@@ -1844,6 +1888,11 @@ async function save() {
               <input v-model="modOnlyDisabled" type="checkbox" />
               {{ t("editor.onlyDisabled") }}
             </label>
+            <select v-model="modSort" class="sort" :title="t('editor.sort')">
+              <option value="name">{{ t("editor.sortName") }}</option>
+              <option value="size">{{ t("editor.sortSize") }}</option>
+              <option value="modified">{{ t("editor.sortModified") }}</option>
+            </select>
             <span v-if="modFilter.trim() || modOnlyDisabled" class="count">
               {{ filteredMods.length }}/{{ mods.length }}
             </span>
@@ -1895,6 +1944,9 @@ async function save() {
               <Icon name="plus" :size="13" />
               {{ localBusy === "resourcepack" ? t("editor.working") : t("editor.addFile") }}
             </button>
+            <button v-if="resourcePacks.length" class="ghost small" @click="openInGameDir('resourcepacks')">
+              <Icon name="folder" :size="13" /> {{ t("editor.openFolder") }}
+            </button>
           </div>
           <UpdateList
             :updates="packUpdates"
@@ -1902,9 +1954,19 @@ async function save() {
             @apply="(files) => applyUpdates('resourcepack', files)"
           />
           <p v-if="!packUpdates.length && packStatus" class="hint">{{ packStatus }}</p>
+          <div v-if="resourcePacks.length" class="filter-row">
+            <input v-model="packFilter" class="filter" spellcheck="false" :placeholder="t('editor.filterFiles')" />
+            <select v-model="packSort" class="sort" :title="t('editor.sort')">
+              <option value="name">{{ t("editor.sortName") }}</option>
+              <option value="size">{{ t("editor.sortSize") }}</option>
+              <option value="modified">{{ t("editor.sortModified") }}</option>
+            </select>
+            <span v-if="packFilter.trim()" class="count">{{ filteredPacks.length }}/{{ resourcePacks.length }}</span>
+          </div>
           <p v-if="!resourcePacks.length" class="mods-empty">{{ t("editor.noResourcePacks") }}</p>
+          <p v-else-if="!filteredPacks.length" class="mods-empty">{{ t("editor.noFilesMatch") }}</p>
           <ul v-else class="mods">
-            <li v-for="pack in resourcePacks" :key="pack.file" :class="{ off: !pack.enabled }">
+            <li v-for="pack in filteredPacks" :key="pack.file" :class="{ off: !pack.enabled }">
               <div class="mod-text">
                 <strong>{{ pack.file }}</strong>
                 <small class="mono">{{ formatBytes(pack.bytes) }}</small>
@@ -1938,6 +2000,9 @@ async function save() {
               <Icon name="plus" :size="13" />
               {{ localBusy === "shader" ? t("editor.working") : t("editor.addFile") }}
             </button>
+            <button v-if="shaders.length" class="ghost small" @click="openInGameDir('shaderpacks')">
+              <Icon name="folder" :size="13" /> {{ t("editor.openFolder") }}
+            </button>
           </div>
           <UpdateList
             :updates="shaderUpdates"
@@ -1945,9 +2010,19 @@ async function save() {
             @apply="(files) => applyUpdates('shader', files)"
           />
           <p v-if="!shaderUpdates.length && shaderStatus" class="hint">{{ shaderStatus }}</p>
+          <div v-if="shaders.length" class="filter-row">
+            <input v-model="shaderFilter" class="filter" spellcheck="false" :placeholder="t('editor.filterFiles')" />
+            <select v-model="shaderSort" class="sort" :title="t('editor.sort')">
+              <option value="name">{{ t("editor.sortName") }}</option>
+              <option value="size">{{ t("editor.sortSize") }}</option>
+              <option value="modified">{{ t("editor.sortModified") }}</option>
+            </select>
+            <span v-if="shaderFilter.trim()" class="count">{{ filteredShaders.length }}/{{ shaders.length }}</span>
+          </div>
           <p v-if="!shaders.length" class="mods-empty">{{ t("editor.noShaders") }}</p>
+          <p v-else-if="!filteredShaders.length" class="mods-empty">{{ t("editor.noFilesMatch") }}</p>
           <ul v-else class="mods">
-            <li v-for="shader in shaders" :key="shader.file" :class="{ off: !shader.enabled }">
+            <li v-for="shader in filteredShaders" :key="shader.file" :class="{ off: !shader.enabled }">
               <div class="mod-text">
                 <strong>{{ shader.file }}</strong>
                 <small class="mono">{{ formatBytes(shader.bytes) }}</small>
@@ -1963,7 +2038,7 @@ async function save() {
               </button>
             </li>
           </ul>
-          <p v-if="shaders.length && !shaderToggle" class="hint">{{ t("editor.shadersNeedIris") }}</p>
+          <p v-if="shaders.length && !shaderToggle" class="hint">{{ t("editor.shadersNeedMod") }}</p>
         </div>
 
         <div v-if="tab === 'integrity'" class="group">
@@ -2393,6 +2468,12 @@ textarea {
 .filter-row .filter {
   flex: 1;
   min-width: 0;
+  padding: 5px 9px;
+  font-size: 11.5px;
+  border-radius: 8px;
+}
+.filter-row .sort {
+  flex-shrink: 0;
   padding: 5px 9px;
   font-size: 11.5px;
   border-radius: 8px;

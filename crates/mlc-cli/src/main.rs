@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -1185,9 +1186,23 @@ fn cmd_verify(launcher: &Launcher, name: &str) -> Result<i32> {
         println!("all files are valid");
         return Ok(0);
     }
-    println!("{} problem(s) found:", plan.missing.len());
+    let corrupt = plan.missing.iter().filter(|entry| entry.path.is_file()).count();
+    let missing = plan.missing.len() - corrupt;
+    let bytes: u64 = plan.missing.iter().filter_map(|entry| entry.size).sum();
+    println!(
+        "{} problem(s): {missing} missing, {corrupt} corrupt, {} to fetch",
+        plan.missing.len(),
+        human_bytes(bytes)
+    );
+    let mut kinds: BTreeMap<&str, usize> = BTreeMap::new();
+    for entry in &plan.missing {
+        *kinds.entry(missing_kind_label(entry.kind)).or_default() += 1;
+    }
+    for (kind, count) in kinds {
+        println!("  {kind:<14} {count}");
+    }
     print_missing(&plan);
-    println!("run `mlc install {}` to repair", instance.version_id);
+    println!("run `mlc repair {name}` to fetch them");
     Ok(2)
 }
 
@@ -1879,7 +1894,7 @@ fn cmd_content(
         return Ok(0);
     }
     if !listing.toggle_supported {
-        println!("switching is unavailable: install Iris to enable shaders from here");
+        println!("switching is unavailable: install Iris or OptiFine to enable shaders from here");
     }
     for entry in listing.files {
         let state = if entry.enabled { "on" } else { "off" };
@@ -2101,10 +2116,34 @@ fn print_plan(plan: &LaunchPlan) {
     }
 }
 
+fn missing_kind_label(kind: MissingKind) -> &'static str {
+    match kind {
+        MissingKind::VersionJson => "version json",
+        MissingKind::ClientJar => "client jar",
+        MissingKind::Library => "library",
+        MissingKind::Native => "native",
+        MissingKind::AssetIndex => "asset index",
+        MissingKind::Asset => "asset",
+        MissingKind::LoggingConfig => "logging config",
+        MissingKind::Java => "java",
+    }
+}
+
 fn print_missing(plan: &LaunchPlan) {
     for missing in &plan.missing {
-        let url = missing.url.as_ref().map(|url| format!("  {url}")).unwrap_or_default();
-        println!("  [{:?}] {}{}", missing.kind, missing.path.display(), url);
+        let state = if missing.path.is_file() { "corrupt" } else { "missing" };
+        let size = missing
+            .size
+            .map(|size| format!(", {}", human_bytes(size)))
+            .unwrap_or_default();
+        println!(
+            "  [{state}] {} ({}{size})",
+            missing.path.display(),
+            missing_kind_label(missing.kind)
+        );
+        if let Some(url) = &missing.url {
+            println!("          {url}");
+        }
     }
 }
 

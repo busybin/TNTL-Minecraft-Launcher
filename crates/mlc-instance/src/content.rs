@@ -3,7 +3,8 @@
 //!
 //! Resource packs live in `options.txt` (`resourcePacks`, a JSON array of
 //! `file/<name>` entries). Shaders are owned by the shader mod: Iris keeps the
-//! active pack in `config/iris.properties` (`shaderPack`, `enableShaders`).
+//! active pack in `config/iris.properties` (`shaderPack`, `enableShaders`),
+//! OptiFine in `optionsshaders.txt` (`shaderPack`, `OFF` when disabled).
 
 use std::fs;
 use std::io;
@@ -14,6 +15,7 @@ use thiserror::Error;
 
 pub const OPTIONS_FILE: &str = "options.txt";
 pub const IRIS_CONFIG: &str = "config/iris.properties";
+pub const OPTIFINE_CONFIG: &str = "optionsshaders.txt";
 
 #[derive(Debug, Error)]
 pub enum ContentError {
@@ -27,7 +29,7 @@ pub enum ContentError {
     Store(#[from] StoreError),
     #[error("cannot write the skin resource pack: {0}")]
     Zip(String),
-    #[error("shaders cannot be switched: Iris is not installed in this instance")]
+    #[error("shaders cannot be switched: neither Iris nor OptiFine is installed in this instance")]
     NoShaderLoader,
 }
 
@@ -86,53 +88,97 @@ pub fn set_resource_pack(game_dir: &Path, file: &str, enabled: bool) -> Result<(
     options.save(&path)
 }
 
-/// Shader packs the game can switch without help: Iris has to be installed.
-pub fn shaders_supported(game_dir: &Path) -> bool {
-    if game_dir.join(IRIS_CONFIG).is_file() {
-        return true;
-    }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ShaderBackend {
+    Iris,
+    OptiFine,
+}
+
+fn mod_named(game_dir: &Path, needle: &str) -> bool {
     let mods = game_dir.join("mods");
     let Ok(entries) = fs::read_dir(mods) else {
         return false;
     };
     entries.flatten().any(|entry| {
         let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
-        name.ends_with(".jar") && name.contains("iris")
+        name.ends_with(".jar") && name.contains(needle)
     })
 }
 
-/// Shader pack Iris has active, if any.
+/// Which shader mod owns the shader settings. Iris wins when both are present.
+fn shader_backend(game_dir: &Path) -> Option<ShaderBackend> {
+    if game_dir.join(IRIS_CONFIG).is_file() || mod_named(game_dir, "iris") {
+        return Some(ShaderBackend::Iris);
+    }
+    if game_dir.join(OPTIFINE_CONFIG).is_file() || mod_named(game_dir, "optifine") {
+        return Some(ShaderBackend::OptiFine);
+    }
+    None
+}
+
+/// Shader packs the game can switch without help: Iris or OptiFine has to be
+/// installed.
+pub fn shaders_supported(game_dir: &Path) -> bool {
+    shader_backend(game_dir).is_some()
+}
+
+/// Shader pack the shader mod has active, if any.
 pub fn active_shader(game_dir: &Path) -> Result<Option<String>, ContentError> {
-    let path = game_dir.join(IRIS_CONFIG);
-    if !path.is_file() {
-        return Ok(None);
+    match shader_backend(game_dir) {
+        Some(ShaderBackend::Iris) => {
+            let path = game_dir.join(IRIS_CONFIG);
+            if !path.is_file() {
+                return Ok(None);
+            }
+            let properties = Properties::load(&path)?;
+            if properties.get("enableShaders").is_some_and(|value| value == "false") {
+                return Ok(None);
+            }
+            Ok(properties
+                .get("shaderPack")
+                .map(str::trim)
+                .filter(|name| !name.is_empty() && *name != "(internal)")
+                .map(ToString::to_string))
+        }
+        Some(ShaderBackend::OptiFine) => {
+            let path = game_dir.join(OPTIFINE_CONFIG);
+            if !path.is_file() {
+                return Ok(None);
+            }
+            let properties = Properties::load(&path)?;
+            Ok(properties
+                .get("shaderPack")
+                .map(str::trim)
+                .filter(|name| !name.is_empty() && !name.eq_ignore_ascii_case("off"))
+                .map(ToString::to_string))
+        }
+        None => Ok(None),
     }
-    let properties = Properties::load(&path)?;
-    if properties.get("enableShaders").is_some_and(|value| value == "false") {
-        return Ok(None);
-    }
-    Ok(properties
-        .get("shaderPack")
-        .map(str::trim)
-        .filter(|name| !name.is_empty() && *name != "(internal)")
-        .map(ToString::to_string))
 }
 
 /// Switch one shader pack on, or turn shaders off.
 pub fn set_shader(game_dir: &Path, file: &str, enabled: bool) -> Result<(), ContentError> {
-    if !shaders_supported(game_dir) {
-        return Err(ContentError::NoShaderLoader);
+    match shader_backend(game_dir) {
+        Some(ShaderBackend::Iris) => {
+            let path = game_dir.join(IRIS_CONFIG);
+            let mut properties = Properties::load(&path)?;
+            if enabled {
+                properties.set("shaderPack", file);
+                properties.set("enableShaders", "true");
+            } else {
+                properties.set("shaderPack", "");
+                properties.set("enableShaders", "false");
+            }
+            properties.save(&path)
+        }
+        Some(ShaderBackend::OptiFine) => {
+            let path = game_dir.join(OPTIFINE_CONFIG);
+            let mut properties = Properties::load(&path)?;
+            properties.set("shaderPack", if enabled { file } else { "OFF" });
+            properties.save(&path)
+        }
+        None => Err(ContentError::NoShaderLoader),
     }
-    let path = game_dir.join(IRIS_CONFIG);
-    let mut properties = Properties::load(&path)?;
-    if enabled {
-        properties.set("shaderPack", file);
-        properties.set("enableShaders", "true");
-    } else {
-        properties.set("shaderPack", "");
-        properties.set("enableShaders", "false");
-    }
-    properties.save(&path)
 }
 
 /// Name of the generated pack that paints an offline skin over the default one.
@@ -345,6 +391,57 @@ mod tests {
 
         set_shader(&dir, "BSL v8.zip", false).unwrap();
         assert_eq!(active_shader(&dir).unwrap(), None);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn optifine_shaders_use_their_own_file() {
+        let dir = temp_dir("optifine");
+        fs::create_dir_all(dir.join("mods")).unwrap();
+        fs::write(dir.join("mods/random-mod.jar"), b"jar").unwrap();
+        assert!(!shaders_supported(&dir));
+
+        fs::write(dir.join("mods/OptiFine_1.20.1_HD_U_I5.jar"), b"jar").unwrap();
+        assert!(shaders_supported(&dir));
+        assert_eq!(active_shader(&dir).unwrap(), None);
+
+        set_shader(&dir, "ComplementaryReimagined_r5.2.zip", true).unwrap();
+        let properties = fs::read_to_string(dir.join(OPTIFINE_CONFIG)).unwrap();
+        assert!(properties.contains("shaderPack=ComplementaryReimagined_r5.2.zip"));
+        assert_eq!(
+            active_shader(&dir).unwrap().as_deref(),
+            Some("ComplementaryReimagined_r5.2.zip")
+        );
+
+        // Other OptiFine options must survive a toggle.
+        fs::write(
+            dir.join(OPTIFINE_CONFIG),
+            "shadowQuality=1\nshaderPack=ComplementaryReimagined_r5.2.zip\n",
+        )
+        .unwrap();
+        set_shader(&dir, "ComplementaryReimagined_r5.2.zip", false).unwrap();
+        let properties = fs::read_to_string(dir.join(OPTIFINE_CONFIG)).unwrap();
+        assert!(properties.contains("shaderPack=OFF"));
+        assert!(properties.contains("shadowQuality=1"));
+        assert_eq!(active_shader(&dir).unwrap(), None);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn iris_wins_when_both_shader_mods_are_installed() {
+        let dir = temp_dir("both-shaders");
+        fs::create_dir_all(dir.join("config")).unwrap();
+        fs::create_dir_all(dir.join("mods")).unwrap();
+        fs::write(dir.join(IRIS_CONFIG), "shaderPack=\nenableShaders=true\n").unwrap();
+        fs::write(dir.join("mods/OptiFine_1.20.1_HD_U_I5.jar"), b"jar").unwrap();
+
+        set_shader(&dir, "BSL v8.zip", true).unwrap();
+        assert!(
+            fs::read_to_string(dir.join(IRIS_CONFIG))
+                .unwrap()
+                .contains("shaderPack=BSL v8.zip")
+        );
+        assert!(!dir.join(OPTIFINE_CONFIG).exists());
         fs::remove_dir_all(dir).unwrap();
     }
 
