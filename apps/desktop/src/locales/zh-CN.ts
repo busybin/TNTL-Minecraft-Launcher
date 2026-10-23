@@ -403,7 +403,7 @@ const zh: Record<string, string> = {
   "settings.instances": "实例",
   "settings.gameFiles": "游戏文件",
   "settings.platforms": "平台",
-  "settings.privacy": "全部内容直接来自 Mojang。无镜像、无地区检测、无遥测。",
+  "settings.privacy": "游戏文件直接来自 Mojang；只有你在使用 Modrinth、CurseForge、FTB 或 Adoptium 时才会访问它们。无镜像、无地区检测、无遥测。",
   "settings.language": "语言",
   "settings.languageHint": "立即生效，并会记在这台机器上。",
   "settings.appearance": "外观",

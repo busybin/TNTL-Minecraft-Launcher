@@ -65,23 +65,27 @@ Bundles land in `$CARGO_TARGET_DIR/release/bundle/`. The AppImage is
 self-contained; the deb expects the distribution to provide webkit2gtk-4.1.
 The NSIS installer is configured but has not been built on Windows yet.
 
-## Build host
+## Release builds
 
-The GUI must be developed on a machine with a desktop session, because the
-frontend loop is "edit, rebuild, look at the window". A headless host is fine for
-core work, tests and CI; it cannot run Tauri or Minecraft.
+The GUI needs a desktop session (the frontend loop is "edit, rebuild, look at the
+window"); core work, tests and CI run headless.
 
-Keep the Cargo target directory outside the source tree to make cleaning trivial:
-
-```sh
-export CARGO_TARGET_DIR="$HOME/target/tntl"
-```
-
-On Linux, `mold` as the linker cuts link time substantially:
+Release binaries must not carry build-machine paths, so remap them before
+packaging:
 
 ```sh
-export RUSTFLAGS="-C link-arg=-fuse-ld=mold"
+export RUSTFLAGS="--remap-path-prefix=$HOME=/build --remap-path-prefix=$HOME/.cargo=/cargo"
+cd apps/desktop && pnpm tauri build
 ```
+
+Check the result before uploading anything:
+
+```sh
+strings -a target/release/tntl-desktop | grep -E "/home/|/Users/" | head
+```
+
+On Linux, `mold` as the linker cuts link time substantially (add
+`-C link-arg=-fuse-ld=mold` to `RUSTFLAGS` for local builds, not for releases).
 
 ## Windows checks
 

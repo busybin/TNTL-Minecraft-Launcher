@@ -1,4 +1,4 @@
-# Trademark policy (draft)
+# Trademark policy
 
 The project name, logo and icon are not covered by the source license.
 

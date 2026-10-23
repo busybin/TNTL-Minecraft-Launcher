@@ -1183,6 +1183,7 @@ fn cmd_list(launcher: &Launcher) -> Result<i32> {
 fn cmd_plan(launcher: &Launcher, name: &str, json: bool) -> Result<i32> {
     let instance = launcher.load_instance(name)?;
     let plan = launcher.plan_instance(&instance, None, VerifyMode::Exists)?;
+    let plan = plan.redacted();
     if json {
         println!("{}", serde_json::to_string_pretty(&plan)?);
         return Ok(0);
@@ -1272,7 +1273,7 @@ fn cmd_launch(
     launcher.prepare_skin(name)?;
     let plan = launcher.plan_instance(&instance, java, VerifyMode::Exists)?;
     if dry_run {
-        print_plan(&plan);
+        print_plan(&plan.redacted());
         return Ok(0);
     }
     if !plan.missing.is_empty() {

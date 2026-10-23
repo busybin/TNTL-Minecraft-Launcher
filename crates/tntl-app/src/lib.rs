@@ -1082,7 +1082,8 @@ impl Launcher {
 
     pub fn save_settings(&self, settings: &LauncherSettings) -> Result<LauncherSettings> {
         let settings = settings.clone().normalized();
-        tntl_store::atomic_write_json(&self.root.join(SETTINGS_FILE), &settings)?;
+        // The file carries the CurseForge key and any proxy credentials, so it is 0600.
+        tntl_store::atomic_write_private_json(&self.root.join(SETTINGS_FILE), &settings)?;
         self.apply_network();
         Ok(settings)
     }

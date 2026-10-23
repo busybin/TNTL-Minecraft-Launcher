@@ -24,7 +24,7 @@ tntl-modpack    Modrinth modpacks (`.mrpack`): index, file downloads, overrides
 tntl-ftb        FTB modpacks: catalogue, versions, parallel file downloads
 tntl-runtime    Mojang Java runtimes: list and install them into `java/`
 tntl-java       JVM discovery and version matching
-tntl-auth       Microsoft/Xbox auth, token refresh, OS keyring
+tntl-auth       Microsoft/Xbox auth, token refresh, account store
 tntl-instance   instance model, mods, worlds, logs
 tntl-launch     process spawn, log pump, crash classification
 tntl-job        cancellable jobs and progress events
@@ -53,12 +53,13 @@ nothing under `crates/` may depend on Tauri, Vue or any GUI crate.
    with an id, a stage, progress and a cancellation token. The UI subscribes to
    events; it never polls internal state.
 7. **Settings are versioned.** A single schema with explicit migrations and
-   atomic writes (temp file + rename). Secrets live in the OS keyring, never in
-   JSON.
+   atomic writes (temp file + rename). Anything secret (the CurseForge key,
+   proxy credentials, account tokens) is written with owner-only permissions
+   (`0600`) and never logged.
 8. **Instance changes are transactional.** Write a journal, apply, then commit
    with an atomic rename; a crash leaves a recoverable state.
-9. **Source and docs are English.** User-visible strings go through Fluent;
-   there is no string concatenation in the core.
+9. **Source and docs are English.** User-visible strings live in
+   `apps/desktop/src/locales` (English and Simplified Chinese).
 
 ## LaunchPlan
 
@@ -107,15 +108,14 @@ main debugging and testing surface.
 - Every downloaded artifact is verified against its published hash.
 - Executing a downloaded jar is only allowed for loader installers, after an
   explicit user action.
-- Logs redact access tokens and profile secrets.
+- Logs and printed plans redact access tokens and session strings.
 
 ## Testing
 
-- Golden fixtures: real version JSONs, asset indexes and loader metadata,
-  checked into `crates/*/tests/fixtures`.
-- Property tests for rule evaluation (os, arch, features).
-- A local HTTP server for download/retry tests; no test hits the internet by
-  default.
+- Golden fixtures: a real version JSON checked into `crates/*/tests/fixtures`.
+- Unit tests for rule evaluation (os, arch, features) next to the code.
+- A loopback HTTP server (`TcpListener` on port 0) for download and retry tests;
+  no test hits the internet by default.
 - A smoke test that builds a plan for a hand-written 1.20.1 tree and compares it
   to a stored expectation.
 

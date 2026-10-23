@@ -142,6 +142,37 @@ pub struct LaunchPlan {
 }
 
 impl LaunchPlan {
+    /// A copy that is safe to print, log or paste into a bug report: the session
+    /// credentials the game arguments carry are masked. Everything else (paths,
+    /// classpath, warnings) is kept so the plan stays useful for debugging.
+    pub fn redacted(&self) -> Self {
+        const SECRET_FLAGS: [&str; 2] = ["--accessToken", "--session"];
+        fn redact(args: &[String]) -> Vec<String> {
+            let mut out = Vec::with_capacity(args.len());
+            let mut mask_next = false;
+            for arg in args {
+                if mask_next {
+                    out.push("<redacted>".to_string());
+                    mask_next = false;
+                    continue;
+                }
+                mask_next = SECRET_FLAGS.contains(&arg.as_str());
+                out.push(arg.clone());
+            }
+            out
+        }
+        let mut plan = self.clone();
+        plan.game_args = redact(&plan.game_args);
+        plan.jvm_args = redact(&plan.jvm_args);
+        for (key, value) in plan.env.iter_mut() {
+            let upper = key.to_ascii_uppercase();
+            if upper.contains("TOKEN") || upper.contains("SECRET") || upper.contains("PASSWORD") {
+                *value = "<redacted>".to_string();
+            }
+        }
+        plan
+    }
+
     pub fn is_ready(&self) -> bool {
         self.missing.is_empty()
     }
@@ -929,5 +960,39 @@ mod tests {
             1
         );
         assert!(merged.libraries[0].name.starts_with("com.example:child"));
+    }
+
+    #[test]
+    fn redacted_plan_masks_session_credentials() {
+        let plan = LaunchPlan {
+            version_id: "1.20.1".to_string(),
+            java: PathBuf::from("/usr/bin/java"),
+            jvm_args: vec!["-Dfoo=bar".to_string()],
+            main_class: "net.minecraft.client.main.Main".to_string(),
+            classpath: Vec::new(),
+            natives_dir: PathBuf::from("/tmp/natives"),
+            natives: Vec::new(),
+            game_args: vec![
+                "--username".to_string(),
+                "Steve".to_string(),
+                "--accessToken".to_string(),
+                "secret-token".to_string(),
+                "--session".to_string(),
+                "token:secret-token:uuid".to_string(),
+            ],
+            working_dir: PathBuf::from("/tmp"),
+            env: BTreeMap::from([("LAUNCHER_TOKEN".to_string(), "secret-token".to_string())]),
+            asset_index: None,
+            asset_dir: PathBuf::from("/tmp/assets"),
+            warnings: Vec::new(),
+            missing: Vec::new(),
+        };
+        let redacted = plan.redacted();
+        let joined = redacted.game_args.join(" ");
+        assert!(!joined.contains("secret-token"));
+        assert!(joined.contains("--username Steve"));
+        assert!(redacted.env["LAUNCHER_TOKEN"] == "<redacted>");
+        // The original plan keeps the real values; only the copy is masked.
+        assert!(plan.game_args.join(" ").contains("secret-token"));
     }
 }

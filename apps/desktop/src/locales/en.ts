@@ -403,7 +403,7 @@ const en: Record<string, string> = {
   "settings.instances": "Instances",
   "settings.gameFiles": "Game files",
   "settings.platforms": "Platforms",
-  "settings.privacy": "Downloads come directly from Mojang. No mirrors, no region detection, no telemetry.",
+  "settings.privacy": "Game files come straight from Mojang; Modrinth, CurseForge, FTB and Adoptium are only contacted when you use them. No mirrors, no region detection, no telemetry.",
   "settings.language": "Language",
   "settings.languageHint": "Applies immediately and is remembered on this machine.",
   "settings.appearance": "Appearance",
