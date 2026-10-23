@@ -9,10 +9,12 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use uuid::{Builder, Variant, Version};
 
+mod default_skins;
 mod msa;
 mod skin;
 mod store;
 
+pub use default_skins::{DEFAULT_SKINS, default_skin_image};
 pub use msa::{
     CapeEntry, DeviceCode, DevicePoll, MsaProfile, MsaSession, SkinEntry, capes, clear_cape, fetch_profile,
     poll_device_code, refresh_session, request_device_code, reset_skin, save_cape_image, save_skin_image, set_cape,

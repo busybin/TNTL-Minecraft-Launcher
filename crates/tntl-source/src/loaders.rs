@@ -123,7 +123,13 @@ impl Http {
             .meta()
             .ok_or_else(|| SourceError::Loader(format!("{kind} is installed from its own installer")))?;
         let url = format!("{meta}/versions/loader/{game}");
-        let body = self.get_bytes(&url, 4 * 1024 * 1024)?;
+        // Legacy Fabric answers 400 for a game it never supported (it stops at
+        // 1.13.2). That is "no builds", not a broken launcher.
+        let body = match self.get_bytes(&url, 4 * 1024 * 1024) {
+            Ok(body) => body,
+            Err(SourceError::Status { status: 400 | 404, .. }) => return Ok(Vec::new()),
+            Err(error) => return Err(error),
+        };
         let versions = match kind {
             LoaderKind::Fabric | LoaderKind::LegacyFabric => serde_json::from_slice::<Vec<Entry<FabricLoader>>>(&body)
                 .map_err(|error| decode_error(&url, error))?

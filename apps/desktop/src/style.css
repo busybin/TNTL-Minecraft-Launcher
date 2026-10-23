@@ -61,6 +61,8 @@
   --log-warn: #ffd38a;
   --log-err: #ff9a96;
   --wall-scrim: rgba(7, 10, 14, 0.78);
+  --scroll-thumb: rgba(255, 255, 255, 0.3);
+  --scroll-thumb-hover: rgba(255, 255, 255, 0.48);
 }
 
 :root[data-theme="light"] {
@@ -114,6 +116,8 @@
   --log-warn: #8a5a00;
   --log-err: #b3261e;
   --wall-scrim: rgba(238, 241, 246, 0.72);
+  --scroll-thumb: rgba(18, 30, 48, 0.34);
+  --scroll-thumb-hover: rgba(18, 30, 48, 0.52);
 }
 
 * {
@@ -300,24 +304,29 @@ code,
 
 .scroll {
   overflow-y: auto;
-  scrollbar-width: thin;
-  scrollbar-color: var(--surface-6) transparent;
+  overscroll-behavior: contain;
 }
 
 .scroll::-webkit-scrollbar {
-  width: 10px;
-  height: 10px;
+  width: 12px;
+  height: 12px;
+}
+
+.scroll::-webkit-scrollbar-track {
+  background: var(--surface-2);
+  border-radius: 999px;
+  margin: 4px 2px;
 }
 
 .scroll::-webkit-scrollbar-thumb {
-  background: var(--surface-6);
+  background: var(--scroll-thumb);
   border: 3px solid transparent;
   background-clip: content-box;
   border-radius: 999px;
 }
 
 .scroll::-webkit-scrollbar-thumb:hover {
-  background: var(--surface-6);
+  background: var(--scroll-thumb-hover);
   background-clip: content-box;
 }
 

@@ -662,6 +662,9 @@ export const api = {
   clearAccountSkin: (id: string) => invoke<AccountView>("clear_account_skin", { id }),
   accountSkin: (id: string) => invoke<ArrayBuffer>("account_skin", { id }),
   accountCape: (id: string) => invoke<ArrayBuffer>("account_cape", { id }),
+  defaultSkins: () => invoke<string[]>("default_skins"),
+  defaultSkinImage: (key: string) => invoke<ArrayBuffer>("default_skin_image", { key }),
+  setDefaultSkin: (id: string, key: string) => invoke<AccountView>("set_default_skin", { id, key }),
   setAccountCape: (id: string, cape: string | null) =>
     invoke<AccountView>("set_account_cape", { id, cape }),
   refreshAccount: (id: string) => invoke<AccountView>("refresh_account", { id }),

@@ -52,6 +52,11 @@ const detailModpack = computed(
 
 const importOpen = ref(false);
 const importPath = ref("");
+const accountOpen = ref(false);
+const accountName = ref("");
+const accountError = ref<string | null>(null);
+const accountBusy = ref(false);
+const pendingLaunch = ref<string | null>(null);
 const modpackOpen = ref(false);
 const modpackPath = ref<string | null>(null);
 const settings = ref<LauncherSettings>({
@@ -143,9 +148,42 @@ async function launch(name: string) {
     }
   } catch (cause) {
     const message = String(cause);
-    if (!maybePromptJava(message, () => void relaunchWithNewJava(name))) error.value = message;
+    if (message.includes("add an account first")) {
+      pendingLaunch.value = name;
+      accountError.value = null;
+      accountOpen.value = true;
+    } else if (!maybePromptJava(message, () => void relaunchWithNewJava(name))) {
+      error.value = message;
+    }
   } finally {
     busy.value = null;
+  }
+}
+
+function closeAccountPrompt() {
+  accountOpen.value = false;
+  pendingLaunch.value = null;
+  accountError.value = null;
+}
+
+/** Add the missing offline account, then retry the launch that asked for it. */
+async function addAccountAndPlay() {
+  const name = accountName.value.trim();
+  if (!name) return;
+  accountBusy.value = true;
+  accountError.value = null;
+  try {
+    await api.addOfflineAccount(name);
+    await refresh();
+    const target = pendingLaunch.value;
+    accountOpen.value = false;
+    accountName.value = "";
+    pendingLaunch.value = null;
+    if (target) await launch(target);
+  } catch (cause) {
+    accountError.value = String(cause);
+  } finally {
+    accountBusy.value = false;
   }
 }
 
@@ -570,6 +608,34 @@ onUnmounted(() => {
       </section>
     </div>
 
+    <div v-if="accountOpen" class="archive-overlay" @click.self="closeAccountPrompt">
+      <section class="archive-dialog">
+        <h3>{{ t("accounts.neededTitle") }}</h3>
+        <p class="hint">{{ t("accounts.neededHint") }}</p>
+        <label>
+          <span>{{ t("accounts.name") }}</span>
+          <input
+            v-model="accountName"
+            spellcheck="false"
+            maxlength="16"
+            :placeholder="t('accounts.namePlaceholder')"
+            @keyup.enter="addAccountAndPlay"
+          />
+        </label>
+        <p class="hint">{{ t("accounts.offlineHint") }}</p>
+        <p v-if="accountError" class="error">{{ accountError }}</p>
+        <div class="archive-actions">
+          <button class="ghost" @click="closeAccountPrompt">{{ t("action.cancel") }}</button>
+          <button class="ghost" @click="closeAccountPrompt(); goPage('accounts')">
+            {{ t("app.accounts") }}
+          </button>
+          <button class="primary" :disabled="accountBusy || !accountName.trim()" @click="addAccountAndPlay">
+            {{ accountBusy ? t("editor.working") : t("accounts.neededPlay") }}
+          </button>
+        </div>
+      </section>
+    </div>
+
     <JavaPrompt @installed="refresh" />
 
     <OnboardingDialog
@@ -861,5 +927,12 @@ h1 {
   display: flex;
   justify-content: flex-end;
   gap: 8px;
+}
+
+.hint {
+  margin: 0;
+  font-size: 11.5px;
+  color: var(--muted-2);
+  line-height: 1.6;
 }
 </style>

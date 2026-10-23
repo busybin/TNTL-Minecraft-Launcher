@@ -1428,10 +1428,6 @@ async function save() {
               <input v-model="config.version_id" class="mono" spellcheck="false" />
             </label>
             <label>
-              <span>{{ t("editor.playerName") }}</span>
-              <input v-model="config.username" spellcheck="false" maxlength="16" />
-            </label>
-            <label>
               <span>{{ t("editor.memory") }}</span>
               <input v-model.number="config.max_memory_mb" type="number" min="512" step="512" />
             </label>

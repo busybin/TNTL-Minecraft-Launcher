@@ -1203,6 +1203,31 @@ fn account_cape(state: State<'_, AppState>, id: String) -> Result<tauri::ipc::Re
 }
 
 #[tauri::command]
+fn default_skins(state: State<'_, AppState>) -> Vec<&'static str> {
+    state_launcher(&state).default_skins()
+}
+
+#[tauri::command]
+fn default_skin_image(state: State<'_, AppState>, key: String) -> Result<tauri::ipc::Response, String> {
+    let bytes = state_launcher(&state)
+        .default_skin_image(&key)
+        .map_err(message)?;
+    Ok(tauri::ipc::Response::new(bytes))
+}
+
+#[tauri::command]
+async fn set_default_skin(
+    state: State<'_, AppState>,
+    id: String,
+    key: String,
+) -> Result<tntl_app::AccountView, String> {
+    let launcher = state_launcher(&state);
+    tauri::async_runtime::spawn_blocking(move || launcher.set_default_skin(&id, &key).map_err(message))
+        .await
+        .map_err(message)?
+}
+
+#[tauri::command]
 async fn set_account_cape(
     state: State<'_, AppState>,
     id: String,
@@ -1564,6 +1589,9 @@ fn main() {
             clear_account_skin,
             account_skin,
             account_cape,
+            set_default_skin,
+            default_skins,
+            default_skin_image,
             set_account_cape,
             refresh_account,
             start_msa_login,

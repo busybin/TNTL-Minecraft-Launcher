@@ -178,7 +178,7 @@ const rest = computed(() => visible.value.filter((instance) => instance !== feat
 
           <div class="chips">
             <span class="badge version mono">{{ featured.version_id }}</span>
-            <span class="badge"><Icon name="user" :size="12" />{{ featured.username }}</span>
+            <span v-if="featured.username" class="badge"><Icon name="user" :size="12" />{{ featured.username }}</span>
             <span class="badge"><Icon name="cpu" :size="12" />{{ featured.max_memory_mb }} MB</span>
             <span class="badge"><Icon name="clock" :size="12" />{{ playtimeText(featured) }}</span>
             <span v-if="featured.modpack" class="badge"><Icon name="package" :size="12" />{{ featured.modpack }}</span>

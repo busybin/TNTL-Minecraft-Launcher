@@ -54,6 +54,18 @@ const LOADER_LABELS: Record<LoaderKind, string> = {
   neoforge: "NeoForge",
 };
 
+/** Legacy Fabric stops at 1.13.2; the meta server answers 400 past that. */
+function legacyFabricSupported(game: string | null): boolean {
+  if (!game) return false;
+  const match = /^1\.(\d+)(?:\.|$)/.exec(game.trim());
+  return match !== null && Number(match[1]) <= 13;
+}
+
+function loaderAvailable(kind: "vanilla" | LoaderKind): boolean {
+  if (kind !== "legacyfabric") return true;
+  return legacyFabricSupported(selected.value);
+}
+
 const loaderLabel = computed(() =>
   loaderKind.value === "vanilla" ? "Vanilla" : LOADER_LABELS[loaderKind.value],
 );
@@ -87,6 +99,10 @@ async function loadLoaders() {
   const game = selected.value;
   const kind = loaderKind.value;
   if (!game || kind === "vanilla") return;
+  if (!loaderAvailable(kind)) {
+    loaderError.value = t("install.loaderUnsupported", { loader: loaderLabel.value, game });
+    return;
+  }
   loaderLoading.value = true;
   try {
     const list = await api.listLoaders(game, kind);
@@ -103,6 +119,7 @@ async function loadLoaders() {
 
 watch([selected, loaderKind], () => {
   const game = selected.value;
+  if (!loaderAvailable(loaderKind.value)) loaderKind.value = "vanilla";
   const next = game ? suggestedName(game) : "";
   if (!instanceName.value || instanceName.value === lastName) instanceName.value = next;
   lastName = next;
@@ -278,7 +295,8 @@ onUnmounted(() => unlisteners.forEach((unlisten) => unlisten()));
             </button>
             <button
               :class="{ active: loaderKind === 'legacyfabric' }"
-              :disabled="installing"
+              :disabled="installing || !loaderAvailable('legacyfabric')"
+              :title="loaderAvailable('legacyfabric') ? '' : t('install.loaderUnsupported', { loader: 'Legacy Fabric', game: picked.id })"
               @click="loaderKind = 'legacyfabric'"
             >
               Legacy Fabric
@@ -369,9 +387,12 @@ onUnmounted(() => unlisteners.forEach((unlisten) => unlisten()));
 .page {
   flex: 1;
   min-height: 0;
+  height: 100%;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 330px;
+  grid-template-columns: minmax(0, 1fr) minmax(300px, 340px);
+  grid-template-rows: minmax(0, 1fr);
   gap: 18px;
+  overflow: hidden;
 }
 
 .list-pane {
@@ -379,12 +400,15 @@ onUnmounted(() => unlisteners.forEach((unlisten) => unlisten()));
   flex-direction: column;
   gap: 12px;
   min-width: 0;
+  min-height: 0;
+  overflow: hidden;
 }
 
 .toolbar {
   display: flex;
   align-items: center;
   gap: 10px;
+  flex-wrap: wrap;
 }
 
 .search {
@@ -392,6 +416,7 @@ onUnmounted(() => unlisteners.forEach((unlisten) => unlisten()));
   align-items: center;
   gap: 8px;
   flex: 1;
+  min-width: 170px;
   max-width: 320px;
   background: var(--field-strong);
   border: 1px solid var(--border);
@@ -418,6 +443,7 @@ onUnmounted(() => unlisteners.forEach((unlisten) => unlisten()));
 
 .segmented {
   display: inline-flex;
+  flex-wrap: wrap;
   padding: 3px;
   gap: 2px;
   background: var(--surface-3);
@@ -430,7 +456,7 @@ onUnmounted(() => unlisteners.forEach((unlisten) => unlisten()));
   background: transparent;
   color: var(--muted);
   font-size: 12px;
-  padding: 6px 12px;
+  padding: 6px 10px;
   border-radius: 7px;
 }
 
@@ -460,11 +486,12 @@ onUnmounted(() => unlisteners.forEach((unlisten) => unlisten()));
   border-radius: var(--radius);
   background: var(--row-bg);
   overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
 .row {
   display: grid;
-  grid-template-columns: 1fr auto 92px 92px;
+  grid-template-columns: minmax(0, 1fr) auto 86px 86px;
   align-items: center;
   gap: 14px;
   width: 100%;
@@ -493,6 +520,9 @@ onUnmounted(() => unlisteners.forEach((unlisten) => unlisten()));
 .row .id {
   font-size: 13px;
   font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .row .date {
@@ -591,11 +621,12 @@ onUnmounted(() => unlisteners.forEach((unlisten) => unlisten()));
   flex-direction: column;
   gap: 12px;
   padding: 20px;
-  align-self: start;
+  align-self: stretch;
+  min-height: 0;
   max-height: 100%;
   overflow-y: auto;
-  position: relative;
   overflow-x: hidden;
+  position: relative;
 }
 
 .detail::before {
@@ -638,6 +669,13 @@ onUnmounted(() => unlisteners.forEach((unlisten) => unlisten()));
   font-size: 11.5px;
   color: var(--muted);
   margin-top: 4px;
+  min-width: 0;
+}
+
+.field > select,
+.field > input {
+  width: 100%;
+  min-width: 0;
 }
 
 .switch {

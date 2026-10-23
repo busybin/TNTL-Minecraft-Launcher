@@ -570,6 +570,23 @@ impl Launcher {
         self.view_of(&id)
     }
 
+    /// Built-in skins an offline account can pick from.
+    pub fn default_skins(&self) -> Vec<&'static str> {
+        tntl_auth::DEFAULT_SKINS.to_vec()
+    }
+
+    pub fn default_skin_image(&self, key: &str) -> Result<Vec<u8>> {
+        tntl_auth::default_skin_image(key)
+            .map(|bytes| bytes.to_vec())
+            .with_context(|| format!("unknown built-in skin {key}"))
+    }
+
+    /// Wear one of the built-in skins.
+    pub fn set_default_skin(&self, id: &str, key: &str) -> Result<AccountView> {
+        let png = tntl_auth::default_skin_image(key).with_context(|| format!("unknown built-in skin {key}"))?;
+        self.set_account_skin(id, png, None)
+    }
+
     pub fn remove_account(&self, id: &str) -> Result<()> {
         let mut store = AccountStore::load(&self.root)?;
         if !store.remove(id)? {
@@ -779,11 +796,12 @@ impl Launcher {
     }
 
     /// Account an instance launches with: its own pick, then the launcher
-    /// default, then the instance's stored name as an offline account.
+    /// default. There is no implicit fallback: the game cannot start without an
+    /// account, and silently borrowing `instance.username` used to hide that.
     pub fn effective_account(&self, instance: &Instance) -> Result<tntl_auth::Account> {
         let mut store = AccountStore::load(&self.root)?;
         let Some(account) = store.effective(instance.account.as_deref()).cloned() else {
-            return Ok(tntl_auth::Account::offline(&instance.username)?);
+            bail!("add an account first: no offline or Microsoft account is selected");
         };
         if account.is_microsoft() && account.needs_refresh() {
             self.refresh_msa(&mut store, &account.id)?;
@@ -1588,7 +1606,7 @@ impl Launcher {
                     .as_ref()
                     .and_then(|store| store.effective(instance.account.as_deref()))
                     .map(|account| account.name.clone())
-                    .unwrap_or_else(|| instance.username.clone()),
+                    .unwrap_or_default(),
                 max_memory_mb: instance.max_memory_mb,
                 java: instance.java.map(|path| path.display().to_string()),
                 imported: instance.root.is_some(),
@@ -3920,6 +3938,19 @@ impl LauncherSettings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn launch_requires_an_account() {
+        let root = std::env::temp_dir().join(format!("tntl-account-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let launcher = Launcher::from_root(Some(root.clone()));
+        let instance = Instance::new("test", "1.20.1");
+        let error = launcher.effective_account(&instance).unwrap_err();
+        assert!(error.to_string().contains("add an account first"), "{error}");
+        launcher.add_offline_account("Tester").unwrap();
+        assert_eq!(launcher.effective_account(&instance).unwrap().username, "Tester");
+        let _ = fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn detects_version_and_loader_from_logs() {

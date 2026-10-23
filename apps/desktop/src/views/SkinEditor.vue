@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from "vue";
 import { api, type AccountView } from "../api";
+import SkinHead from "../components/SkinHead.vue";
 import SkinPreview from "../components/SkinPreview.vue";
 import { t } from "../i18n";
 
@@ -15,6 +16,24 @@ const capeUrl = ref<string | null>(null);
 const busy = ref(false);
 const error = ref<string | null>(null);
 const status = ref<string | null>(null);
+const defaults = ref<Array<{ key: string; bytes: ArrayBuffer | null }>>([]);
+
+async function loadDefaults() {
+  try {
+    const keys = await api.defaultSkins();
+    defaults.value = await Promise.all(
+      keys.map(async (key) => {
+        try {
+          return { key, bytes: await api.defaultSkinImage(key) };
+        } catch {
+          return { key, bytes: null };
+        }
+      }),
+    );
+  } catch {
+    defaults.value = [];
+  }
+}
 
 async function loadImages() {
   if (skinUrl.value) URL.revokeObjectURL(skinUrl.value);
@@ -59,6 +78,10 @@ async function chooseSkin() {
   await apply(api.setAccountSkin(current.value.id, path, current.value.skin_model), t("skin.uploaded"));
 }
 
+async function chooseDefault(key: string) {
+  await apply(api.setDefaultSkin(current.value.id, key), t("skin.defaultApplied"));
+}
+
 async function chooseModel(model: "wide" | "slim") {
   if (model === current.value.skin_model) return;
   await apply(api.updateAccount(current.value.id, model, null));
@@ -85,7 +108,10 @@ const kindLabel = computed(() =>
   current.value.microsoft ? t("accounts.microsoft") : t("accounts.offline"),
 );
 
-onMounted(loadImages);
+onMounted(() => {
+  void loadImages();
+  void loadDefaults();
+});
 onUnmounted(() => {
   if (skinUrl.value) URL.revokeObjectURL(skinUrl.value);
   if (capeUrl.value) URL.revokeObjectURL(capeUrl.value);
@@ -119,6 +145,24 @@ onUnmounted(() => {
                 {{ t("skin.clear") }}
               </button>
             </div>
+          </div>
+
+          <div v-if="!current.microsoft && defaults.length" class="skin-row column">
+            <span class="label">{{ t("skin.defaults") }}</span>
+            <div class="default-grid">
+              <button
+                v-for="entry in defaults"
+                :key="entry.key"
+                class="default-chip"
+                :disabled="busy"
+                :title="t(`skin.default.${entry.key}`)"
+                @click="chooseDefault(entry.key)"
+              >
+                <SkinHead :bytes="entry.bytes" :size="34" />
+                <span>{{ t(`skin.default.${entry.key}`) }}</span>
+              </button>
+            </div>
+            <p class="hint">{{ t("skin.defaultsHint") }}</p>
           </div>
 
           <div class="skin-row">
@@ -290,6 +334,24 @@ onUnmounted(() => {
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
+}
+
+.default-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(78px, 1fr));
+  gap: 6px;
+}
+
+.default-chip {
+  flex-direction: column;
+  gap: 5px;
+  padding: 7px 4px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--muted);
+  font-size: 10.5px;
+  line-height: 1.2;
 }
 
 .cape-chip {
