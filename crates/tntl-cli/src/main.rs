@@ -12,7 +12,7 @@ use tntl_source::{InstallEvent, LoaderKind, endpoints};
 use tntl_app::{ContentSource, InstallRequest, Launcher, PackEvent, ProjectKind, list_instances};
 
 #[derive(Parser)]
-#[command(name = "tntl", version, about = "Minecraft launcher core (Windows and Linux)")]
+#[command(name = "tntl", version = env!("CARGO_PKG_VERSION_MAJOR"), about = "Minecraft launcher core (Windows and Linux)")]
 struct Cli {
     /// Launcher data directory.
     #[arg(long, global = true, env = "TNTL_ROOT")]
@@ -2091,7 +2091,7 @@ fn role(dependency: bool, kind: ProjectKind) -> &'static str {
 }
 
 fn cmd_doctor(launcher: &Launcher) -> Result<i32> {
-    println!("tntl {}", env!("CARGO_PKG_VERSION"));
+    println!("tntl {}", env!("CARGO_PKG_VERSION_MAJOR"));
     println!("platform: {} {}", std::env::consts::OS, std::env::consts::ARCH);
     println!("data dir: {}", launcher.root.display());
     println!("instances: {}", list_instances(launcher)?.len());

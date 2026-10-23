@@ -1559,7 +1559,7 @@ impl Launcher {
             options,
             verify,
             library_base_url: endpoints::LIBRARIES.to_string(),
-            launcher_version: env!("CARGO_PKG_VERSION").to_string(),
+            launcher_version: env!("CARGO_PKG_VERSION_MAJOR").to_string(),
         };
         Ok(build_plan(&input)?)
     }

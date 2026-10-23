@@ -1336,7 +1336,7 @@ checksum = "fd3ca314f692efd6c868f8408f53fe444634a845f96c028b97d35f6a1f79f0ee"
 
 [[package]]
 name = "tntl-app"
-version = "1.0.0"
+version = "2.0.0"
 dependencies = [
  "anyhow",
  "dirs",
@@ -1362,7 +1362,7 @@ dependencies = [
 
 [[package]]
 name = "tntl-auth"
-version = "1.0.0"
+version = "2.0.0"
 dependencies = [
  "md-5",
  "reqwest",
@@ -1377,7 +1377,7 @@ dependencies = [
 
 [[package]]
 name = "tntl-cli"
-version = "1.0.0"
+version = "2.0.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -1398,7 +1398,7 @@ dependencies = [
 
 [[package]]
 name = "tntl-curseforge"
-version = "1.0.0"
+version = "2.0.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -1410,7 +1410,7 @@ dependencies = [
 
 [[package]]
 name = "tntl-forge"
-version = "1.0.0"
+version = "2.0.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -1423,7 +1423,7 @@ dependencies = [
 
 [[package]]
 name = "tntl-ftb"
-version = "1.0.0"
+version = "2.0.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -1435,7 +1435,7 @@ dependencies = [
 
 [[package]]
 name = "tntl-instance"
-version = "1.0.0"
+version = "2.0.0"
 dependencies = [
  "flate2",
  "serde",
@@ -1447,21 +1447,21 @@ dependencies = [
 
 [[package]]
 name = "tntl-java"
-version = "1.0.0"
+version = "2.0.0"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "tntl-job"
-version = "1.0.0"
+version = "2.0.0"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "tntl-launch"
-version = "1.0.0"
+version = "2.0.0"
 dependencies = [
  "thiserror",
  "tntl-resolve",
@@ -1470,7 +1470,7 @@ dependencies = [
 
 [[package]]
 name = "tntl-model"
-version = "1.0.0"
+version = "2.0.0"
 dependencies = [
  "regex",
  "serde",
@@ -1479,7 +1479,7 @@ dependencies = [
 
 [[package]]
 name = "tntl-modpack"
-version = "1.0.0"
+version = "2.0.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -1491,7 +1491,7 @@ dependencies = [
 
 [[package]]
 name = "tntl-modrinth"
-version = "1.0.0"
+version = "2.0.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -1501,7 +1501,7 @@ dependencies = [
 
 [[package]]
 name = "tntl-resolve"
-version = "1.0.0"
+version = "2.0.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -1513,7 +1513,7 @@ dependencies = [
 
 [[package]]
 name = "tntl-runtime"
-version = "1.0.0"
+version = "2.0.0"
 dependencies = [
  "flate2",
  "hex",
@@ -1529,7 +1529,7 @@ dependencies = [
 
 [[package]]
 name = "tntl-source"
-version = "1.0.0"
+version = "2.0.0"
 dependencies = [
  "hex",
  "reqwest",
@@ -1543,7 +1543,7 @@ dependencies = [
 
 [[package]]
 name = "tntl-status"
-version = "1.0.0"
+version = "2.0.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -1552,7 +1552,7 @@ dependencies = [
 
 [[package]]
 name = "tntl-store"
-version = "1.0.0"
+version = "2.0.0"
 dependencies = [
  "hex",
  "serde",

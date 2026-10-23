@@ -948,7 +948,7 @@ async function exportPack() {
   exporting.value = true;
   exportStatus.value = null;
   try {
-    const report = await api.exportInstance(props.name, target, name.value.trim() || props.name, "1.0.0");
+    const report = await api.exportInstance(props.name, target, name.value.trim() || props.name, "2");
     const file = target.split(/[\\/]/).pop() ?? target;
     exportStatus.value = t("editor.exported", { file, files: report.files, size: formatBytes(report.bytes) });
   } catch (cause) {

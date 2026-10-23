@@ -399,7 +399,7 @@ const zh: Record<string, string> = {
   "settings.javaInstalled": "已安装 {component} {version}",
   "settings.javaAlready": "{component} {version} 已经装好了",
   "settings.about": "关于",
-  "settings.aboutText": "TNTL（TNT Launcher）1.0.0 · GPL-3.0-or-later",
+  "settings.aboutText": "TNTL（TNT Launcher）2 · GPL-3.0-or-later",
   "settings.instances": "实例",
   "settings.gameFiles": "游戏文件",
   "settings.platforms": "平台",
