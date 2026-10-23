@@ -27,6 +27,10 @@ const hits = ref<ModSearchHit[]>([]);
 const total = ref(0);
 const game = ref("");
 const loader = ref("");
+/** Empty selects every game version; composite profiles have no real one. */
+const version = ref("");
+const loaded = ref(false);
+const gameVersions = ref<string[]>([]);
 const kind = ref<ProjectKind>(props.kind ?? "mod");
 const source = ref<ContentSource>("modrinth");
 /** CurseForge needs the user's own key, so the source is gated on it. */
@@ -53,6 +57,10 @@ onMounted(async () => {
   unlisten = await events.onModProgress(onProgress);
   const settings = await api.launcherSettings().catch(() => null);
   hasCurseforgeKey.value = Boolean(settings?.curseforge_api_key);
+  void api
+    .modGameVersions()
+    .then((list) => (gameVersions.value = list))
+    .catch(() => {});
   await search(false);
 });
 
@@ -73,6 +81,7 @@ async function search(more: boolean) {
       query.value.trim(),
       sort.value,
       source.value,
+      version.value || null,
       20,
       offset,
     );
@@ -80,6 +89,7 @@ async function search(more: boolean) {
     loader.value = page.loader;
     total.value = page.total_hits;
     hits.value = more ? [...hits.value, ...page.hits] : page.hits;
+    loaded.value = true;
   } catch (cause) {
     error.value = String(cause);
   } finally {
@@ -102,6 +112,14 @@ function pickSource(next: ContentSource) {
   hits.value = [];
   total.value = 0;
   error.value = null;
+  void search(false);
+}
+
+function pickVersion(next: string) {
+  if (version.value === next || searching.value) return;
+  version.value = next;
+  hits.value = [];
+  total.value = 0;
   void search(false);
 }
 
@@ -149,7 +167,13 @@ async function install(hit: ModSearchHit) {
   resetTransfer();
   status.value = t("modrinth.preparing", { name: hit.title });
   try {
-    const mods = await api.installProjects(props.instance, kind.value, [hit.project_id], source.value);
+    const mods = await api.installProjects(
+      props.instance,
+      kind.value,
+      [hit.project_id],
+      source.value,
+      version.value || null,
+    );
     const fresh = mods.filter((mod) => !mod.skipped).length;
     status.value = fresh
       ? t("modrinth.installedCount", { count: fresh, name: hit.title })
@@ -179,7 +203,7 @@ function formatDownloads(value: number): string {
         <span class="chip"><Icon name="spark" :size="16" /></span>
         <div class="head-text">
           <h2>{{ t("modrinth.title") }}</h2>
-          <p v-if="game">{{ t("modrinth.summary", { game, loader: loader || t(`modrinth.kind.${kind}`), count: total }) }}</p>
+          <p v-if="loaded">{{ t("modrinth.summary", { game: game || t("modrinth.allVersions"), loader: loader || t(`modrinth.kind.${kind}`), count: total }) }}</p>
           <p v-else>{{ t("modrinth.loading") }}</p>
         </div>
         <button class="icon" :title="t('action.close')" @click="$emit('close')"><Icon name="close" /></button>
@@ -222,6 +246,16 @@ function formatDownloads(value: number): string {
           :placeholder="t('modrinth.searchPlaceholder')"
           :disabled="searching || installing !== null"
         />
+        <select
+          class="sort mono"
+          :value="version"
+          :disabled="searching || installing !== null"
+          :title="t('modrinth.gameVersion')"
+          @change="pickVersion(($event.target as HTMLSelectElement).value)"
+        >
+          <option value="">{{ t("modrinth.allVersions") }}</option>
+          <option v-for="entry in gameVersions" :key="entry" :value="entry">{{ entry }}</option>
+        </select>
         <select
           class="sort mono"
           :value="sort"

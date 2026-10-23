@@ -447,7 +447,7 @@ async fn install_mods(
     let launcher = state_launcher(&state);
     tauri::async_runtime::spawn_blocking(move || {
         launcher
-            .install_mods(&instance, &projects, &|event| {
+            .install_mods(&instance, &projects, None, &|event| {
                 let _ = app.emit("mod-progress", event);
             })
             .map_err(message)
@@ -504,6 +504,7 @@ async fn search_projects(
     query: String,
     sort: String,
     source: String,
+    game_version: Option<String>,
     limit: u32,
     offset: u32,
 ) -> Result<ModSearchPage, String> {
@@ -512,11 +513,28 @@ async fn search_projects(
     let source = tntl_app::ContentSource::from_key(&source).ok_or_else(|| format!("unknown source {source}"))?;
     tauri::async_runtime::spawn_blocking(move || {
         launcher
-            .search_projects(&instance, kind, &query, &sort, limit, offset, source)
+            .search_projects(
+                &instance,
+                kind,
+                &query,
+                &sort,
+                limit,
+                offset,
+                source,
+                game_version.as_deref(),
+            )
             .map_err(message)
     })
     .await
     .map_err(message)?
+}
+
+#[tauri::command]
+async fn mod_game_versions(state: State<'_, AppState>) -> Result<Vec<String>, String> {
+    let launcher = state_launcher(&state);
+    tauri::async_runtime::spawn_blocking(move || launcher.mod_game_versions().map_err(message))
+        .await
+        .map_err(message)?
 }
 
 #[tauri::command]
@@ -527,6 +545,7 @@ async fn install_projects(
     kind: String,
     projects: Vec<String>,
     source: String,
+    game_version: Option<String>,
 ) -> Result<Vec<InstalledMod>, String> {
     ensure_stopped(&state, &instance)?;
     let launcher = state_launcher(&state);
@@ -534,7 +553,7 @@ async fn install_projects(
     let source = tntl_app::ContentSource::from_key(&source).ok_or_else(|| format!("unknown source {source}"))?;
     tauri::async_runtime::spawn_blocking(move || {
         launcher
-            .install_projects(&instance, kind, &projects, source, &|event| {
+            .install_projects(&instance, kind, &projects, source, game_version.as_deref(), &|event| {
                 let _ = app.emit("mod-progress", event);
             })
             .map_err(message)
@@ -1482,6 +1501,7 @@ fn main() {
             install_mods,
             install_missing_deps,
             search_projects,
+            mod_game_versions,
             install_projects,
             list_content,
             set_content_enabled,

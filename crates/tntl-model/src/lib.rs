@@ -18,7 +18,7 @@ pub use library::{Artifact, Extract, Library, LibraryDownloads, MavenName, NATIV
 pub use maven::maven_path;
 pub use rules::{Rule, RuleAction, allowed};
 pub use version::{
-    Argument, Arguments, JavaVersion, Logging, LoggingFile, VersionDownloads, VersionJson, VersionManifest,
+    Argument, Arguments, JavaVersion, Logging, LoggingFile, PatchRef, VersionDownloads, VersionJson, VersionManifest,
     VersionSummary,
 };
 

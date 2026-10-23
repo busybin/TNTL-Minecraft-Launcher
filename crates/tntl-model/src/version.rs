@@ -151,8 +151,20 @@ pub struct VersionJson {
     pub release_time: Option<String>,
     #[serde(default)]
     pub time: Option<String>,
+    /// PCL2 and an external service composite profiles (`root: true`) keep the game build and
+    /// the loader as patch entries; their own `id` is the pack version.
+    #[serde(default)]
+    pub patches: Vec<PatchRef>,
     #[serde(flatten)]
     pub extra: BTreeMap<String, serde_json::Value>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct PatchRef {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub version: String,
 }
 
 impl VersionJson {

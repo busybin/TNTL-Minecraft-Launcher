@@ -61,6 +61,12 @@ impl Filter {
     fn has_loader(&self) -> bool {
         !self.loader.is_empty()
     }
+
+    /// An empty game version searches every game build: composite profiles
+    /// name the pack version, which is not a Minecraft version at all.
+    fn has_game_version(&self) -> bool {
+        !self.game_version.trim().is_empty()
+    }
 }
 
 /// Ordering of a search page, mirroring Modrinth's `index` query parameter.
@@ -220,6 +226,14 @@ pub struct Version {
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct GameVersionTag {
+    pub version: String,
+    /// `release`, `snapshot`, `alpha` or `beta`.
+    #[serde(default)]
+    pub version_type: String,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct Dependency {
     #[serde(default)]
     pub version_id: Option<String>,
@@ -356,18 +370,30 @@ impl<'a> Modrinth<'a> {
 
     /// Versions of `project` matching the filter, newest first.
     pub fn versions(&self, project: &str, filter: &Filter) -> Result<Vec<Version>, ModrinthError> {
-        let mut url = format!(
-            "{}/project/{}/version?game_versions={}",
-            endpoints::MODRINTH_API,
-            encode(project),
-            encode(&json_array([&filter.game_version])),
-        );
+        let mut url = format!("{}/project/{}/version", endpoints::MODRINTH_API, encode(project));
+        let mut query = Vec::new();
+        if filter.has_game_version() {
+            query.push(format!(
+                "game_versions={}",
+                encode(&json_array([filter.game_version.trim()]))
+            ));
+        }
         if filter.has_loader() {
-            url.push_str(&format!("&loaders={}", encode(&json_array([&filter.loader]))));
+            query.push(format!("loaders={}", encode(&json_array([&filter.loader]))));
+        }
+        if !query.is_empty() {
+            url.push('?');
+            url.push_str(&query.join("&"));
         }
         let mut versions: Vec<Version> = self.get_json(&url)?;
         versions.sort_by(|left, right| right.date_published.cmp(&left.date_published));
         Ok(versions)
+    }
+
+    /// Game builds Modrinth tags a project with, newest first.
+    pub fn game_versions(&self) -> Result<Vec<GameVersionTag>, ModrinthError> {
+        let url = format!("{}/tag/game_version", endpoints::MODRINTH_API);
+        self.get_json(&url)
     }
 
     pub fn version(&self, id: &str) -> Result<Version, ModrinthError> {
@@ -471,8 +497,10 @@ impl<'a> Modrinth<'a> {
         let mut body = serde_json::json!({
             "hashes": hashes,
             "algorithm": "sha1",
-            "game_versions": [filter.game_version],
         });
+        if filter.has_game_version() {
+            body["game_versions"] = serde_json::json!([filter.game_version.trim()]);
+        }
         if filter.has_loader() {
             body["loaders"] = serde_json::json!([filter.loader]);
         }
@@ -754,7 +782,11 @@ fn required_dependencies(version: &Version) -> Vec<Target> {
 }
 
 fn is_compatible(version: &Version, filter: &Filter) -> bool {
-    version.game_versions.iter().any(|game| game == &filter.game_version)
+    (!filter.has_game_version()
+        || version
+            .game_versions
+            .iter()
+            .any(|game| game == filter.game_version.trim()))
         && (!filter.has_loader() || version.loaders.iter().any(|loader| loader == &filter.loader))
 }
 
@@ -778,7 +810,16 @@ fn normalize(value: &str) -> String {
 }
 
 fn describe(filter: &Filter) -> String {
-    format!("{} with {}", filter.game_version, filter.loader)
+    let game = if filter.has_game_version() {
+        filter.game_version.trim().to_string()
+    } else {
+        "any game version".to_string()
+    };
+    if filter.has_loader() {
+        format!("{game} with {}", filter.loader)
+    } else {
+        game
+    }
 }
 
 fn validate_filename(name: &str, kind: ProjectKind) -> Result<(), ModrinthError> {
@@ -798,10 +839,10 @@ fn validate_filename(name: &str, kind: ProjectKind) -> Result<(), ModrinthError>
 }
 
 fn search_url(query: &str, filter: &Filter, kind: ProjectKind, index: SearchIndex, limit: u32, offset: u32) -> String {
-    let mut facets = vec![
-        vec![format!("project_type:{}", kind.key())],
-        vec![format!("versions:{}", filter.game_version)],
-    ];
+    let mut facets = vec![vec![format!("project_type:{}", kind.key())]];
+    if filter.has_game_version() {
+        facets.push(vec![format!("versions:{}", filter.game_version.trim())]);
+    }
     if filter.has_loader() {
         facets.push(vec![format!("categories:{}", filter.loader)]);
     }
@@ -922,12 +963,36 @@ mod tests {
     }
 
     #[test]
+    fn searches_every_game_version_when_unspecified() {
+        let url = search_url(
+            "",
+            &Filter::any_loader(""),
+            ProjectKind::Mod,
+            SearchIndex::Downloads,
+            20,
+            0,
+        );
+        let facets = url.split("facets=").nth(1).unwrap();
+        let decoded = facets
+            .replace("%5B", "[")
+            .replace("%5D", "]")
+            .replace("%22", "\"")
+            .replace("%3A", ":")
+            .replace("%2C", ",");
+        assert_eq!(
+            decoded,
+            r#"[["project_type:mod"],["client_side:required","client_side:optional"]]"#
+        );
+    }
+
+    #[test]
     fn filters_versions_by_game_and_loader() {
         let version: Version =
             serde_json::from_str(r#"{"id":"v","game_versions":["1.20.1"],"loaders":["fabric"]}"#).unwrap();
         assert!(is_compatible(&version, &Filter::new("1.20.1", "fabric")));
         assert!(!is_compatible(&version, &Filter::new("1.19.2", "fabric")));
         assert!(!is_compatible(&version, &Filter::new("1.20.1", "neoforge")));
+        assert!(is_compatible(&version, &Filter::new("", "fabric")));
     }
 
     #[test]

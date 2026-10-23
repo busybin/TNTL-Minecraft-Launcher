@@ -315,6 +315,8 @@ const zh: Record<string, string> = {
   "modrinth.searchingCatalogue": "正在搜索 Modrinth…",
   "modrinth.noResults": "没有匹配的模组。",
   "modrinth.install": "安装",
+  "modrinth.allVersions": "全部版本",
+  "modrinth.gameVersion": "游戏版本",
   "modrinth.sortBy": "排序方式",
   "modrinth.sort.relevance": "相关度",
   "modrinth.sort.downloads": "下载量",

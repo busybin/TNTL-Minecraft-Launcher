@@ -595,12 +595,28 @@ export const api = {
     query: string,
     sort: SearchIndex,
     source: ContentSource,
+    gameVersion: string | null,
     limit: number,
     offset: number,
   ) =>
-    invoke<ModSearchPage>("search_projects", { instance, kind, query, sort, source, limit, offset }),
-  installProjects: (instance: string, kind: ProjectKind, projects: string[], source: ContentSource) =>
-    invoke<InstalledMod[]>("install_projects", { instance, kind, projects, source }),
+    invoke<ModSearchPage>("search_projects", {
+      instance,
+      kind,
+      query,
+      sort,
+      source,
+      gameVersion,
+      limit,
+      offset,
+    }),
+  installProjects: (
+    instance: string,
+    kind: ProjectKind,
+    projects: string[],
+    source: ContentSource,
+    gameVersion: string | null,
+  ) => invoke<InstalledMod[]>("install_projects", { instance, kind, projects, source, gameVersion }),
+  modGameVersions: () => invoke<string[]>("mod_game_versions"),
   listContent: (name: string, kind: ProjectKind) =>
     invoke<ContentListing>("list_content", { name, kind }),
   setContentEnabled: (name: string, kind: ProjectKind, file: string, enabled: boolean) =>

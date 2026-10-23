@@ -315,6 +315,8 @@ const en: Record<string, string> = {
   "modrinth.searchingCatalogue": "Searching Modrinth…",
   "modrinth.noResults": "No mods match this search.",
   "modrinth.install": "Install",
+  "modrinth.allVersions": "All versions",
+  "modrinth.gameVersion": "Game version",
   "modrinth.sortBy": "Sort by",
   "modrinth.sort.relevance": "Relevance",
   "modrinth.sort.downloads": "Downloads",

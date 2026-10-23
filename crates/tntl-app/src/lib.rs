@@ -2308,12 +2308,25 @@ impl Launcher {
             limit,
             offset,
             ContentSource::Modrinth,
+            None,
         )
+    }
+
+    /// Game builds Modrinth can filter by, newest first.
+    pub fn mod_game_versions(&self) -> Result<Vec<String>> {
+        let http = Http::new()?;
+        Ok(Modrinth::new(&http)
+            .game_versions()?
+            .into_iter()
+            .map(|tag| tag.version)
+            .filter(|version| !version.is_empty())
+            .collect())
     }
 
     /// Search for projects of `kind` that fit the instance. Resource packs and
     /// shaders ignore the loader. `source` picks the catalogue; CurseForge
-    /// needs the user's own API key.
+    /// needs the user's own API key. `game_version` overrides the instance's
+    /// own build; an empty string searches every game version.
     #[allow(clippy::too_many_arguments)]
     pub fn search_projects(
         &self,
@@ -2324,19 +2337,21 @@ impl Launcher {
         limit: u32,
         offset: u32,
         source: ContentSource,
+        game_version: Option<&str>,
     ) -> Result<ModSearchPage> {
         let environment = self.environment(name)?;
         let loader = match kind {
-            ProjectKind::Mod => environment
-                .loader
-                .clone()
-                .with_context(|| format!("instance {name} has no mod loader; install Fabric or Quilt first"))?,
+            ProjectKind::Mod => environment.loader.clone().unwrap_or_default(),
             ProjectKind::ResourcePack | ProjectKind::Shader => String::new(),
         };
+        let game_version = game_version
+            .map(str::trim)
+            .map(str::to_string)
+            .unwrap_or(environment.game_version);
         let filter = if loader.is_empty() {
-            Filter::any_loader(&environment.game_version)
+            Filter::any_loader(&game_version)
         } else {
-            Filter::new(&environment.game_version, &loader)
+            Filter::new(&game_version, &loader)
         };
         let http = Http::new()?;
         let mut page = match source {
@@ -2362,7 +2377,7 @@ impl Launcher {
                 || tntl_modrinth::matches_project(&hit.project_id, &installed);
         }
         Ok(ModSearchPage {
-            game_version: environment.game_version,
+            game_version,
             loader,
             hits: page.hits,
             total_hits: page.total_hits,
@@ -2428,13 +2443,16 @@ impl Launcher {
     }
 
     /// Install projects (and, for mods, their required dependencies) into the
-    /// directory that belongs to `kind`.
+    /// directory that belongs to `kind`. `game_version` overrides the
+    /// instance's own build; an empty string installs whatever is newest.
+    #[allow(clippy::too_many_arguments)]
     pub fn install_projects(
         &self,
         name: &str,
         kind: ProjectKind,
         projects: &[String],
         source: ContentSource,
+        game_version: Option<&str>,
         progress: &(dyn Fn(tntl_modrinth::InstallEvent) + Send + Sync),
     ) -> Result<Vec<InstalledMod>> {
         let instance = self.load_instance(name)?;
@@ -2451,10 +2469,14 @@ impl Launcher {
             ProjectKind::Mod => tntl_instance::mods::mods_dir(&game_dir),
             _ => game_dir.join(kind.dir()),
         };
+        let game_version = game_version
+            .map(str::trim)
+            .map(str::to_string)
+            .unwrap_or(environment.game_version);
         let filter = if loader.is_empty() {
-            Filter::any_loader(&environment.game_version)
+            Filter::any_loader(&game_version)
         } else {
-            Filter::new(&environment.game_version, &loader)
+            Filter::new(&game_version, &loader)
         };
         let http = Http::new()?;
         if source == ContentSource::Modrinth {
@@ -2558,7 +2580,14 @@ impl Launcher {
         let installed = if projects.is_empty() {
             Vec::new()
         } else {
-            self.install_projects(name, ProjectKind::Mod, &projects, ContentSource::Modrinth, progress)?
+            self.install_projects(
+                name,
+                ProjectKind::Mod,
+                &projects,
+                ContentSource::Modrinth,
+                None,
+                progress,
+            )?
         };
         Ok(MissingDepsReport { installed, unresolved })
     }
@@ -2568,9 +2597,17 @@ impl Launcher {
         &self,
         name: &str,
         projects: &[String],
+        game_version: Option<&str>,
         progress: &(dyn Fn(tntl_modrinth::InstallEvent) + Send + Sync),
     ) -> Result<Vec<InstalledMod>> {
-        self.install_projects(name, ProjectKind::Mod, projects, ContentSource::Modrinth, progress)
+        self.install_projects(
+            name,
+            ProjectKind::Mod,
+            projects,
+            ContentSource::Modrinth,
+            game_version,
+            progress,
+        )
     }
 
     /// Files of a content kind with their sha1, plus the filter updates must
@@ -3413,6 +3450,21 @@ fn installed_loader(chain: &[VersionJson], game: &str) -> Option<(LoaderKind, St
             return Some((kind, format!("{game}-{build}")));
         }
     }
+    // Composite profiles name the loader in `patches` instead of libraries.
+    for patch in chain.iter().flat_map(|version| version.patches.iter()) {
+        let kind = match patch.id.trim().to_ascii_lowercase().as_str() {
+            "fabric" => LoaderKind::Fabric,
+            "quilt" => LoaderKind::Quilt,
+            "forge" => LoaderKind::Forge,
+            "neoforge" => LoaderKind::NeoForge,
+            _ => continue,
+        };
+        let build = patch.version.trim();
+        if build.is_empty() {
+            continue;
+        }
+        return Some((kind, format!("{game}-{build}")));
+    }
     None
 }
 
@@ -3439,13 +3491,37 @@ fn loader_from_chain(chain: &[VersionJson], game_version: &str) -> Option<(tntl_
 /// Derive the game version and loader from a resolved version chain (child
 /// first, vanilla last).
 pub fn environment_from_chain(version_id: &str, chain: &[VersionJson]) -> VersionEnvironment {
-    let game_version = chain
-        .last()
-        .map(|version| version.id.clone())
-        .filter(|id| !id.is_empty())
-        .unwrap_or_else(|| version_id.to_string());
+    let game_version = real_game_version(version_id, chain);
     let loader = installed_loader(chain, &game_version).map(|(kind, _)| kind.key().to_string());
     VersionEnvironment { game_version, loader }
+}
+
+/// Game build an instance runs. A real `inheritsFrom` chain ends at the vanilla
+/// version; composite profiles (PCL2/an external service `root: true` with `patches`) instead
+/// carry it as the `game` patch, because their own `id` is the pack version.
+fn real_game_version(version_id: &str, chain: &[VersionJson]) -> String {
+    if chain.len() > 1
+        && let Some(id) = chain
+            .last()
+            .map(|version| version.id.trim())
+            .filter(|id| !id.is_empty())
+    {
+        return id.to_string();
+    }
+    chain
+        .iter()
+        .flat_map(|version| version.patches.iter())
+        .find(|patch| patch.id.eq_ignore_ascii_case("game"))
+        .map(|patch| patch.version.trim())
+        .filter(|version| !version.is_empty())
+        .map(str::to_string)
+        .or_else(|| {
+            chain
+                .last()
+                .map(|version| version.id.trim().to_string())
+                .filter(|id| !id.is_empty())
+        })
+        .unwrap_or_else(|| version_id.to_string())
 }
 
 /// Files in a content directory such as `resourcepacks/`. Unzipped packs are
@@ -3899,6 +3975,33 @@ mod tests {
         let environment = environment_from_chain("1.20.1", &[vanilla]);
         assert_eq!(environment.game_version, "1.20.1");
         assert_eq!(environment.loader, None);
+    }
+
+    #[test]
+    fn reads_pcl2_composite_profiles() {
+        // PCL2 `root: true` profiles keep the pack version as their id and the
+        // game build in `patches`, without a top-level inheritsFrom.
+        let composite = VersionJson {
+            id: "2.0".to_string(),
+            patches: vec![
+                tntl_model::PatchRef {
+                    id: "game".to_string(),
+                    version: "1.20.1".to_string(),
+                },
+                tntl_model::PatchRef {
+                    id: "forge".to_string(),
+                    version: "47.4.5".to_string(),
+                },
+            ],
+            ..VersionJson::default()
+        };
+        let environment = environment_from_chain("2.0", std::slice::from_ref(&composite));
+        assert_eq!(environment.game_version, "1.20.1");
+        assert_eq!(environment.loader.as_deref(), Some("forge"));
+        assert_eq!(
+            installed_loader(std::slice::from_ref(&composite), "1.20.1"),
+            Some((LoaderKind::Forge, "1.20.1-47.4.5".to_string()))
+        );
     }
 
     fn version_with_arguments(id: &str, game_args: &[&str]) -> VersionJson {

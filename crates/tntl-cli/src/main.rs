@@ -1768,7 +1768,16 @@ fn cmd_search(launcher: &Launcher, args: SearchArgs<'_>) -> Result<i32> {
         .with_context(|| format!("unknown source {}; expected modrinth or curseforge", args.source))?;
     let (game, loader, hits, total) = match args.instance {
         Some(name) => {
-            let page = launcher.search_projects(name, kind, args.query, args.sort, args.limit, args.offset, source)?;
+            let page = launcher.search_projects(
+                name,
+                kind,
+                args.query,
+                args.sort,
+                args.limit,
+                args.offset,
+                source,
+                args.version,
+            )?;
             (page.game_version, page.loader, page.hits, page.total_hits)
         }
         None => {
@@ -1819,20 +1828,27 @@ fn cmd_add(launcher: &Launcher, project: &str, instance: &str, kind: &str, sourc
     let source = ContentSource::from_key(source)
         .with_context(|| format!("unknown source {source}; expected modrinth or curseforge"))?;
     let installed =
-        launcher.install_projects(instance, kind, &[project.to_string()], source, &|event| match event {
-            ModEvent::Resolving { project } => println!("resolving {project}"),
-            ModEvent::Installed {
-                title,
-                version,
-                file,
-                dependency,
-                ..
-            } => println!("installed {title} {version} ({file}, {})", role(dependency, kind)),
-            ModEvent::Skipped { title, dependency, .. } => {
-                println!("already installed {title} ({})", role(dependency, kind))
-            }
-            ModEvent::Downloading { .. } => {}
-        })?;
+        launcher.install_projects(
+            instance,
+            kind,
+            &[project.to_string()],
+            source,
+            None,
+            &|event| match event {
+                ModEvent::Resolving { project } => println!("resolving {project}"),
+                ModEvent::Installed {
+                    title,
+                    version,
+                    file,
+                    dependency,
+                    ..
+                } => println!("installed {title} {version} ({file}, {})", role(dependency, kind)),
+                ModEvent::Skipped { title, dependency, .. } => {
+                    println!("already installed {title} ({})", role(dependency, kind))
+                }
+                ModEvent::Downloading { .. } => {}
+            },
+        )?;
     if json {
         println!("{}", serde_json::to_string_pretty(&installed)?);
     }
