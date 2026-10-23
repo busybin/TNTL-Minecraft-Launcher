@@ -12,38 +12,40 @@
 ## Crate graph
 
 ```
-mlc-model      pure data: version JSON, rules, arguments, asset index
-mlc-resolve    pure: version tree -> LaunchPlan + missing objects
-mlc-store      content-addressed objects, external read-only roots, verify/repair
-mlc-source     network sources: Mojang, Fabric, Quilt
-mlc-forge      Forge and NeoForge installer jars: processors, patched client
-mlc-modrinth   Modrinth API: search, versions, dependency-aware installs and updates
-mlc-modpack    Modrinth modpacks (`.mrpack`): index, file downloads, overrides
-mlc-ftb        FTB modpacks: catalogue, versions, parallel file downloads
-mlc-runtime    Mojang Java runtimes: list and install them into `java/`
-mlc-java       JVM discovery and version matching
-mlc-auth       Microsoft/Xbox auth, token refresh, OS keyring
-mlc-instance   instance model, mods, worlds, logs
-mlc-launch     process spawn, log pump, crash classification
-mlc-job        cancellable jobs and progress events
-mlc-app        service layer: instances, install, launch, Java; used by CLI and shell
+tnt-model      pure data: version JSON, rules, arguments, asset index
+tnt-resolve    pure: version tree -> LaunchPlan + missing objects
+tnt-store      content-addressed objects, external read-only roots, verify/repair
+tnt-source     network sources: Mojang, Fabric, Quilt
+tnt-forge      Forge and NeoForge installer jars: processors, patched client
+tnt-modrinth   Modrinth API: search, versions, dependency-aware installs and updates
+tnt-curseforge CurseForge API: search, files, dependency-aware installs and updates
+               (needs the user's own key; also keeps the source sidecar)
+tnt-modpack    Modrinth modpacks (`.mrpack`): index, file downloads, overrides
+tnt-ftb        FTB modpacks: catalogue, versions, parallel file downloads
+tnt-runtime    Mojang Java runtimes: list and install them into `java/`
+tnt-java       JVM discovery and version matching
+tnt-auth       Microsoft/Xbox auth, token refresh, OS keyring
+tnt-instance   instance model, mods, worlds, logs
+tnt-launch     process spawn, log pump, crash classification
+tnt-job        cancellable jobs and progress events
+tnt-app        service layer: instances, install, launch, Java; used by CLI and shell
 
-mlc-cli        depends on mlc-app and the core crates
+tnt-cli        depends on tnt-app and the core crates
 apps/desktop   Tauri commands -> core; depends on crates, never the reverse
 ```
 
-Dependency direction is one-way. `mlc-model` has no project dependencies;
+Dependency direction is one-way. `tnt-model` has no project dependencies;
 nothing under `crates/` may depend on Tauri, Vue or any GUI crate.
 
 ## Invariants
 
-1. **No UI in the core.** `mlc-cli` can install, verify and launch a game with
+1. **No UI in the core.** `tnt-cli` can install, verify and launch a game with
    no window system.
 2. **`resolve` is pure.** It takes the version tree, the environment and the
    instance overrides, and returns a `LaunchPlan`. It performs no I/O.
 3. **Missing files are data, not an excuse to fetch.** `resolve` reports missing
    objects; fetching is a separate job the caller starts explicitly.
-4. **No hidden network.** Every host lives in `mlc_source::endpoints`. CI runs
+4. **No hidden network.** Every host lives in `tnt_source::endpoints`. CI runs
    `scripts/check-endpoints.sh`; a forbidden host fails the build.
 5. **No region detection and no mirror picking.** There is exactly one source
    per artifact, and it is the official one.

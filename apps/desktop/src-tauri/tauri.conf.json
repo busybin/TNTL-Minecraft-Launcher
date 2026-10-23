@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "MC Launcher",
+  "productName": "TNT Launcher",
   "version": "0.1.0",
-  "identifier": "io.github.busybin.mclauncher",
+  "identifier": "io.github.busybin.tntlauncher",
   "build": {
     "beforeDevCommand": "pnpm dev",
     "devUrl": "http://localhost:1420",
@@ -12,7 +12,7 @@
   "app": {
     "windows": [
       {
-        "title": "MC Launcher",
+        "title": "TNT Launcher",
         "width": 1120,
         "height": 720,
         "minWidth": 900,

@@ -14,7 +14,7 @@ const tables: Record<Locale, Record<string, string>> = { en, "zh-CN": zh };
 
 function stored(): Locale {
   try {
-    return localStorage.getItem("mlc.locale") === "zh-CN" ? "zh-CN" : "en";
+    return localStorage.getItem("tnt.locale") === "zh-CN" ? "zh-CN" : "en";
   } catch {
     return "en";
   }
@@ -26,7 +26,7 @@ export function setLocale(next: Locale) {
   locale.value = next;
   document.documentElement.lang = next;
   try {
-    localStorage.setItem("mlc.locale", next);
+    localStorage.setItem("tnt.locale", next);
   } catch {
     // Storage can be unavailable; the session still uses `next`.
   }

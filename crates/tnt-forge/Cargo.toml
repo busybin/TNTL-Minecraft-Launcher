@@ -1,0 +1,15 @@
+[package]
+name = "tnt-forge"
+version = "0.0.0"
+edition = "2024"
+publish = false
+license.workspace = true
+
+[dependencies]
+tnt-model = { path = "../tnt-model" }
+tnt-source = { path = "../tnt-source" }
+tnt-store = { path = "../tnt-store" }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+zip.workspace = true

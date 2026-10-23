@@ -1,4 +1,4 @@
-//! Desktop shell: Tauri commands over the `mlc-app` service layer.
+//! Desktop shell: Tauri commands over the `tnt-app` service layer.
 
 #![forbid(unsafe_code)]
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
@@ -6,11 +6,11 @@
 use std::path::PathBuf;
 use std::sync::Mutex;
 
-use mlc_app::{InstalledMod, InstanceView, JavaView, Launcher, ModSearchPage, VersionView};
-use mlc_instance::Instance;
-use mlc_launch::{GameHandle, GameProcess, LaunchOptions};
-use mlc_resolve::{MissingKind, VerifyMode};
-use mlc_source::InstallEvent;
+use tnt_app::{InstalledMod, InstanceView, JavaView, Launcher, ModSearchPage, VersionView};
+use tnt_instance::Instance;
+use tnt_launch::{GameHandle, GameProcess, LaunchOptions};
+use tnt_resolve::{MissingKind, VerifyMode};
+use tnt_source::InstallEvent;
 use serde::Serialize;
 use tauri::{Emitter, Manager, State};
 
@@ -30,7 +30,7 @@ struct Bootstrap {
     instances: Vec<InstanceView>,
     installed_versions: Vec<String>,
     java: Vec<JavaView>,
-    accounts: mlc_app::AccountsResponse,
+    accounts: tnt_app::AccountsResponse,
 }
 
 #[derive(Clone, Serialize)]
@@ -99,16 +99,16 @@ async fn list_loaders(
     state: State<'_, AppState>,
     game: String,
     loader: String,
-) -> Result<Vec<mlc_source::LoaderVersion>, String> {
+) -> Result<Vec<tnt_source::LoaderVersion>, String> {
     let launcher = state_launcher(&state);
-    let kind = mlc_source::LoaderKind::from_key(&loader).ok_or_else(|| format!("unknown loader {loader}"))?;
+    let kind = tnt_source::LoaderKind::from_key(&loader).ok_or_else(|| format!("unknown loader {loader}"))?;
     tauri::async_runtime::spawn_blocking(move || launcher.loader_versions(&game, kind).map_err(message))
         .await
         .map_err(message)?
 }
 
 #[tauri::command]
-async fn loader_status(state: State<'_, AppState>, name: String) -> Result<mlc_app::LoaderStatus, String> {
+async fn loader_status(state: State<'_, AppState>, name: String) -> Result<tnt_app::LoaderStatus, String> {
     let launcher = state_launcher(&state);
     tauri::async_runtime::spawn_blocking(move || launcher.loader_status(&name).map_err(message))
         .await
@@ -122,10 +122,10 @@ async fn install_loader(
     name: String,
     loader: String,
     version: Option<String>,
-) -> Result<mlc_app::LoaderStatus, String> {
+) -> Result<tnt_app::LoaderStatus, String> {
     ensure_stopped(&state, &name)?;
     let launcher = state_launcher(&state);
-    let kind = mlc_source::LoaderKind::from_key(&loader).ok_or_else(|| format!("unknown loader {loader}"))?;
+    let kind = tnt_source::LoaderKind::from_key(&loader).ok_or_else(|| format!("unknown loader {loader}"))?;
     tauri::async_runtime::spawn_blocking(move || {
         let progress = |event: InstallEvent| {
             let _ = app.emit("install-progress", &event);
@@ -139,7 +139,7 @@ async fn install_loader(
 }
 
 #[tauri::command]
-async fn remove_loader(state: State<'_, AppState>, name: String) -> Result<mlc_app::LoaderStatus, String> {
+async fn remove_loader(state: State<'_, AppState>, name: String) -> Result<tnt_app::LoaderStatus, String> {
     ensure_stopped(&state, &name)?;
     let launcher = state_launcher(&state);
     tauri::async_runtime::spawn_blocking(move || launcher.remove_loader(&name).map_err(message))
@@ -148,7 +148,7 @@ async fn remove_loader(state: State<'_, AppState>, name: String) -> Result<mlc_a
 }
 
 #[tauri::command]
-async fn check_loader_update(state: State<'_, AppState>, name: String) -> Result<mlc_app::LoaderUpdate, String> {
+async fn check_loader_update(state: State<'_, AppState>, name: String) -> Result<tnt_app::LoaderUpdate, String> {
     let launcher = state_launcher(&state);
     tauri::async_runtime::spawn_blocking(move || launcher.check_loader_update(&name).map_err(message))
         .await
@@ -166,11 +166,11 @@ async fn install_version(
     loader_version: Option<String>,
 ) -> Result<(), String> {
     let launcher = state_launcher(&state);
-    let mut request = mlc_app::InstallRequest::new(&version);
+    let mut request = tnt_app::InstallRequest::new(&version);
     request.assets = assets;
     request.instance = instance_name.clone();
     if let Some(loader) = loader.as_deref() {
-        let kind = mlc_source::LoaderKind::from_key(loader).ok_or_else(|| format!("unknown loader {loader}"))?;
+        let kind = tnt_source::LoaderKind::from_key(loader).ok_or_else(|| format!("unknown loader {loader}"))?;
         request.loader = Some(kind);
         request.loader_version = loader_version;
     } else if loader_version.is_some() {
@@ -212,8 +212,8 @@ async fn install_version(
 }
 
 #[tauri::command]
-fn modpack_info(path: String) -> Result<mlc_app::ModpackInfo, String> {
-    mlc_app::modpack_info(std::path::Path::new(&path)).map_err(message)
+fn modpack_info(path: String) -> Result<tnt_app::ModpackInfo, String> {
+    tnt_app::modpack_info(std::path::Path::new(&path)).map_err(message)
 }
 
 #[derive(Clone, Serialize)]
@@ -264,7 +264,7 @@ async fn install_modpack(
     state: State<'_, AppState>,
     path: String,
     instance_name: Option<String>,
-) -> Result<mlc_app::ModpackReport, String> {
+) -> Result<tnt_app::ModpackReport, String> {
     let launcher = state_launcher(&state);
     tauri::async_runtime::spawn_blocking(move || {
         launcher
@@ -285,7 +285,7 @@ async fn install_modpack(
 }
 
 #[tauri::command]
-async fn java_offers(state: State<'_, AppState>) -> Result<Vec<mlc_app::RuntimeOffer>, String> {
+async fn java_offers(state: State<'_, AppState>) -> Result<Vec<tnt_app::RuntimeOffer>, String> {
     let launcher = state_launcher(&state);
     tauri::async_runtime::spawn_blocking(move || launcher.java_offers().map_err(message))
         .await
@@ -297,7 +297,7 @@ async fn install_java(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
     component: String,
-) -> Result<mlc_app::InstalledRuntime, String> {
+) -> Result<tnt_app::InstalledRuntime, String> {
     let launcher = state_launcher(&state);
     tauri::async_runtime::spawn_blocking(move || {
         launcher
@@ -368,7 +368,7 @@ fn rename_instance(state: State<'_, AppState>, name: String, new_name: String) -
 }
 
 #[tauri::command]
-fn list_mods(state: State<'_, AppState>, name: String) -> Result<Vec<mlc_instance::mods::ModInfo>, String> {
+fn list_mods(state: State<'_, AppState>, name: String) -> Result<Vec<tnt_instance::mods::ModInfo>, String> {
     state_launcher(&state).mods(&name).map_err(message)
 }
 
@@ -378,7 +378,7 @@ fn set_mod_enabled(
     name: String,
     file: String,
     enabled: bool,
-) -> Result<Vec<mlc_instance::mods::ModInfo>, String> {
+) -> Result<Vec<tnt_instance::mods::ModInfo>, String> {
     ensure_stopped(&state, &name)?;
     state_launcher(&state)
         .set_mod_enabled(&name, &file, enabled)
@@ -461,7 +461,7 @@ async fn install_missing_deps(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
     instance: String,
-) -> Result<mlc_app::MissingDepsReport, String> {
+) -> Result<tnt_app::MissingDepsReport, String> {
     ensure_stopped(&state, &instance)?;
     let launcher = state_launcher(&state);
     tauri::async_runtime::spawn_blocking(move || {
@@ -476,8 +476,8 @@ async fn install_missing_deps(
 }
 
 #[tauri::command]
-fn list_content(state: State<'_, AppState>, name: String, kind: String) -> Result<mlc_app::ContentListing, String> {
-    let kind = mlc_app::ProjectKind::from_key(&kind).ok_or_else(|| format!("unknown project kind {kind}"))?;
+fn list_content(state: State<'_, AppState>, name: String, kind: String) -> Result<tnt_app::ContentListing, String> {
+    let kind = tnt_app::ProjectKind::from_key(&kind).ok_or_else(|| format!("unknown project kind {kind}"))?;
     state_launcher(&state).content(&name, kind).map_err(message)
 }
 
@@ -488,9 +488,9 @@ fn set_content_enabled(
     kind: String,
     file: String,
     enabled: bool,
-) -> Result<mlc_app::ContentListing, String> {
+) -> Result<tnt_app::ContentListing, String> {
     ensure_stopped(&state, &name)?;
-    let kind = mlc_app::ProjectKind::from_key(&kind).ok_or_else(|| format!("unknown project kind {kind}"))?;
+    let kind = tnt_app::ProjectKind::from_key(&kind).ok_or_else(|| format!("unknown project kind {kind}"))?;
     state_launcher(&state)
         .set_content_enabled(&name, kind, &file, enabled)
         .map_err(message)
@@ -503,14 +503,16 @@ async fn search_projects(
     kind: String,
     query: String,
     sort: String,
+    source: String,
     limit: u32,
     offset: u32,
 ) -> Result<ModSearchPage, String> {
     let launcher = state_launcher(&state);
-    let kind = mlc_app::ProjectKind::from_key(&kind).ok_or_else(|| format!("unknown project kind {kind}"))?;
+    let kind = tnt_app::ProjectKind::from_key(&kind).ok_or_else(|| format!("unknown project kind {kind}"))?;
+    let source = tnt_app::ContentSource::from_key(&source).ok_or_else(|| format!("unknown source {source}"))?;
     tauri::async_runtime::spawn_blocking(move || {
         launcher
-            .search_projects(&instance, kind, &query, &sort, limit, offset)
+            .search_projects(&instance, kind, &query, &sort, limit, offset, source)
             .map_err(message)
     })
     .await
@@ -524,13 +526,15 @@ async fn install_projects(
     instance: String,
     kind: String,
     projects: Vec<String>,
+    source: String,
 ) -> Result<Vec<InstalledMod>, String> {
     ensure_stopped(&state, &instance)?;
     let launcher = state_launcher(&state);
-    let kind = mlc_app::ProjectKind::from_key(&kind).ok_or_else(|| format!("unknown project kind {kind}"))?;
+    let kind = tnt_app::ProjectKind::from_key(&kind).ok_or_else(|| format!("unknown project kind {kind}"))?;
+    let source = tnt_app::ContentSource::from_key(&source).ok_or_else(|| format!("unknown source {source}"))?;
     tauri::async_runtime::spawn_blocking(move || {
         launcher
-            .install_projects(&instance, kind, &projects, &|event| {
+            .install_projects(&instance, kind, &projects, source, &|event| {
                 let _ = app.emit("mod-progress", event);
             })
             .map_err(message)
@@ -544,9 +548,9 @@ async fn check_updates(
     state: State<'_, AppState>,
     instance: String,
     kind: String,
-) -> Result<Vec<mlc_app::ModUpdate>, String> {
+) -> Result<Vec<tnt_app::ModUpdate>, String> {
     let launcher = state_launcher(&state);
-    let kind = mlc_app::ProjectKind::from_key(&kind).ok_or_else(|| format!("unknown project kind {kind}"))?;
+    let kind = tnt_app::ProjectKind::from_key(&kind).ok_or_else(|| format!("unknown project kind {kind}"))?;
     tauri::async_runtime::spawn_blocking(move || launcher.check_updates(&instance, kind).map_err(message))
         .await
         .map_err(message)?
@@ -562,7 +566,7 @@ async fn update_content(
 ) -> Result<Vec<InstalledMod>, String> {
     ensure_stopped(&state, &instance)?;
     let launcher = state_launcher(&state);
-    let kind = mlc_app::ProjectKind::from_key(&kind).ok_or_else(|| format!("unknown project kind {kind}"))?;
+    let kind = tnt_app::ProjectKind::from_key(&kind).ok_or_else(|| format!("unknown project kind {kind}"))?;
     tauri::async_runtime::spawn_blocking(move || {
         launcher
             .update_content(&instance, kind, &files, &|event| {
@@ -575,7 +579,7 @@ async fn update_content(
 }
 
 #[tauri::command]
-async fn check_pack_update(state: State<'_, AppState>, instance: String) -> Result<mlc_app::PackUpdate, String> {
+async fn check_pack_update(state: State<'_, AppState>, instance: String) -> Result<tnt_app::PackUpdate, String> {
     let launcher = state_launcher(&state);
     tauri::async_runtime::spawn_blocking(move || launcher.check_pack_update(&instance).map_err(message))
         .await
@@ -588,7 +592,7 @@ async fn update_pack(
     state: State<'_, AppState>,
     instance: String,
     version_id: String,
-) -> Result<mlc_app::PackUpdateReport, String> {
+) -> Result<tnt_app::PackUpdateReport, String> {
     ensure_stopped(&state, &instance)?;
     let launcher = state_launcher(&state);
     tauri::async_runtime::spawn_blocking(move || {
@@ -706,8 +710,8 @@ fn launch_instance(app: tauri::AppHandle, state: State<'_, AppState>, name: Stri
     Ok(pid)
 }
 
-fn start_game(plan: &mlc_resolve::LaunchPlan, options: &LaunchOptions) -> anyhow::Result<GameProcess> {
-    Ok(mlc_launch::launch(plan, options)?)
+fn start_game(plan: &tnt_resolve::LaunchPlan, options: &LaunchOptions) -> anyhow::Result<GameProcess> {
+    Ok(tnt_launch::launch(plan, options)?)
 }
 
 #[tauri::command]
@@ -731,21 +735,21 @@ fn running_instance(state: State<'_, AppState>) -> Option<String> {
 #[tauri::command]
 fn read_log(path: String) -> Result<String, String> {
     let path = PathBuf::from(path);
-    Ok(mlc_launch::read_tail(&path, 128 * 1024))
+    Ok(tnt_launch::read_tail(&path, 128 * 1024))
 }
 
 #[tauri::command]
 fn read_instance_log(state: State<'_, AppState>, name: String) -> Result<String, String> {
     let launcher = state_launcher(&state);
     let dir = launcher.instance_dir(&name).map_err(message)?;
-    match mlc_app::newest_log(&dir) {
-        Some(path) => Ok(mlc_launch::read_tail(&path, 128 * 1024)),
+    match tnt_app::newest_log(&dir) {
+        Some(path) => Ok(tnt_launch::read_tail(&path, 128 * 1024)),
         None => Ok(String::new()),
     }
 }
 
 #[tauri::command]
-fn list_worlds(state: State<'_, AppState>, name: String) -> Result<Vec<mlc_instance::worlds::WorldInfo>, String> {
+fn list_worlds(state: State<'_, AppState>, name: String) -> Result<Vec<tnt_instance::worlds::WorldInfo>, String> {
     state_launcher(&state).worlds(&name).map_err(message)
 }
 
@@ -754,13 +758,13 @@ fn duplicate_world(
     state: State<'_, AppState>,
     name: String,
     world: String,
-) -> Result<mlc_instance::worlds::WorldInfo, String> {
+) -> Result<tnt_instance::worlds::WorldInfo, String> {
     ensure_stopped(&state, &name)?;
     state_launcher(&state).duplicate_world(&name, &world).map_err(message)
 }
 
 #[tauri::command]
-fn list_world_backups(state: State<'_, AppState>, name: String) -> Result<Vec<mlc_app::WorldBackup>, String> {
+fn list_world_backups(state: State<'_, AppState>, name: String) -> Result<Vec<tnt_app::WorldBackup>, String> {
     state_launcher(&state).world_backups(&name).map_err(message)
 }
 
@@ -792,7 +796,7 @@ async fn import_world(
     state: State<'_, AppState>,
     name: String,
     path: String,
-) -> Result<mlc_instance::worlds::WorldInfo, String> {
+) -> Result<tnt_instance::worlds::WorldInfo, String> {
     ensure_stopped(&state, &name)?;
     let launcher = state_launcher(&state);
     tauri::async_runtime::spawn_blocking(move || {
@@ -809,7 +813,7 @@ async fn add_local_mod(
     state: State<'_, AppState>,
     name: String,
     path: String,
-) -> Result<Vec<mlc_instance::mods::ModInfo>, String> {
+) -> Result<Vec<tnt_instance::mods::ModInfo>, String> {
     ensure_stopped(&state, &name)?;
     let launcher = state_launcher(&state);
     tauri::async_runtime::spawn_blocking(move || {
@@ -827,9 +831,9 @@ async fn add_local_content(
     name: String,
     kind: String,
     path: String,
-) -> Result<mlc_app::ContentListing, String> {
+) -> Result<tnt_app::ContentListing, String> {
     ensure_stopped(&state, &name)?;
-    let kind = mlc_app::ProjectKind::from_key(&kind).ok_or_else(|| format!("unknown content kind {kind}"))?;
+    let kind = tnt_app::ProjectKind::from_key(&kind).ok_or_else(|| format!("unknown content kind {kind}"))?;
     let launcher = state_launcher(&state);
     tauri::async_runtime::spawn_blocking(move || {
         launcher
@@ -861,7 +865,7 @@ async fn export_instance(
     path: String,
     pack_name: Option<String>,
     pack_version: String,
-) -> Result<mlc_app::ExportReport, String> {
+) -> Result<tnt_app::ExportReport, String> {
     let launcher = state_launcher(&state);
     tauri::async_runtime::spawn_blocking(move || {
         launcher
@@ -873,15 +877,15 @@ async fn export_instance(
 }
 
 #[tauri::command]
-fn launcher_settings(state: State<'_, AppState>) -> mlc_app::LauncherSettings {
+fn launcher_settings(state: State<'_, AppState>) -> tnt_app::LauncherSettings {
     state_launcher(&state).settings()
 }
 
 #[tauri::command]
 fn save_launcher_settings(
     state: State<'_, AppState>,
-    settings: mlc_app::LauncherSettings,
-) -> Result<mlc_app::LauncherSettings, String> {
+    settings: tnt_app::LauncherSettings,
+) -> Result<tnt_app::LauncherSettings, String> {
     state_launcher(&state).save_settings(&settings).map_err(message)
 }
 
@@ -908,7 +912,7 @@ fn list_datapacks(
     state: State<'_, AppState>,
     name: String,
     world: String,
-) -> Result<Vec<mlc_app::DatapackInfo>, String> {
+) -> Result<Vec<tnt_app::DatapackInfo>, String> {
     state_launcher(&state).datapacks(&name, &world).map_err(message)
 }
 
@@ -919,7 +923,7 @@ fn set_datapack_enabled(
     world: String,
     file: String,
     enabled: bool,
-) -> Result<Vec<mlc_app::DatapackInfo>, String> {
+) -> Result<Vec<tnt_app::DatapackInfo>, String> {
     ensure_stopped(&state, &name)?;
     state_launcher(&state)
         .set_datapack_enabled(&name, &world, &file, enabled)
@@ -932,7 +936,7 @@ async fn add_datapack(
     name: String,
     world: String,
     path: String,
-) -> Result<Vec<mlc_app::DatapackInfo>, String> {
+) -> Result<Vec<tnt_app::DatapackInfo>, String> {
     ensure_stopped(&state, &name)?;
     let launcher = state_launcher(&state);
     tauri::async_runtime::spawn_blocking(move || {
@@ -950,7 +954,7 @@ async fn delete_datapack(
     name: String,
     world: String,
     file: String,
-) -> Result<Vec<mlc_app::DatapackInfo>, String> {
+) -> Result<Vec<tnt_app::DatapackInfo>, String> {
     ensure_stopped(&state, &name)?;
     let launcher = state_launcher(&state);
     tauri::async_runtime::spawn_blocking(move || launcher.delete_datapack(&name, &world, &file).map_err(message))
@@ -988,7 +992,7 @@ fn background_image(state: State<'_, AppState>) -> Result<tauri::ipc::Response, 
 fn export_log(state: State<'_, AppState>, name: String, path: String) -> Result<(), String> {
     let launcher = state_launcher(&state);
     let dir = launcher.instance_dir(&name).map_err(message)?;
-    let log = mlc_app::newest_log(&dir).ok_or_else(|| format!("{name} has no log yet"))?;
+    let log = tnt_app::newest_log(&dir).ok_or_else(|| format!("{name} has no log yet"))?;
     std::fs::copy(&log, &path).map_err(message)?;
     Ok(())
 }
@@ -1008,7 +1012,7 @@ async fn export_archive(
     state: State<'_, AppState>,
     name: String,
     path: String,
-) -> Result<mlc_instance::archive::ArchiveReport, String> {
+) -> Result<tnt_instance::archive::ArchiveReport, String> {
     let launcher = state_launcher(&state);
     tauri::async_runtime::spawn_blocking(move || {
         launcher
@@ -1035,7 +1039,7 @@ async fn import_archive(state: State<'_, AppState>, path: String, name: String) 
 fn list_crash_reports(
     state: State<'_, AppState>,
     name: String,
-) -> Result<Vec<mlc_instance::crashes::CrashReport>, String> {
+) -> Result<Vec<tnt_instance::crashes::CrashReport>, String> {
     state_launcher(&state).crash_reports(&name).map_err(message)
 }
 
@@ -1055,7 +1059,7 @@ fn delete_crash_report(state: State<'_, AppState>, name: String, file: String) -
 fn list_screenshots(
     state: State<'_, AppState>,
     name: String,
-) -> Result<Vec<mlc_instance::screenshots::Screenshot>, String> {
+) -> Result<Vec<tnt_instance::screenshots::Screenshot>, String> {
     state_launcher(&state).screenshots(&name).map_err(message)
 }
 
@@ -1071,7 +1075,7 @@ fn delete_screenshot(state: State<'_, AppState>, name: String, file: String) -> 
 }
 
 #[tauri::command]
-fn list_servers(state: State<'_, AppState>, name: String) -> Result<Vec<mlc_instance::servers::ServerEntry>, String> {
+fn list_servers(state: State<'_, AppState>, name: String) -> Result<Vec<tnt_instance::servers::ServerEntry>, String> {
     state_launcher(&state).servers(&name).map_err(message)
 }
 
@@ -1079,14 +1083,14 @@ fn list_servers(state: State<'_, AppState>, name: String) -> Result<Vec<mlc_inst
 fn save_servers(
     state: State<'_, AppState>,
     name: String,
-    servers: Vec<mlc_instance::servers::ServerEntry>,
-) -> Result<Vec<mlc_instance::servers::ServerEntry>, String> {
+    servers: Vec<tnt_instance::servers::ServerEntry>,
+) -> Result<Vec<tnt_instance::servers::ServerEntry>, String> {
     ensure_stopped(&state, &name)?;
     state_launcher(&state).save_servers(&name, &servers).map_err(message)
 }
 
 #[tauri::command]
-async fn disk_usage(state: State<'_, AppState>, name: String) -> Result<mlc_app::DiskUsage, String> {
+async fn disk_usage(state: State<'_, AppState>, name: String) -> Result<tnt_app::DiskUsage, String> {
     let launcher = state_launcher(&state);
     tauri::async_runtime::spawn_blocking(move || launcher.disk_usage(&name).map_err(message))
         .await
@@ -1094,7 +1098,7 @@ async fn disk_usage(state: State<'_, AppState>, name: String) -> Result<mlc_app:
 }
 
 #[tauri::command]
-async fn cleanup_instance(state: State<'_, AppState>, name: String) -> Result<mlc_app::CleanupReport, String> {
+async fn cleanup_instance(state: State<'_, AppState>, name: String) -> Result<tnt_app::CleanupReport, String> {
     ensure_stopped(&state, &name)?;
     let launcher = state_launcher(&state);
     tauri::async_runtime::spawn_blocking(move || launcher.cleanup(&name).map_err(message))
@@ -1103,12 +1107,12 @@ async fn cleanup_instance(state: State<'_, AppState>, name: String) -> Result<ml
 }
 
 #[tauri::command]
-fn list_accounts(state: State<'_, AppState>) -> Result<mlc_app::AccountsResponse, String> {
+fn list_accounts(state: State<'_, AppState>) -> Result<tnt_app::AccountsResponse, String> {
     state_launcher(&state).accounts().map_err(message)
 }
 
 #[tauri::command]
-fn add_offline_account(state: State<'_, AppState>, name: String) -> Result<mlc_app::AccountView, String> {
+fn add_offline_account(state: State<'_, AppState>, name: String) -> Result<tnt_app::AccountView, String> {
     state_launcher(&state).add_offline_account(&name).map_err(message)
 }
 
@@ -1118,7 +1122,7 @@ fn remove_account(state: State<'_, AppState>, id: String) -> Result<(), String> 
 }
 
 #[tauri::command]
-fn set_current_account(state: State<'_, AppState>, id: String) -> Result<mlc_app::AccountView, String> {
+fn set_current_account(state: State<'_, AppState>, id: String) -> Result<tnt_app::AccountView, String> {
     state_launcher(&state).set_current_account(&id).map_err(message)
 }
 
@@ -1128,7 +1132,7 @@ fn update_account(
     id: String,
     skin_model: Option<String>,
     apply_skin: Option<bool>,
-) -> Result<mlc_app::AccountView, String> {
+) -> Result<tnt_app::AccountView, String> {
     state_launcher(&state)
         .update_account(&id, skin_model.as_deref(), apply_skin)
         .map_err(message)
@@ -1140,7 +1144,7 @@ async fn set_account_skin(
     id: String,
     path: String,
     model: Option<String>,
-) -> Result<mlc_app::AccountView, String> {
+) -> Result<tnt_app::AccountView, String> {
     let launcher = state_launcher(&state);
     tauri::async_runtime::spawn_blocking(move || {
         let bytes = std::fs::read(&path).map_err(|error| format!("cannot read {path}: {error}"))?;
@@ -1153,7 +1157,7 @@ async fn set_account_skin(
 }
 
 #[tauri::command]
-async fn clear_account_skin(state: State<'_, AppState>, id: String) -> Result<mlc_app::AccountView, String> {
+async fn clear_account_skin(state: State<'_, AppState>, id: String) -> Result<tnt_app::AccountView, String> {
     let launcher = state_launcher(&state);
     tauri::async_runtime::spawn_blocking(move || launcher.clear_account_skin(&id).map_err(message))
         .await
@@ -1183,7 +1187,7 @@ async fn set_account_cape(
     state: State<'_, AppState>,
     id: String,
     cape: Option<String>,
-) -> Result<mlc_app::AccountView, String> {
+) -> Result<tnt_app::AccountView, String> {
     let launcher = state_launcher(&state);
     tauri::async_runtime::spawn_blocking(move || launcher.set_account_cape(&id, cape.as_deref()).map_err(message))
         .await
@@ -1191,7 +1195,7 @@ async fn set_account_cape(
 }
 
 #[tauri::command]
-async fn refresh_account(state: State<'_, AppState>, id: String) -> Result<mlc_app::AccountView, String> {
+async fn refresh_account(state: State<'_, AppState>, id: String) -> Result<tnt_app::AccountView, String> {
     let launcher = state_launcher(&state);
     tauri::async_runtime::spawn_blocking(move || launcher.refresh_account(&id).map_err(message))
         .await
@@ -1199,7 +1203,7 @@ async fn refresh_account(state: State<'_, AppState>, id: String) -> Result<mlc_a
 }
 
 #[tauri::command]
-async fn start_msa_login(state: State<'_, AppState>) -> Result<mlc_app::DeviceCode, String> {
+async fn start_msa_login(state: State<'_, AppState>) -> Result<tnt_app::DeviceCode, String> {
     let launcher = state_launcher(&state);
     tauri::async_runtime::spawn_blocking(move || launcher.start_msa_login().map_err(message))
         .await
@@ -1210,7 +1214,7 @@ async fn start_msa_login(state: State<'_, AppState>) -> Result<mlc_app::DeviceCo
 async fn poll_msa_login(
     state: State<'_, AppState>,
     device_code: String,
-) -> Result<Option<mlc_app::AccountView>, String> {
+) -> Result<Option<tnt_app::AccountView>, String> {
     let launcher = state_launcher(&state);
     tauri::async_runtime::spawn_blocking(move || launcher.poll_msa_login(&device_code).map_err(message))
         .await
@@ -1224,7 +1228,7 @@ async fn search_modpacks(
     sort: String,
     limit: u32,
     offset: u32,
-) -> Result<mlc_app::PackPage, String> {
+) -> Result<tnt_app::PackPage, String> {
     let launcher = state_launcher(&state);
     tauri::async_runtime::spawn_blocking(move || {
         launcher.search_modpacks(&query, &sort, limit, offset).map_err(message)
@@ -1239,7 +1243,7 @@ async fn install_modpack_project(
     state: State<'_, AppState>,
     project: String,
     instance_name: Option<String>,
-) -> Result<mlc_app::ModpackReport, String> {
+) -> Result<tnt_app::ModpackReport, String> {
     let launcher = state_launcher(&state);
     tauri::async_runtime::spawn_blocking(move || {
         launcher
@@ -1264,7 +1268,7 @@ async fn search_ftb_packs(
     state: State<'_, AppState>,
     query: String,
     limit: u32,
-) -> Result<Vec<mlc_app::FtbPackView>, String> {
+) -> Result<Vec<tnt_app::FtbPackView>, String> {
     let launcher = state_launcher(&state);
     tauri::async_runtime::spawn_blocking(move || launcher.search_ftb_packs(&query, limit).map_err(message))
         .await
@@ -1272,7 +1276,7 @@ async fn search_ftb_packs(
 }
 
 #[tauri::command]
-async fn ftb_pack(state: State<'_, AppState>, id: u64) -> Result<mlc_app::FtbPackView, String> {
+async fn ftb_pack(state: State<'_, AppState>, id: u64) -> Result<tnt_app::FtbPackView, String> {
     let launcher = state_launcher(&state);
     tauri::async_runtime::spawn_blocking(move || launcher.ftb_pack(id).map_err(message))
         .await
@@ -1286,7 +1290,7 @@ async fn install_ftb_pack(
     pack_id: u64,
     version_id: Option<u64>,
     instance_name: Option<String>,
-) -> Result<mlc_app::ModpackReport, String> {
+) -> Result<tnt_app::ModpackReport, String> {
     let launcher = state_launcher(&state);
     tauri::async_runtime::spawn_blocking(move || {
         launcher
@@ -1308,9 +1312,9 @@ async fn install_ftb_pack(
 }
 
 #[tauri::command]
-async fn server_status(host: String, port: u16) -> Result<mlc_status::ServerStatus, String> {
+async fn server_status(host: String, port: u16) -> Result<tnt_status::ServerStatus, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        mlc_status::ping(&host, port, std::time::Duration::from_millis(4000)).map_err(message)
+        tnt_status::ping(&host, port, std::time::Duration::from_millis(4000)).map_err(message)
     })
     .await
     .map_err(message)?
@@ -1442,7 +1446,7 @@ fn main() {
     configure_webview();
 
     let launcher = Launcher::from_root(
-        std::env::var_os("MLC_ROOT")
+        std::env::var_os("TNT_ROOT")
             .map(PathBuf::from)
             .or_else(|| std::env::args().nth(1).map(PathBuf::from)),
     );

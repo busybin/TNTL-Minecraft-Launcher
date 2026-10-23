@@ -4,6 +4,7 @@ import {
   api,
   events,
   formatBytes,
+  type ContentSource,
   type ModProgress,
   type ModSearchHit,
   type ProjectKind,
@@ -19,6 +20,7 @@ const props = defineProps<{ instance: string; kind?: ProjectKind }>();
 const emit = defineEmits<{ close: []; installed: [] }>();
 
 const KIND_KEYS: ProjectKind[] = ["mod", "resourcepack", "shader"];
+const SOURCE_KEYS: ContentSource[] = ["modrinth", "curseforge"];
 
 const query = ref("");
 const hits = ref<ModSearchHit[]>([]);
@@ -26,6 +28,9 @@ const total = ref(0);
 const game = ref("");
 const loader = ref("");
 const kind = ref<ProjectKind>(props.kind ?? "mod");
+const source = ref<ContentSource>("modrinth");
+/** CurseForge needs the user's own key, so the source is gated on it. */
+const hasCurseforgeKey = ref(false);
 const sort = ref<SearchIndex>("relevance");
 const SORTS: SearchIndex[] = ["relevance", "downloads", "follows", "newest", "updated"];
 const searching = ref(false);
@@ -46,6 +51,8 @@ let unlisten: UnlistenFn | null = null;
 
 onMounted(async () => {
   unlisten = await events.onModProgress(onProgress);
+  const settings = await api.launcherSettings().catch(() => null);
+  hasCurseforgeKey.value = Boolean(settings?.curseforge_api_key);
   await search(false);
 });
 
@@ -60,7 +67,15 @@ async function search(more: boolean) {
   }
   error.value = null;
   try {
-    const page = await api.searchProjects(props.instance, kind.value, query.value.trim(), sort.value, 20, offset);
+    const page = await api.searchProjects(
+      props.instance,
+      kind.value,
+      query.value.trim(),
+      sort.value,
+      source.value,
+      20,
+      offset,
+    );
     game.value = page.game_version;
     loader.value = page.loader;
     total.value = page.total_hits;
@@ -78,6 +93,15 @@ function pickKind(next: ProjectKind) {
   kind.value = next;
   hits.value = [];
   total.value = 0;
+  void search(false);
+}
+
+function pickSource(next: ContentSource) {
+  if (source.value === next || searching.value) return;
+  source.value = next;
+  hits.value = [];
+  total.value = 0;
+  error.value = null;
   void search(false);
 }
 
@@ -125,7 +149,7 @@ async function install(hit: ModSearchHit) {
   resetTransfer();
   status.value = t("modrinth.preparing", { name: hit.title });
   try {
-    const mods = await api.installProjects(props.instance, kind.value, [hit.project_id]);
+    const mods = await api.installProjects(props.instance, kind.value, [hit.project_id], source.value);
     const fresh = mods.filter((mod) => !mod.skipped).length;
     status.value = fresh
       ? t("modrinth.installedCount", { count: fresh, name: hit.title })
@@ -160,6 +184,23 @@ function formatDownloads(value: number): string {
         </div>
         <button class="icon" :title="t('action.close')" @click="$emit('close')"><Icon name="close" /></button>
       </header>
+
+      <div class="sources">
+        <button
+          v-for="entry in SOURCE_KEYS"
+          :key="entry"
+          :class="{ active: source === entry }"
+          :disabled="searching || installing !== null || (entry === 'curseforge' && !hasCurseforgeKey)"
+          :title="entry === 'curseforge' && !hasCurseforgeKey ? t('modrinth.needKey') : ''"
+          @click="pickSource(entry)"
+        >
+          {{ t(`modrinth.source.${entry}`) }}
+        </button>
+      </div>
+
+      <p v-if="source === 'curseforge' && !hasCurseforgeKey" class="empty">
+        {{ t("modrinth.needKey") }}
+      </p>
 
       <div class="kinds">
         <button
@@ -307,6 +348,30 @@ header {
 
 header .icon {
   margin-left: auto;
+}
+
+.sources {
+  display: flex;
+  gap: 6px;
+}
+
+.sources button {
+  padding: 5px 12px;
+  font-size: 11.5px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--field);
+  color: var(--muted);
+}
+
+.sources button.active {
+  border-color: rgba(92, 224, 140, 0.5);
+  background: rgba(92, 224, 140, 0.12);
+  color: var(--text);
+}
+
+.sources button:disabled {
+  opacity: 0.45;
 }
 
 .kinds {

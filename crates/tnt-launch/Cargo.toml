@@ -1,0 +1,11 @@
+[package]
+name = "tnt-launch"
+version = "0.0.0"
+edition = "2024"
+publish = false
+license.workspace = true
+
+[dependencies]
+tnt-resolve = { path = "../tnt-resolve" }
+tnt-store = { path = "../tnt-store" }
+thiserror.workspace = true

@@ -199,6 +199,9 @@ export interface ServerStatus {
 
 export type ProjectKind = "mod" | "resourcepack" | "shader";
 
+/** Catalogue a project comes from. */
+export type ContentSource = "modrinth" | "curseforge";
+
 export interface ContentFile {
   file: string;
   bytes: number;
@@ -312,7 +315,7 @@ export type ModProgress =
     }
   | { stage: "skipped"; project: string; title: string; dependency: boolean };
 
-/** Mirrors `mlc_instance::Instance`. */
+/** Mirrors `tnt_instance::Instance`. */
 export interface InstanceConfig {
   name: string;
   version_id: string;
@@ -351,9 +354,11 @@ export interface LauncherSettings {
   onboarded: boolean;
   /** Public Entra client id for Microsoft device-code sign-in. */
   msa_client_id: string | null;
+  /** CurseForge API key, supplied by the user. */
+  curseforge_api_key: string | null;
 }
 
-/** Mirrors `mlc_instance::datapacks::DatapackInfo`. */
+/** Mirrors `tnt_instance::datapacks::DatapackInfo`. */
 export interface DatapackInfo {
   name: string;
   bytes: number;
@@ -373,7 +378,7 @@ export interface Screenshot {
   modified_ms: number | null;
 }
 
-/** Mirrors `mlc_instance::servers::ServerEntry`. */
+/** Mirrors `tnt_instance::servers::ServerEntry`. */
 export interface ServerEntry {
   name: string;
   ip: string;
@@ -404,7 +409,7 @@ export interface ArchiveReport {
   bytes: number;
 }
 
-/** Mirrors `mlc_instance::worlds::WorldInfo`. */
+/** Mirrors `tnt_instance::worlds::WorldInfo`. */
 export interface WorldInfo {
   dir: string;
   name: string;
@@ -416,7 +421,7 @@ export interface WorldInfo {
   size: number;
 }
 
-/** Mirrors `mlc_app::WorldBackup`. */
+/** Mirrors `tnt_app::WorldBackup`. */
 export interface WorldBackup {
   file: string;
   path: string;
@@ -584,10 +589,18 @@ export const api = {
     invoke<ModInfo[]>("set_mod_enabled", { name, file, enabled }),
   searchMods: (instance: string, query: string, sort: SearchIndex, limit: number, offset: number) =>
     invoke<ModSearchPage>("search_mods", { instance, query, sort, limit, offset }),
-  searchProjects: (instance: string, kind: ProjectKind, query: string, sort: SearchIndex, limit: number, offset: number) =>
-    invoke<ModSearchPage>("search_projects", { instance, kind, query, sort, limit, offset }),
-  installProjects: (instance: string, kind: ProjectKind, projects: string[]) =>
-    invoke<InstalledMod[]>("install_projects", { instance, kind, projects }),
+  searchProjects: (
+    instance: string,
+    kind: ProjectKind,
+    query: string,
+    sort: SearchIndex,
+    source: ContentSource,
+    limit: number,
+    offset: number,
+  ) =>
+    invoke<ModSearchPage>("search_projects", { instance, kind, query, sort, source, limit, offset }),
+  installProjects: (instance: string, kind: ProjectKind, projects: string[], source: ContentSource) =>
+    invoke<InstalledMod[]>("install_projects", { instance, kind, projects, source }),
   listContent: (name: string, kind: ProjectKind) =>
     invoke<ContentListing>("list_content", { name, kind }),
   setContentEnabled: (name: string, kind: ProjectKind, file: string, enabled: boolean) =>

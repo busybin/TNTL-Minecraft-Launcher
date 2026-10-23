@@ -368,6 +368,38 @@ async function copyRoot() {
 
     <section class="card panel">
       <header>
+        <span class="chip"><Icon name="spark" :size="16" /></span>
+        <div>
+          <h2>{{ t("settings.curseforge") }}</h2>
+          <p>{{ t("settings.curseforgeHint") }}</p>
+        </div>
+      </header>
+
+      <div class="setting-row">
+        <div class="setting-label">
+          <strong>{{ t("settings.curseforgeKey") }}</strong>
+          <small>{{ t("settings.curseforgeKeyHint") }}</small>
+        </div>
+        <input
+          v-model="local.curseforge_api_key"
+          type="password"
+          class="mono"
+          spellcheck="false"
+          autocomplete="off"
+          :placeholder="t('settings.curseforgePlaceholder')"
+        />
+      </div>
+
+      <div class="setting-actions">
+        <button class="primary small" :disabled="savingSettings" @click="saveSettings">
+          {{ savingSettings ? t("editor.working") : t("settings.save") }}
+        </button>
+        <span v-if="settingsStatus" class="hint">{{ settingsStatus }}</span>
+      </div>
+    </section>
+
+    <section class="card panel">
+      <header>
         <span class="chip"><Icon name="server" :size="16" /></span>
         <div>
           <h2>{{ t("settings.network") }}</h2>

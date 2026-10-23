@@ -1,0 +1,29 @@
+[package]
+name = "tnt-app"
+version = "0.0.0"
+edition = "2024"
+publish = false
+license.workspace = true
+
+[dependencies]
+tnt-auth = { path = "../tnt-auth" }
+tnt-curseforge = { path = "../tnt-curseforge" }
+tnt-forge = { path = "../tnt-forge" }
+tnt-ftb = { path = "../tnt-ftb" }
+tnt-instance = { path = "../tnt-instance" }
+tnt-java = { path = "../tnt-java" }
+tnt-launch = { path = "../tnt-launch" }
+tnt-model = { path = "../tnt-model" }
+tnt-modpack = { path = "../tnt-modpack" }
+tnt-modrinth = { path = "../tnt-modrinth" }
+tnt-resolve = { path = "../tnt-resolve" }
+tnt-runtime = { path = "../tnt-runtime" }
+tnt-source = { path = "../tnt-source" }
+tnt-status = { path = "../tnt-status" }
+tnt-store = { path = "../tnt-store" }
+
+anyhow.workspace = true
+dirs.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true

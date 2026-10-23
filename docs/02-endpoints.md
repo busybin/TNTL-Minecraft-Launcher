@@ -1,6 +1,6 @@
 # Network endpoints
 
-All hosts are defined in `mlc-source`. Adding a host requires updating this
+All hosts are defined in `tnt-source`. Adding a host requires updating this
 document and `scripts/check-endpoints.sh`.
 
 ## Policy
@@ -86,7 +86,17 @@ ipwho.is
 Also forbidden: any time-zone or GeoID based region check, e.g. `the local zone`,
 `the region lookup`, `country_code`.
 
-## Future
+## Keys and accounts
 
-CurseForge requires an API key and has terms of use. Until a key is available,
-CurseForge support is disabled and Modrinth remains the only content source.
+CurseForge only answers requests that carry a developer key. The launcher never
+ships one: each user creates a key on `curseforge.com` and pastes it in the
+settings (or exports `TNT_CURSEFORGE_API_KEY`). The key is sent in the
+`x-api-key` header and is never written to a log. Without a key, CurseForge is
+hidden and Modrinth remains the content source.
+
+CurseForge blocks downloads for files whose author disabled third-party
+distribution. Those files are reported by name instead of being fetched from a
+mirror.
+
+Microsoft device-code sign-in uses the same rule: the client id belongs to the
+user's own Entra app registration (`TNT_MSA_CLIENT_ID` or the settings).

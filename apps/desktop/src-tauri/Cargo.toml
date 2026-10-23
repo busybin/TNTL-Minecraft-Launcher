@@ -1,5 +1,5 @@
 [package]
-name = "mc-launcher-desktop"
+name = "tntlauncher-desktop"
 version = "0.1.0"
 edition = "2021"
 license = "GPL-3.0-or-later"
@@ -16,12 +16,12 @@ custom-protocol = ["tauri/custom-protocol"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-mlc-app = { path = "../../../crates/mlc-app" }
-mlc-instance = { path = "../../../crates/mlc-instance" }
-mlc-launch = { path = "../../../crates/mlc-launch" }
-mlc-resolve = { path = "../../../crates/mlc-resolve" }
-mlc-source = { path = "../../../crates/mlc-source" }
-mlc-status = { path = "../../../crates/mlc-status" }
+tnt-app = { path = "../../../crates/tnt-app" }
+tnt-instance = { path = "../../../crates/tnt-instance" }
+tnt-launch = { path = "../../../crates/tnt-launch" }
+tnt-resolve = { path = "../../../crates/tnt-resolve" }
+tnt-source = { path = "../../../crates/tnt-source" }
+tnt-status = { path = "../../../crates/tnt-status" }
 anyhow = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

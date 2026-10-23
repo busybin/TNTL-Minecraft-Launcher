@@ -13,7 +13,8 @@ instances.
   assets, logging config, Java runtime selection.
 - Loaders: Fabric, Quilt, Legacy Fabric, NeoForge, Forge.
 - Content: mods, resource packs, shader packs, datapacks, worlds.
-- Repositories: Modrinth and CurseForge.
+- Repositories: Modrinth and CurseForge. CurseForge needs a key from the user's
+  own developer account; the launcher never bundles one.
 - Accounts: Microsoft (OAuth device code / loopback), offline accounts.
 - Java: detect installed JVMs, match the version requirement, remember the
   per-instance choice.

@@ -63,6 +63,7 @@ const settings = ref<LauncherSettings>({
   proxy_url: null,
   onboarded: true,
   msa_client_id: null,
+  curseforge_api_key: null,
 });
 const backgroundUrl = ref<string | null>(null);
 const onboardingOpen = ref(false);
@@ -409,7 +410,7 @@ onUnmounted(() => {
 
   <div class="shell">
     <aside class="rail">
-      <div class="logo" title="MC Launcher">
+      <div class="logo" title="TNT Launcher">
         <Icon name="cube" :size="22" />
       </div>
 

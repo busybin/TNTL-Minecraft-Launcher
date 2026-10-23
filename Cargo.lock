@@ -801,221 +801,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "mlc-app"
-version = "0.0.0"
-dependencies = [
- "anyhow",
- "dirs",
- "mlc-auth",
- "mlc-forge",
- "mlc-ftb",
- "mlc-instance",
- "mlc-java",
- "mlc-launch",
- "mlc-model",
- "mlc-modpack",
- "mlc-modrinth",
- "mlc-resolve",
- "mlc-runtime",
- "mlc-source",
- "mlc-status",
- "mlc-store",
- "serde",
- "serde_json",
- "tempfile",
-]
-
-[[package]]
-name = "mlc-auth"
-version = "0.0.0"
-dependencies = [
- "mlc-source",
- "mlc-store",
- "reqwest",
- "serde",
- "serde_json",
- "tempfile",
- "thiserror",
- "uuid",
-]
-
-[[package]]
-name = "mlc-cli"
-version = "0.0.0"
-dependencies = [
- "anyhow",
- "clap",
- "dirs",
- "mlc-app",
- "mlc-auth",
- "mlc-instance",
- "mlc-java",
- "mlc-launch",
- "mlc-model",
- "mlc-modrinth",
- "mlc-resolve",
- "mlc-source",
- "mlc-status",
- "mlc-store",
- "serde_json",
-]
-
-[[package]]
-name = "mlc-forge"
-version = "0.0.0"
-dependencies = [
- "mlc-model",
- "mlc-source",
- "mlc-store",
- "serde",
- "serde_json",
- "thiserror",
- "zip",
-]
-
-[[package]]
-name = "mlc-ftb"
-version = "0.0.0"
-dependencies = [
- "mlc-modpack",
- "mlc-source",
- "mlc-store",
- "serde",
- "serde_json",
- "thiserror",
-]
-
-[[package]]
-name = "mlc-instance"
-version = "0.0.0"
-dependencies = [
- "flate2",
- "mlc-store",
- "serde",
- "serde_json",
- "thiserror",
- "zip",
-]
-
-[[package]]
-name = "mlc-java"
-version = "0.0.0"
-dependencies = [
- "serde",
-]
-
-[[package]]
-name = "mlc-job"
-version = "0.0.0"
-dependencies = [
- "serde",
-]
-
-[[package]]
-name = "mlc-launch"
-version = "0.0.0"
-dependencies = [
- "mlc-resolve",
- "mlc-store",
- "thiserror",
-]
-
-[[package]]
-name = "mlc-model"
-version = "0.0.0"
-dependencies = [
- "regex",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "mlc-modpack"
-version = "0.0.0"
-dependencies = [
- "mlc-source",
- "mlc-store",
- "serde",
- "serde_json",
- "thiserror",
- "zip",
-]
-
-[[package]]
-name = "mlc-modrinth"
-version = "0.0.0"
-dependencies = [
- "mlc-source",
- "serde",
- "serde_json",
- "thiserror",
-]
-
-[[package]]
-name = "mlc-resolve"
-version = "0.0.0"
-dependencies = [
- "mlc-auth",
- "mlc-model",
- "mlc-store",
- "serde",
- "serde_json",
- "thiserror",
-]
-
-[[package]]
-name = "mlc-runtime"
-version = "0.0.0"
-dependencies = [
- "flate2",
- "hex",
- "mlc-source",
- "mlc-store",
- "serde",
- "serde_json",
- "sha2",
- "tar",
- "thiserror",
- "zip",
-]
-
-[[package]]
-name = "mlc-source"
-version = "0.0.0"
-dependencies = [
- "hex",
- "mlc-model",
- "mlc-store",
- "reqwest",
- "serde",
- "serde_json",
- "sha1",
- "thiserror",
-]
-
-[[package]]
-name = "mlc-status"
-version = "0.0.0"
-dependencies = [
- "serde",
- "serde_json",
- "thiserror",
-]
-
-[[package]]
-name = "mlc-store"
-version = "0.0.0"
-dependencies = [
- "hex",
- "mlc-model",
- "serde",
- "serde_json",
- "sha1",
- "thiserror",
- "zip",
-]
-
-[[package]]
 name = "once_cell"
 version = "1.21.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1544,6 +1329,234 @@ name = "tinyvec"
 version = "1.13.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "fd3ca314f692efd6c868f8408f53fe444634a845f96c028b97d35f6a1f79f0ee"
+
+[[package]]
+name = "tnt-app"
+version = "0.0.0"
+dependencies = [
+ "anyhow",
+ "dirs",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tnt-auth",
+ "tnt-curseforge",
+ "tnt-forge",
+ "tnt-ftb",
+ "tnt-instance",
+ "tnt-java",
+ "tnt-launch",
+ "tnt-model",
+ "tnt-modpack",
+ "tnt-modrinth",
+ "tnt-resolve",
+ "tnt-runtime",
+ "tnt-source",
+ "tnt-status",
+ "tnt-store",
+]
+
+[[package]]
+name = "tnt-auth"
+version = "0.0.0"
+dependencies = [
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "tnt-source",
+ "tnt-store",
+ "uuid",
+]
+
+[[package]]
+name = "tnt-cli"
+version = "0.0.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "dirs",
+ "serde_json",
+ "tnt-app",
+ "tnt-auth",
+ "tnt-instance",
+ "tnt-java",
+ "tnt-launch",
+ "tnt-model",
+ "tnt-modrinth",
+ "tnt-resolve",
+ "tnt-source",
+ "tnt-status",
+ "tnt-store",
+]
+
+[[package]]
+name = "tnt-curseforge"
+version = "0.0.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tnt-modrinth",
+ "tnt-source",
+ "tnt-store",
+]
+
+[[package]]
+name = "tnt-forge"
+version = "0.0.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tnt-model",
+ "tnt-source",
+ "tnt-store",
+ "zip",
+]
+
+[[package]]
+name = "tnt-ftb"
+version = "0.0.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tnt-modpack",
+ "tnt-source",
+ "tnt-store",
+]
+
+[[package]]
+name = "tnt-instance"
+version = "0.0.0"
+dependencies = [
+ "flate2",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tnt-store",
+ "zip",
+]
+
+[[package]]
+name = "tnt-java"
+version = "0.0.0"
+dependencies = [
+ "serde",
+]
+
+[[package]]
+name = "tnt-job"
+version = "0.0.0"
+dependencies = [
+ "serde",
+]
+
+[[package]]
+name = "tnt-launch"
+version = "0.0.0"
+dependencies = [
+ "thiserror",
+ "tnt-resolve",
+ "tnt-store",
+]
+
+[[package]]
+name = "tnt-model"
+version = "0.0.0"
+dependencies = [
+ "regex",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "tnt-modpack"
+version = "0.0.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tnt-source",
+ "tnt-store",
+ "zip",
+]
+
+[[package]]
+name = "tnt-modrinth"
+version = "0.0.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tnt-source",
+]
+
+[[package]]
+name = "tnt-resolve"
+version = "0.0.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tnt-auth",
+ "tnt-model",
+ "tnt-store",
+]
+
+[[package]]
+name = "tnt-runtime"
+version = "0.0.0"
+dependencies = [
+ "flate2",
+ "hex",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tar",
+ "thiserror",
+ "tnt-source",
+ "tnt-store",
+ "zip",
+]
+
+[[package]]
+name = "tnt-source"
+version = "0.0.0"
+dependencies = [
+ "hex",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha1",
+ "thiserror",
+ "tnt-model",
+ "tnt-store",
+]
+
+[[package]]
+name = "tnt-status"
+version = "0.0.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "thiserror",
+]
+
+[[package]]
+name = "tnt-store"
+version = "0.0.0"
+dependencies = [
+ "hex",
+ "serde",
+ "serde_json",
+ "sha1",
+ "thiserror",
+ "tnt-model",
+ "zip",
+]
 
 [[package]]
 name = "tokio"
