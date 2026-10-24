@@ -3,6 +3,9 @@
  * Software rasteriser for the player model. Every face of every box is a
  * textured quad drawn with an affine triangle mapping, so the model has real
  * depth and a back side without WebGL.
+ *
+ * The model always spins around its own vertical axis and is scaled to fit the
+ * canvas at every reachable yaw and pitch, so no angle can push it out of view.
  */
 import { onMounted, onUnmounted, ref, watch } from "vue";
 import { t } from "../i18n";
@@ -16,10 +19,21 @@ const props = defineProps<{
 const canvas = ref<HTMLCanvasElement | null>(null);
 const dragging = ref(false);
 
-/** Camera distance in model pixels; larger is a flatter projection. */
-const CAMERA = 92;
+/** Camera distance in model units; the player model is 33 units tall. */
+const CAMERA = 150;
+/** Camera tilt limits in degrees. */
+const MIN_PITCH = -28;
+const MAX_PITCH = 32;
+/** Room between the model and the canvas edge, CSS pixels. */
+const MARGIN = 10;
+/** Ground shadow, model units below the centre. */
+const SHADOW_Y = 16.4;
+const SHADOW_RX = 9;
+const SHADOW_RY = 2.4;
 /** Skin pixels per texture unit; HD skins are 128 wide. */
 const TEXTURE = 64;
+/** Idle spin speed, degrees per second. */
+const SPIN_SPEED = 20;
 
 type Vec3 = [number, number, number];
 
@@ -64,10 +78,12 @@ let angle = -26;
 let pitch = 8;
 let spin = true;
 let frame = 0;
+let lastFrame = 0;
 let lastX = 0;
 let lastY = 0;
 let skinUrl: string | null = null;
 let capeUrl: string | null = null;
+let observer: ResizeObserver | null = null;
 
 function uv(u: number, v: number, w: number, h: number): Uv {
   return { u, v, w, h };
@@ -299,11 +315,59 @@ function spread(points: [number, number][], amount: number): [number, number][] 
   });
 }
 
+/** Rotate a point into view space for the given angles, in degrees. */
+function rotate(point: Vec3, yawDeg: number, pitchDeg: number): Vec3 {
+  const yaw = (yawDeg * Math.PI) / 180;
+  const tilt = (pitchDeg * Math.PI) / 180;
+  const cosYaw = Math.cos(yaw);
+  const sinYaw = Math.sin(yaw);
+  const cosTilt = Math.cos(tilt);
+  const sinTilt = Math.sin(tilt);
+  const x = point[0] * cosYaw + point[2] * sinYaw;
+  const z = -point[0] * sinYaw + point[2] * cosYaw;
+  return [x, point[1] * cosTilt - z * sinTilt, point[1] * sinTilt + z * cosTilt];
+}
+
+/** Screen offset from the centre, per unit of scale. */
+function offset(point: Vec3, yawDeg: number, pitchDeg: number): [number, number] {
+  const rotated = rotate(point, yawDeg, pitchDeg);
+  const factor = CAMERA / (CAMERA - rotated[2]);
+  return [rotated[0] * factor, rotated[1] * factor];
+}
+
+/**
+ * Largest horizontal and vertical offsets, per unit of scale, that the model
+ * can reach anywhere in the allowed angle range. Fitting with these means no
+ * rotation can ever push part of the model past the canvas edge.
+ */
+let fitCache: { model: string; x: number; y: number } | null = null;
+
+function fit(): { x: number; y: number } {
+  if (!faces.length) return { x: SHADOW_RX, y: SHADOW_Y + SHADOW_RY };
+  if (fitCache && fitCache.model === props.model) return fitCache;
+  let x = 0;
+  let y = 0;
+  const points: Vec3[] = [];
+  for (const face of faces) points.push(...face.corners);
+  for (let yawDeg = 0; yawDeg < 360; yawDeg += 4) {
+    for (let pitchDeg = MIN_PITCH; pitchDeg <= MAX_PITCH; pitchDeg += 3) {
+      for (const point of points) {
+        const [ox, oy] = offset(point, yawDeg, pitchDeg);
+        x = Math.max(x, Math.abs(ox));
+        y = Math.max(y, Math.abs(oy));
+      }
+    }
+  }
+  fitCache = { model: props.model, x: Math.max(x, SHADOW_RX), y: Math.max(y, SHADOW_Y + SHADOW_RY) };
+  return fitCache;
+}
+
 function render() {
   const element = canvas.value;
   if (!element) return;
-  const width = element.clientWidth || 240;
-  const height = element.clientHeight || 260;
+  const width = element.clientWidth;
+  const height = element.clientHeight;
+  if (width < 24 || height < 24) return;
   const ratio = Math.min(window.devicePixelRatio || 1, 2);
   const pixelWidth = Math.round(width * ratio);
   const pixelHeight = Math.round(height * ratio);
@@ -317,55 +381,58 @@ function render() {
   context.clearRect(0, 0, width, height);
   context.imageSmoothingEnabled = false;
 
-  const scale = Math.min((height - 34) / 33, (width - 18) / 22);
+  const bounds = fit();
+  const scale = Math.max(
+    0.5,
+    Math.min(
+      (width / 2 - MARGIN) / bounds.x,
+      (height / 2 - MARGIN) / bounds.y,
+    ),
+  );
   const originX = width / 2;
-  const originY = height / 2 + 2;
+  const originY = height / 2;
 
-  const yaw = (angle * Math.PI) / 180;
-  const tilt = (pitch * Math.PI) / 180;
-  const cosYaw = Math.cos(yaw);
-  const sinYaw = Math.sin(yaw);
-  const cosTilt = Math.cos(tilt);
-  const sinTilt = Math.sin(tilt);
-
-  const rotate = (point: Vec3): Vec3 => {
-    const x = point[0] * cosYaw + point[2] * sinYaw;
-    const z = -point[0] * sinYaw + point[2] * cosYaw;
-    return [x, point[1] * cosTilt - z * sinTilt, point[1] * sinTilt + z * cosTilt];
-  };
-  const project = (point: Vec3): [number, number] => {
-    const factor = CAMERA / (CAMERA - point[2]);
-    return [originX + point[0] * scale * factor, originY + point[1] * scale * factor];
-  };
-
-  // Soft shadow on the ground plane.
+  // Soft shadow on the ground plane, always inside the canvas.
   context.save();
-  const shadow = context.createRadialGradient(originX, originY + 17 * scale, 2, originX, originY + 17 * scale, 11 * scale);
+  const shadowY = originY + SHADOW_Y * scale;
+  const shadow = context.createRadialGradient(
+    originX, shadowY, 2,
+    originX, shadowY, SHADOW_RX * scale,
+  );
   shadow.addColorStop(0, "rgba(0, 0, 0, 0.35)");
   shadow.addColorStop(1, "rgba(0, 0, 0, 0)");
   context.fillStyle = shadow;
   context.beginPath();
-  context.ellipse(originX, originY + 17 * scale, 11 * scale, 3.4 * scale, 0, 0, Math.PI * 2);
+  context.ellipse(originX, shadowY, SHADOW_RX * scale, SHADOW_RY * scale, 0, 0, Math.PI * 2);
   context.fill();
   context.restore();
 
+  const project = (point: Vec3): [number, number] => {
+    const rotated = rotate(point, angle, pitch);
+    const factor = CAMERA / (CAMERA - rotated[2]);
+    return [originX + rotated[0] * scale * factor, originY + rotated[1] * scale * factor];
+  };
+
   const visible = faces
     .map((face) => {
-      const rotated = face.corners.map(rotate) as [Vec3, Vec3, Vec3, Vec3];
-      const normal = rotate(face.normal);
-      const center: Vec3 = [
-        (rotated[0][0] + rotated[1][0] + rotated[2][0] + rotated[3][0]) / 4,
-        (rotated[0][1] + rotated[1][1] + rotated[2][1] + rotated[3][1]) / 4,
-        (rotated[0][2] + rotated[1][2] + rotated[2][2] + rotated[3][2]) / 4,
-      ];
+      const normal = rotate(face.normal, angle, pitch);
+      const center = rotate(
+        [
+          (face.corners[0][0] + face.corners[1][0] + face.corners[2][0] + face.corners[3][0]) / 4,
+          (face.corners[0][1] + face.corners[1][1] + face.corners[2][1] + face.corners[3][1]) / 4,
+          (face.corners[0][2] + face.corners[1][2] + face.corners[2][2] + face.corners[3][2]) / 4,
+        ],
+        angle,
+        pitch,
+      );
       const facing =
         normal[0] * -center[0] + normal[1] * -center[1] + normal[2] * (CAMERA - center[2]);
-      return { face, rotated, depth: center[2], facing };
+      return { face, depth: center[2], facing };
     })
     .filter((entry) => entry.facing > 0)
     .sort((left, right) => left.depth - right.depth);
 
-  for (const { face, rotated } of visible) {
+  for (const { face } of visible) {
     const texture = face.source === "cape" ? capeTexture.value : skinTexture.value;
     if (!texture) continue;
     const image = shadeOf(texture, face.shade);
@@ -378,18 +445,24 @@ function render() {
       [(u + w) * s, (v + h) * s],
       [u * s, (v + h) * s],
     ];
-    const target = rotated.map(project) as [number, number][];
+    const target = face.corners.map(project) as [number, number][];
     texturedTriangle(context, image, [source[0], source[1], source[2]], spread([target[0], target[1], target[2]], 0.45));
     texturedTriangle(context, image, [source[0], source[2], source[3]], spread([target[0], target[2], target[3]], 0.45));
   }
 }
 
-function tick() {
+function tick(now: number) {
   if (spin && !dragging.value) {
-    angle += 0.32;
+    const delta = lastFrame ? Math.min(now - lastFrame, 120) : 16;
+    angle = (angle + (SPIN_SPEED * delta) / 1000) % 360;
     render();
   }
+  lastFrame = now;
   frame = requestAnimationFrame(tick);
+}
+
+function stopDrag() {
+  dragging.value = false;
 }
 
 function onPointerDown(event: PointerEvent) {
@@ -402,15 +475,11 @@ function onPointerDown(event: PointerEvent) {
 
 function onPointerMove(event: PointerEvent) {
   if (!dragging.value) return;
-  angle += (event.clientX - lastX) * 0.6;
-  pitch = Math.max(-40, Math.min(40, pitch - (event.clientY - lastY) * 0.4));
+  angle = (angle + (event.clientX - lastX) * 0.6) % 360;
+  pitch = Math.max(MIN_PITCH, Math.min(MAX_PITCH, pitch - (event.clientY - lastY) * 0.4));
   lastX = event.clientX;
   lastY = event.clientY;
   render();
-}
-
-function onPointerUp() {
-  dragging.value = false;
 }
 
 async function refreshTextures() {
@@ -422,12 +491,18 @@ async function refreshTextures() {
     capeUrl = props.cape ?? null;
     capeTexture.value = await load(props.cape ?? null);
   }
+  fitCache = null;
   buildModel();
   render();
 }
 
 onMounted(async () => {
   await refreshTextures();
+  observer = new ResizeObserver(() => render());
+  if (canvas.value) observer.observe(canvas.value);
+  window.addEventListener("pointerup", stopDrag);
+  window.addEventListener("pointercancel", stopDrag);
+  window.addEventListener("blur", stopDrag);
   frame = requestAnimationFrame(tick);
 });
 
@@ -438,7 +513,13 @@ watch(
   },
 );
 
-onUnmounted(() => cancelAnimationFrame(frame));
+onUnmounted(() => {
+  cancelAnimationFrame(frame);
+  observer?.disconnect();
+  window.removeEventListener("pointerup", stopDrag);
+  window.removeEventListener("pointercancel", stopDrag);
+  window.removeEventListener("blur", stopDrag);
+});
 
 defineExpose({ render });
 </script>
@@ -450,8 +531,8 @@ defineExpose({ render });
       class="skin-canvas"
       @pointerdown="onPointerDown"
       @pointermove="onPointerMove"
-      @pointerup="onPointerUp"
-      @pointercancel="onPointerUp"
+      @pointerup="stopDrag"
+      @pointercancel="stopDrag"
       @dblclick="spin = true"
     />
     <p v-if="!skin" class="skin-empty">{{ t("skin.none") }}</p>
@@ -461,17 +542,19 @@ defineExpose({ render });
 <style scoped>
 .skin-stage {
   position: relative;
+  flex: 1 1 auto;
+  align-self: stretch;
   width: 100%;
-  height: 100%;
-  min-height: 260px;
+  min-height: 220px;
   overflow: hidden;
 }
 
 .skin-canvas {
+  position: absolute;
+  inset: 0;
   display: block;
   width: 100%;
   height: 100%;
-  min-height: 260px;
   cursor: grab;
   touch-action: none;
   user-select: none;

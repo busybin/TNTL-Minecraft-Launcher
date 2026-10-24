@@ -290,6 +290,7 @@ onUnmounted(() => {
 
 .skin-dialog {
   width: min(760px, 100%);
+  max-height: calc(100vh - 72px);
   display: flex;
   flex-direction: column;
   gap: 16px;
@@ -315,10 +316,15 @@ onUnmounted(() => {
 .skin-body {
   display: grid;
   grid-template-columns: 1.05fr 1fr;
+  grid-template-rows: minmax(0, 1fr);
   gap: 18px;
+  min-height: 0;
 }
 
 .skin-preview {
+  display: flex;
+  flex-direction: column;
+  min-height: 320px;
   border-radius: 16px;
   border: 1px solid var(--border);
   background:
@@ -347,6 +353,7 @@ onUnmounted(() => {
 }
 
 .preview-bar {
+  flex: 0 0 auto;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -507,6 +514,12 @@ onUnmounted(() => {
 @media (max-width: 760px) {
   .skin-body {
     grid-template-columns: 1fr;
+    grid-template-rows: auto auto;
+    overflow-y: auto;
+  }
+
+  .skin-preview {
+    min-height: 300px;
   }
 }
 .online-source {
