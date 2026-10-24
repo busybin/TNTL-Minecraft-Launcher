@@ -376,7 +376,7 @@ mod tests {
             roots.asset_object("../../x"),
             std::path::PathBuf::from("/tmp/tntl-root/assets/objects/invalid/x")
         );
-        assert!(roots.asset_object(&"a".repeat(40)).ends_with(&"a".repeat(40)));
+        assert!(roots.asset_object(&"a".repeat(40)).ends_with("a".repeat(40)));
     }
 
     #[test]

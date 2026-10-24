@@ -252,7 +252,7 @@ mod tests {
     fn rejects_instance_names_that_escape_the_directory() {
         let dir = std::env::temp_dir().join(format!("tntl-name-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
-        let mut instance = Instance::new("ok", "1.20.1");
+        let instance = Instance::new("ok", "1.20.1");
         instance.save(&dir).unwrap();
         for bad in ["../evil", "a/b", "..", ""] {
             let mut broken = Instance::new("ok", "1.20.1");

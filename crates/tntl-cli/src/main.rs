@@ -1738,7 +1738,16 @@ fn cmd_cleanup(launcher: &Launcher, instance: &str, yes: bool) -> Result<i32> {
     if report.removed.is_empty() {
         println!("nothing to remove");
     } else {
-        println!("removed {} ({})", report.removed.join(", "), human_bytes(report.bytes));
+        // The service returns stable keys; the UI translates them.
+        let labels: Vec<&str> = report
+            .removed
+            .iter()
+            .map(|key| match key.as_str() {
+                "crash_reports" => "crash reports",
+                other => other,
+            })
+            .collect();
+        println!("removed {} ({})", labels.join(", "), human_bytes(report.bytes));
     }
     Ok(0)
 }
