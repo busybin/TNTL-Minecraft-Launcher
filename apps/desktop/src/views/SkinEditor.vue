@@ -17,6 +17,10 @@ const busy = ref(false);
 const error = ref<string | null>(null);
 const status = ref<string | null>(null);
 const defaults = ref<Array<{ key: string; bytes: ArrayBuffer | null }>>([]);
+const elyNickname = ref("");
+const elyBusy = ref(false);
+const elyError = ref<string | null>(null);
+const elyFound = ref<{ nickname: string; slim: boolean; bytes: ArrayBuffer } | null>(null);
 
 async function loadDefaults() {
   try {
@@ -80,6 +84,31 @@ async function chooseSkin() {
 
 async function chooseDefault(key: string) {
   await apply(api.setDefaultSkin(current.value.id, key), t("skin.defaultApplied"));
+}
+
+async function lookupEly() {
+  const nickname = elyNickname.value.trim();
+  if (!nickname) return;
+  elyBusy.value = true;
+  elyError.value = null;
+  elyFound.value = null;
+  try {
+    const found = await api.previewOnlineSkin(nickname);
+    elyFound.value = {
+      nickname: found.nickname,
+      slim: found.slim,
+      bytes: new Uint8Array(found.skin).buffer as ArrayBuffer,
+    };
+  } catch (cause) {
+    elyError.value = String(cause);
+  } finally {
+    elyBusy.value = false;
+  }
+}
+
+async function useEly() {
+  if (!elyFound.value) return;
+  await apply(api.applyOnlineSkin(current.value.id, elyFound.value.nickname), t("skin.onlineApplied"));
 }
 
 async function chooseModel(model: "wide" | "slim") {
@@ -163,6 +192,34 @@ onUnmounted(() => {
               </button>
             </div>
             <p class="hint">{{ t("skin.defaultsHint") }}</p>
+          </div>
+
+          <div v-if="!current.microsoft" class="skin-row column">
+            <span class="label">{{ t("skin.online") }}</span>
+            <div class="online-row">
+              <input
+                v-model="elyNickname"
+                maxlength="16"
+                spellcheck="false"
+                :placeholder="t('skin.onlinePlaceholder')"
+                @keyup.enter="lookupEly"
+              />
+              <button class="ghost small" :disabled="elyBusy || !elyNickname.trim()" @click="lookupEly">
+                {{ elyBusy ? t("editor.working") : t("skin.onlineLookup") }}
+              </button>
+            </div>
+            <p class="hint">{{ t("skin.onlineHint") }}</p>
+            <p v-if="elyError" class="error">{{ elyError }}</p>
+            <div v-if="elyFound" class="online-found">
+              <SkinHead :bytes="elyFound.bytes" :size="40" />
+              <div class="online-meta">
+                <strong>{{ elyFound.nickname }}</strong>
+                <span class="hint">
+                  {{ t("skin.onlineModel", { model: elyFound.slim ? t("skin.slim") : t("skin.wide") }) }}
+                </span>
+              </div>
+              <button class="primary small" :disabled="busy" @click="useEly">{{ t("skin.onlineUse") }}</button>
+            </div>
           </div>
 
           <div class="skin-row">
@@ -352,6 +409,41 @@ onUnmounted(() => {
   color: var(--muted);
   font-size: 10.5px;
   line-height: 1.2;
+}
+
+.online-row {
+  display: flex;
+  gap: 8px;
+}
+
+.online-row input {
+  flex: 1;
+  min-width: 0;
+  padding: 7px 10px;
+  font-size: 12px;
+}
+
+.online-found {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px;
+  border-radius: 12px;
+  border: 1px solid rgba(92, 224, 140, 0.3);
+  background: var(--accent-soft);
+}
+
+.online-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex: 1;
+  min-width: 0;
+  font-size: 12px;
+}
+
+.online-meta .hint {
+  font-size: 10.5px;
 }
 
 .cape-chip {

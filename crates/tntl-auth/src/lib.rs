@@ -10,11 +10,13 @@ use thiserror::Error;
 use uuid::{Builder, Variant, Version};
 
 mod default_skins;
+mod ely;
 mod msa;
 mod skin;
 mod store;
 
 pub use default_skins::{DEFAULT_SKINS, default_skin_image};
+pub use ely::{OnlineSkin, ely_skin};
 pub use msa::{
     CapeEntry, DeviceCode, DevicePoll, MsaProfile, MsaSession, SkinEntry, capes, clear_cape, fetch_profile,
     poll_device_code, refresh_session, request_device_code, reset_skin, save_cape_image, save_skin_image, set_cape,
@@ -57,6 +59,8 @@ pub enum AuthError {
     Api(String),
     #[error("no account named {0}")]
     UnknownAccount(String),
+    #[error("no skin published for {0}")]
+    NoOnlineSkin(String),
 }
 
 /// What the game needs to start: name, UUID and a session token.

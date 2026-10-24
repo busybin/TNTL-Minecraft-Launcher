@@ -147,6 +147,16 @@ pub struct CapeView {
     pub active: bool,
 }
 
+/// Skin found on ely.by, before the user decides to wear it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OnlineSkinPreview {
+    pub nickname: String,
+    pub slim: bool,
+    pub skin: Vec<u8>,
+    /// Where the texture came from, for the UI to show.
+    pub source: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AccountsResponse {
     pub current: Option<String>,
@@ -585,6 +595,25 @@ impl Launcher {
     pub fn set_default_skin(&self, id: &str, key: &str) -> Result<AccountView> {
         let png = tntl_auth::default_skin_image(key).with_context(|| format!("unknown built-in skin {key}"))?;
         self.set_account_skin(id, png, None)
+    }
+
+    /// Download a skin from ely.by without applying it.
+    pub fn preview_online_skin(&self, nickname: &str) -> Result<OnlineSkinPreview> {
+        let http = Http::new()?;
+        let found = tntl_auth::ely_skin(&http, nickname)?;
+        Ok(OnlineSkinPreview {
+            nickname: found.nickname,
+            slim: found.slim,
+            skin: found.skin,
+            source: "ely.by".to_string(),
+        })
+    }
+
+    /// Wear the skin a nickname publishes on ely.by.
+    pub fn apply_online_skin(&self, id: &str, nickname: &str) -> Result<AccountView> {
+        let http = Http::new()?;
+        let found = tntl_auth::ely_skin(&http, nickname)?;
+        self.set_account_skin(id, &found.skin, Some(if found.slim { "slim" } else { "wide" }))
     }
 
     pub fn remove_account(&self, id: &str) -> Result<()> {

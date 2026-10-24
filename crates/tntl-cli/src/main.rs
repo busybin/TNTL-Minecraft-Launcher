@@ -100,6 +100,12 @@ enum Command {
         /// Remove the skin.
         #[arg(long)]
         clear: bool,
+        /// Use the skin a nickname publishes on ely.by.
+        #[arg(long, value_name = "NICK")]
+        from_ely: Option<String>,
+        /// Use one of the launcher's built-in skins.
+        #[arg(long, value_name = "KEY")]
+        builtin: Option<String>,
     },
     /// Install a vanilla version, or a version with a mod loader on top.
     Install {
@@ -509,7 +515,20 @@ fn run(cli: Cli) -> Result<i32> {
             model,
             apply,
             clear,
-        } => cmd_skin(&launcher, &account, set, model.as_deref(), apply.as_deref(), clear),
+            from_ely,
+            builtin,
+        } => cmd_skin(
+            &launcher,
+            &account,
+            SkinArgs {
+                set,
+                model: model.as_deref(),
+                apply: apply.as_deref(),
+                clear,
+                from_ely: from_ely.as_deref(),
+                builtin: builtin.as_deref(),
+            },
+        ),
         Command::Install {
             version,
             loader,
@@ -908,14 +927,17 @@ fn cmd_login(launcher: &Launcher, client_id: Option<&str>) -> Result<i32> {
     }
 }
 
-fn cmd_skin(
-    launcher: &Launcher,
-    account: &str,
+/// Everything `tntl skin` can do in one call.
+struct SkinArgs<'a> {
     set: Option<PathBuf>,
-    model: Option<&str>,
-    apply: Option<&str>,
+    model: Option<&'a str>,
+    apply: Option<&'a str>,
     clear: bool,
-) -> Result<i32> {
+    from_ely: Option<&'a str>,
+    builtin: Option<&'a str>,
+}
+
+fn cmd_skin(launcher: &Launcher, account: &str, args: SkinArgs<'_>) -> Result<i32> {
     let id = if account == "-" {
         launcher
             .accounts()?
@@ -924,10 +946,24 @@ fn cmd_skin(
     } else {
         account.to_string()
     };
+    let SkinArgs {
+        set,
+        model,
+        apply,
+        clear,
+        from_ely,
+        builtin,
+    } = args;
     let mut view = None;
     if let Some(path) = set {
         let bytes = std::fs::read(&path).with_context(|| format!("cannot read {}", path.display()))?;
         view = Some(launcher.set_account_skin(&id, &bytes, model)?);
+    }
+    if let Some(key) = builtin {
+        view = Some(launcher.set_default_skin(&id, key)?);
+    }
+    if let Some(nickname) = from_ely {
+        view = Some(launcher.apply_online_skin(&id, nickname)?);
     }
     if clear {
         view = Some(launcher.clear_account_skin(&id)?);

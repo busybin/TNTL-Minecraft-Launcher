@@ -134,6 +134,15 @@ export interface AccountsResponse {
   client_id: boolean;
 }
 
+/** Skin found on ely.by, before the user applies it. */
+export interface OnlineSkinPreview {
+  nickname: string;
+  slim: boolean;
+  /** PNG bytes, serialized as a number array by the IPC layer. */
+  skin: number[];
+  source: string;
+}
+
 export interface DeviceCode {
   device_code: string;
   user_code: string;
@@ -665,6 +674,10 @@ export const api = {
   defaultSkins: () => invoke<string[]>("default_skins"),
   defaultSkinImage: (key: string) => invoke<ArrayBuffer>("default_skin_image", { key }),
   setDefaultSkin: (id: string, key: string) => invoke<AccountView>("set_default_skin", { id, key }),
+  previewOnlineSkin: (nickname: string) =>
+    invoke<OnlineSkinPreview>("preview_online_skin", { nickname }),
+  applyOnlineSkin: (id: string, nickname: string) =>
+    invoke<AccountView>("apply_online_skin", { id, nickname }),
   setAccountCape: (id: string, cape: string | null) =>
     invoke<AccountView>("set_account_cape", { id, cape }),
   refreshAccount: (id: string) => invoke<AccountView>("refresh_account", { id }),

@@ -1228,6 +1228,29 @@ async fn set_default_skin(
 }
 
 #[tauri::command]
+async fn preview_online_skin(
+    state: State<'_, AppState>,
+    nickname: String,
+) -> Result<tntl_app::OnlineSkinPreview, String> {
+    let launcher = state_launcher(&state);
+    tauri::async_runtime::spawn_blocking(move || launcher.preview_online_skin(&nickname).map_err(message))
+        .await
+        .map_err(message)?
+}
+
+#[tauri::command]
+async fn apply_online_skin(
+    state: State<'_, AppState>,
+    id: String,
+    nickname: String,
+) -> Result<tntl_app::AccountView, String> {
+    let launcher = state_launcher(&state);
+    tauri::async_runtime::spawn_blocking(move || launcher.apply_online_skin(&id, &nickname).map_err(message))
+        .await
+        .map_err(message)?
+}
+
+#[tauri::command]
 async fn set_account_cape(
     state: State<'_, AppState>,
     id: String,
@@ -1590,6 +1613,8 @@ fn main() {
             account_skin,
             account_cape,
             set_default_skin,
+            preview_online_skin,
+            apply_online_skin,
             default_skins,
             default_skin_image,
             set_account_cape,
