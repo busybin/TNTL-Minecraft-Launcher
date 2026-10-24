@@ -64,6 +64,60 @@ pub struct GallerySkin {
     pub skin: Vec<u8>,
     /// Upload time, seconds since the Unix epoch.
     pub time: u64,
+    /// Arm model the upload was tagged with, when the list reports it.
+    pub slim: Option<bool>,
+}
+
+/// One page of the gallery plus the cursor that continues it.
+#[derive(Debug, Clone)]
+pub struct GalleryPage {
+    pub skins: Vec<GallerySkin>,
+    /// Pass back as `after` to get the next page; `None` on the last page.
+    pub next: Option<String>,
+}
+
+/// The lists MineSkin exposes. Only `Latest` is documented; the rest are the
+/// `filter` values its own front end uses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GalleryFilter {
+    Latest,
+    Top,
+    Staff,
+    Slim,
+    Hd,
+    Random,
+}
+
+impl GalleryFilter {
+    pub fn from_key(key: &str) -> Option<Self> {
+        match key.trim().to_ascii_lowercase().as_str() {
+            "" | "latest" | "new" => Some(Self::Latest),
+            "top" | "popular" => Some(Self::Top),
+            "staff" | "featured" => Some(Self::Staff),
+            "slim" => Some(Self::Slim),
+            "hd" => Some(Self::Hd),
+            "random" => Some(Self::Random),
+            _ => None,
+        }
+    }
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Latest => "latest",
+            Self::Top => "top",
+            Self::Staff => "staff",
+            Self::Slim => "slim",
+            Self::Hd => "hd",
+            Self::Random => "random",
+        }
+    }
+
+    fn query(self) -> Option<&'static str> {
+        match self {
+            Self::Latest => None,
+            other => Some(other.key()),
+        }
+    }
 }
 
 /// Look a name up with the requested source, trying Mojang first by default.
@@ -211,10 +265,17 @@ pub fn ely_skin(http: &Http, nickname: &str) -> Result<OnlineSkin, AuthError> {
     })
 }
 
-/// Recently uploaded textures from MineSkin, newest first.
+/// One page of the public gallery.
 ///
-/// The gallery has no search or categories; callers sort and page it.
-pub fn gallery(http: &Http, page: u32, count: usize) -> Result<Vec<GallerySkin>, AuthError> {
+/// MineSkin dropped `?page=N` (it answers the first page forever), so paging
+/// walks a cursor: `start` for the first page, then the uuid of the last entry.
+/// See <https://api.mineskin.org/openapi.yml>.
+pub fn gallery(
+    http: &Http,
+    filter: GalleryFilter,
+    after: Option<&str>,
+    count: usize,
+) -> Result<GalleryPage, AuthError> {
     #[derive(Deserialize)]
     struct List {
         #[serde(default)]
@@ -223,26 +284,62 @@ pub fn gallery(http: &Http, page: u32, count: usize) -> Result<Vec<GallerySkin>,
     #[derive(Deserialize)]
     struct Entry {
         id: i64,
+        #[serde(default)]
         url: String,
         #[serde(default)]
+        uuid: String,
+        #[serde(default)]
         time: f64,
+        #[serde(default)]
+        model: Option<String>,
+        #[serde(default)]
+        variant: Option<String>,
     }
-    let list: List = http.get_json(&format!("{MINESKIN_LIST}?page={page}"))?;
+    let cursor = after
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or("start");
+    let mut url = format!("{MINESKIN_LIST}/{cursor}");
+    if let Some(query) = filter.query() {
+        url.push_str("?filter=");
+        url.push_str(query);
+    }
+    let list: List = http.get_json(&url)?;
+
     let mut skins = Vec::new();
-    for entry in list.skins.into_iter().take(count) {
+    let mut next = None;
+    let last = list.skins.len();
+    for (index, entry) in list.skins.into_iter().enumerate() {
+        // The cursor follows the last entry we looked at, kept or not, so a
+        // page never repeats.
+        if index + 1 == last {
+            let uuid = entry.uuid.trim();
+            if !uuid.is_empty() {
+                next = Some(uuid.to_string());
+            }
+        }
+        if skins.len() >= count {
+            continue;
+        }
         let Ok(png) = http.get_bytes(&https(&entry.url), 2 * 1024 * 1024) else {
             continue;
         };
         if validate_skin(&png).is_err() {
             continue;
         }
+        let slim = entry
+            .variant
+            .as_deref()
+            .or(entry.model.as_deref())
+            .map(|value| value.eq_ignore_ascii_case("slim") || value.eq_ignore_ascii_case("alex"));
         skins.push(GallerySkin {
             id: entry.id,
             skin: png,
             time: entry.time.max(0.0) as u64,
+            slim,
         });
     }
-    Ok(skins)
+    Ok(GalleryPage { skins, next })
 }
 
 fn is_slim(texture: &TextureRef) -> bool {

@@ -5,7 +5,7 @@
  * asks the editor to preview it; wearing it stays a separate click.
  */
 import { onMounted, ref } from "vue";
-import { api, type SkinSource } from "../api";
+import { api, type GalleryFilter, type SkinSource } from "../api";
 import SkinHead from "../components/SkinHead.vue";
 import { t } from "../i18n";
 
@@ -16,6 +16,7 @@ const emit = defineEmits<{
 interface Tile {
   id: number;
   bytes: ArrayBuffer;
+  slim: boolean | null;
 }
 
 const nickname = ref("");
@@ -27,6 +28,10 @@ const found = ref<{ name: string; nickname: string; slim: boolean; source: strin
 );
 
 const page = ref(0);
+/** Cursor used to reach each page, so "previous" can walk back. */
+const cursors = ref<(string | null)[]>([]);
+const nextCursor = ref<string | null>(null);
+const filter = ref<GalleryFilter>("latest");
 const tiles = ref<Tile[]>([]);
 const galleryBusy = ref(false);
 const galleryError = ref<string | null>(null);
@@ -34,6 +39,15 @@ const selected = ref<number | null>(null);
 const model = ref<"wide" | "slim">("wide");
 
 const sources: SkinSource[] = ["auto", "mojang", "ely"];
+const filters: GalleryFilter[] = ["latest", "top", "staff", "slim", "hd", "random"];
+const FILTER_LABELS: Record<GalleryFilter, string> = {
+  latest: "skin.filterLatest",
+  top: "skin.filterTop",
+  staff: "skin.filterStaff",
+  slim: "skin.filterSlim",
+  hd: "skin.filterHd",
+  random: "skin.filterRandom",
+};
 const SOURCE_LABELS: Record<SkinSource, string> = {
   auto: "skin.sourceAuto",
   mojang: "skin.sourceMojang",
@@ -74,15 +88,21 @@ async function lookup() {
   }
 }
 
-async function load(target: number) {
+async function load(cursor: string | null, index: number) {
   galleryBusy.value = true;
   galleryError.value = null;
   try {
-    const list = await api.skinGallery(target, 12);
-    page.value = target;
-    tiles.value = list.map((entry) => ({ id: entry.id, bytes: toBuffer(entry.skin) }));
+    const result = await api.skinGallery(filter.value, cursor);
+    page.value = index;
+    cursors.value = [...cursors.value.slice(0, index), cursor];
+    nextCursor.value = result.next;
+    tiles.value = result.skins.map((entry) => ({
+      id: entry.id,
+      bytes: toBuffer(entry.skin),
+      slim: entry.slim,
+    }));
     selected.value = null;
-    if (!list.length) galleryError.value = t("skin.galleryEmpty");
+    if (!result.skins.length) galleryError.value = t("skin.galleryEmpty");
   } catch (cause) {
     galleryError.value = String(cause);
   } finally {
@@ -91,24 +111,32 @@ async function load(target: number) {
 }
 
 function previous() {
-  if (page.value > 0) void load(page.value - 1);
+  if (page.value > 0) void load(cursors.value[page.value - 1] ?? null, page.value - 1);
 }
 
 function next() {
-  void load(page.value + 1);
+  if (nextCursor.value) void load(nextCursor.value, page.value + 1);
 }
 
-function shuffle() {
-  void load(Math.floor(Math.random() * 60));
+function changeFilter(value: GalleryFilter) {
+  filter.value = value;
+  cursors.value = [];
+  nextCursor.value = null;
+  void load(null, 0);
 }
 
 function pick(tile: Tile) {
   selected.value = tile.id;
   found.value = null;
-  emit("preview", { nickname: null, skin: tile.bytes, slim: model.value === "slim", source: "MineSkin" });
+  emit("preview", {
+    nickname: null,
+    skin: tile.bytes,
+    slim: tile.slim ?? model.value === "slim",
+    source: "MineSkin",
+  });
 }
 
-onMounted(() => void load(0));
+onMounted(() => void load(null, 0));
 </script>
 
 <template>
@@ -144,13 +172,23 @@ onMounted(() => void load(0));
 
     <header class="gallery-head">
       <span class="label">{{ t("skin.gallery") }}</span>
+      <select
+        class="gallery-filter"
+        :value="filter"
+        :title="t('skin.galleryFilter')"
+        :disabled="galleryBusy"
+        @change="changeFilter(($event.target as HTMLSelectElement).value as GalleryFilter)"
+      >
+        <option v-for="entry in filters" :key="entry" :value="entry">{{ t(FILTER_LABELS[entry]) }}</option>
+      </select>
       <span class="hint">{{ t("skin.galleryPage", { page: page + 1 }) }}</span>
       <div class="gallery-actions">
         <button class="ghost small" :disabled="galleryBusy || page === 0" @click="previous">
           {{ t("skin.galleryPrev") }}
         </button>
-        <button class="ghost small" :disabled="galleryBusy" @click="next">{{ t("skin.galleryNext") }}</button>
-        <button class="ghost small" :disabled="galleryBusy" @click="shuffle">{{ t("skin.galleryShuffle") }}</button>
+        <button class="ghost small" :disabled="galleryBusy || !nextCursor" @click="next">
+          {{ t("skin.galleryNext") }}
+        </button>
       </div>
     </header>
 
@@ -233,6 +271,11 @@ onMounted(() => void load(0));
   margin-inline-start: auto;
   display: flex;
   gap: 6px;
+}
+
+.gallery-filter {
+  max-width: 140px;
+  font-size: 11.5px;
 }
 
 .loading {

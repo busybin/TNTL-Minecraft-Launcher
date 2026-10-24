@@ -119,11 +119,15 @@ enum Command {
         #[arg(long, value_name = "KEY")]
         builtin: Option<String>,
     },
-    /// Browse recently uploaded skins from the public gallery.
+    /// Browse the public skin gallery.
     Skins {
-        #[arg(long, default_value_t = 0)]
-        page: u32,
-        #[arg(long, default_value_t = 12)]
+        /// Category: `latest`, `top`, `staff`, `slim`, `hd` or `random`.
+        #[arg(long, default_value = "latest", value_name = "CATEGORY")]
+        filter: String,
+        /// Cursor from the previous page (the uuid it printed).
+        #[arg(long, value_name = "CURSOR")]
+        after: Option<String>,
+        #[arg(long, default_value_t = 16)]
         count: usize,
         #[arg(long)]
         json: bool,
@@ -572,7 +576,12 @@ fn run(cli: Cli) -> Result<i32> {
                 builtin: builtin.as_deref(),
             },
         ),
-        Command::Skins { page, count, json } => cmd_skins(&launcher, page, count, json),
+        Command::Skins {
+            filter,
+            after,
+            count,
+            json,
+        } => cmd_skins(&launcher, &filter, after.as_deref(), count, json),
         Command::Install {
             version,
             loader,
@@ -976,19 +985,32 @@ fn cmd_login(launcher: &Launcher, client_id: Option<&str>) -> Result<i32> {
     }
 }
 
-fn cmd_skins(launcher: &Launcher, page: u32, count: usize, json: bool) -> Result<i32> {
-    let skins = launcher.skin_gallery(page, count)?;
+fn cmd_skins(launcher: &Launcher, filter: &str, after: Option<&str>, count: usize, json: bool) -> Result<i32> {
+    let page = launcher.skin_gallery(filter, after, count)?;
     if json {
-        let ids: Vec<_> = skins
+        let ids: Vec<_> = page
+            .skins
             .iter()
-            .map(|skin| serde_json::json!({"id": skin.id, "time": skin.time, "bytes": skin.skin.len()}))
+            .map(|skin| {
+                serde_json::json!({
+                    "id": skin.id,
+                    "time": skin.time,
+                    "bytes": skin.skin.len(),
+                    "slim": skin.slim,
+                })
+            })
             .collect();
-        println!("{}", serde_json::to_string_pretty(&ids)?);
+        let report = serde_json::json!({"next": page.next, "skins": ids});
+        println!("{}", serde_json::to_string_pretty(&report)?);
         return Ok(0);
     }
-    println!("page {page}: {} skin(s) from MineSkin", skins.len());
-    for skin in skins {
+    println!("{}: {} skin(s) from MineSkin", filter, page.skins.len());
+    for skin in &page.skins {
         println!("  {:<12} {:>8} bytes", skin.id, skin.skin.len());
+    }
+    match page.next {
+        Some(next) => println!("next: --after {next}"),
+        None => println!("next: end of the list"),
     }
     Ok(0)
 }

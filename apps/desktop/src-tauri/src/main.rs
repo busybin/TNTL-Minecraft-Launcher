@@ -1286,12 +1286,16 @@ async fn apply_gallery_skin(
 #[tauri::command]
 async fn skin_gallery(
     state: State<'_, AppState>,
-    page: u32,
+    filter: Option<String>,
+    after: Option<String>,
     count: Option<usize>,
-) -> Result<Vec<tntl_app::GalleryPreview>, String> {
+) -> Result<tntl_app::GalleryPage, String> {
     let launcher = state_launcher(&state);
+    let category = filter.unwrap_or_else(|| "latest".to_string());
     tauri::async_runtime::spawn_blocking(move || {
-        launcher.skin_gallery(page, count.unwrap_or(12)).map_err(message)
+        launcher
+            .skin_gallery(&category, after.as_deref(), count.unwrap_or(16))
+            .map_err(message)
     })
     .await
     .map_err(message)?

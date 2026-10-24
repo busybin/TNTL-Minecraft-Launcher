@@ -166,6 +166,18 @@ pub struct GalleryPreview {
     pub id: i64,
     pub time: u64,
     pub skin: Vec<u8>,
+    /// Arm model the upload was tagged with, when the list reports it.
+    #[serde(default)]
+    pub slim: Option<bool>,
+}
+
+/// One page of the gallery plus the cursor that continues it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GalleryPage {
+    pub skins: Vec<GalleryPreview>,
+    /// Pass back as `after` to fetch the next page; `None` on the last page.
+    #[serde(default)]
+    pub next: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -639,17 +651,26 @@ impl Launcher {
         self.set_account_skin(id, skin, Some(if slim { "slim" } else { "wide" }))
     }
 
-    /// Recently uploaded textures from the public gallery, newest first.
-    pub fn skin_gallery(&self, page: u32, count: usize) -> Result<Vec<GalleryPreview>> {
+    /// One page of the public gallery; `after` is the cursor from the previous
+    /// page (`None` for the first).
+    pub fn skin_gallery(&self, filter: &str, after: Option<&str>, count: usize) -> Result<GalleryPage> {
+        let filter =
+            tntl_auth::GalleryFilter::from_key(filter).with_context(|| format!("unknown gallery category {filter}"))?;
         let http = Http::new()?;
-        Ok(tntl_auth::gallery(&http, page, count.clamp(1, 24))?
-            .into_iter()
-            .map(|entry| GalleryPreview {
-                id: entry.id,
-                time: entry.time,
-                skin: entry.skin,
-            })
-            .collect())
+        let page = tntl_auth::gallery(&http, filter, after, count.clamp(1, 24))?;
+        Ok(GalleryPage {
+            skins: page
+                .skins
+                .into_iter()
+                .map(|entry| GalleryPreview {
+                    id: entry.id,
+                    time: entry.time,
+                    skin: entry.skin,
+                    slim: entry.slim,
+                })
+                .collect(),
+            next: page.next,
+        })
     }
 
     pub fn remove_account(&self, id: &str) -> Result<()> {

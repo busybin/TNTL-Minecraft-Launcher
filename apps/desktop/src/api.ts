@@ -161,7 +161,19 @@ export interface GallerySkin {
   time: number;
   /** PNG bytes, serialized as a number array by the IPC layer. */
   skin: number[];
+  /** Arm model the upload was tagged with, when the list reports it. */
+  slim: boolean | null;
 }
+
+/** One page of the skin gallery plus the cursor that continues it. */
+export interface GalleryPage {
+  skins: GallerySkin[];
+  /** Pass back as `after` to fetch the next page; null on the last page. */
+  next: string | null;
+}
+
+/** Categories the MineSkin gallery exposes. */
+export type GalleryFilter = "latest" | "top" | "staff" | "slim" | "hd" | "random";
 
 /** Which service a nickname lookup asks. */
 export type SkinSource = "auto" | "mojang" | "ely";
@@ -706,8 +718,8 @@ export const api = {
     invoke<AccountView>("apply_online_skin", { id, nickname, source }),
   applyGallerySkin: (id: string, skin: number[], slim: boolean) =>
     invoke<AccountView>("apply_gallery_skin", { id, skin, slim }),
-  skinGallery: (page: number, count = 12) =>
-    invoke<GallerySkin[]>("skin_gallery", { page, count }),
+  skinGallery: (filter: GalleryFilter, after: string | null, count = 16) =>
+    invoke<GalleryPage>("skin_gallery", { filter, after, count }),
   setAccountCape: (id: string, cape: string | null) =>
     invoke<AccountView>("set_account_cape", { id, cape }),
   refreshAccount: (id: string) => invoke<AccountView>("refresh_account", { id }),
