@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from "vue";
-import { api, type AccountView, type SkinSource } from "../api";
+import { api, type AccountView } from "../api";
 import SkinHead from "../components/SkinHead.vue";
 import SkinPreview from "../components/SkinPreview.vue";
-import SkinBrowser from "./SkinBrowser.vue";
+import SkinGallery from "../components/SkinGallery.vue";
 import { t } from "../i18n";
 
 const props = defineProps<{ account: AccountView }>();
@@ -18,18 +18,9 @@ const busy = ref(false);
 const error = ref<string | null>(null);
 const status = ref<string | null>(null);
 const defaults = ref<Array<{ key: string; bytes: ArrayBuffer | null }>>([]);
-const elyNickname = ref("");
-const elyBusy = ref(false);
-const elyError = ref<string | null>(null);
-const elyFound = ref<{ nickname: string; slim: boolean; bytes: ArrayBuffer } | null>(null);
-const source = ref<SkinSource>("auto");
-const browserOpen = ref(false);
-const SOURCE_LABELS: Record<SkinSource, string> = {
-  auto: "skin.sourceAuto",
-  mojang: "skin.sourceMojang",
-  ely: "skin.sourceEly",
-};
-const sources: SkinSource[] = ["auto", "mojang", "ely"];
+const tab = ref<"appearance" | "library">("appearance");
+const preview = ref<{ nickname: string | null; slim: boolean; source: string; bytes: ArrayBuffer } | null>(null);
+const previewUrl = ref<string | null>(null);
 
 async function loadDefaults() {
   try {
@@ -95,41 +86,26 @@ async function chooseDefault(key: string) {
   await apply(api.setDefaultSkin(current.value.id, key), t("skin.defaultApplied"));
 }
 
-async function lookupEly() {
-  const nickname = elyNickname.value.trim();
-  if (!nickname) return;
-  elyBusy.value = true;
-  elyError.value = null;
-  elyFound.value = null;
-  try {
-    const found = await api.previewOnlineSkin(nickname, source.value);
-    elyFound.value = {
-      nickname: found.name,
-      slim: found.slim,
-      bytes: new Uint8Array(found.skin).buffer as ArrayBuffer,
-    };
-  } catch (cause) {
-    elyError.value = String(cause);
-  } finally {
-    elyBusy.value = false;
-  }
+function onGalleryPreview(item: { nickname: string | null; skin: ArrayBuffer; slim: boolean; source: string }) {
+  if (previewUrl.value) URL.revokeObjectURL(previewUrl.value);
+  previewUrl.value = URL.createObjectURL(new Blob([item.skin], { type: "image/png" }));
+  preview.value = { nickname: item.nickname, slim: item.slim, source: item.source, bytes: item.skin };
 }
 
-async function useEly() {
-  if (!elyFound.value) return;
-  await apply(api.applyOnlineSkin(current.value.id, elyFound.value.nickname, source.value), t("skin.onlineApplied"));
+async function usePreview() {
+  const item = preview.value;
+  if (!item) return;
+  const next = item.nickname
+    ? api.applyOnlineSkin(current.value.id, item.nickname, "auto")
+    : api.applyGallerySkin(current.value.id, Array.from(new Uint8Array(item.bytes)), item.slim);
+  clearPreview();
+  await apply(next, t("skin.onlineApplied"));
 }
 
-async function onBrowserPick(payload: { nickname: string | null; skin: ArrayBuffer; slim: boolean; source: string }) {
-  browserOpen.value = false;
-  if (payload.nickname) {
-    await apply(api.applyOnlineSkin(current.value.id, payload.nickname, "auto"), t("skin.onlineApplied"));
-    return;
-  }
-  await apply(
-    api.applyGallerySkin(current.value.id, Array.from(new Uint8Array(payload.skin)), payload.slim),
-    t("skin.onlineApplied"),
-  );
+function clearPreview() {
+  if (previewUrl.value) URL.revokeObjectURL(previewUrl.value);
+  previewUrl.value = null;
+  preview.value = null;
 }
 
 async function chooseModel(model: "wide" | "slim") {
@@ -165,6 +141,7 @@ onMounted(() => {
 onUnmounted(() => {
   if (skinUrl.value) URL.revokeObjectURL(skinUrl.value);
   if (capeUrl.value) URL.revokeObjectURL(capeUrl.value);
+  clearPreview();
 });
 </script>
 
@@ -181,10 +158,33 @@ onUnmounted(() => {
 
       <div class="skin-body">
         <div class="skin-preview">
-          <SkinPreview :skin="skinUrl" :cape="capeUrl" :model="current.skin_model" />
+          <SkinPreview
+            :skin="previewUrl ?? skinUrl"
+            :cape="preview ? null : capeUrl"
+            :model="preview ? (preview.slim ? 'slim' : 'wide') : current.skin_model"
+          />
+          <div v-if="preview" class="preview-bar">
+            <span class="hint">
+              {{ preview.nickname || t("skin.gallery") }} · {{ t("skin.fromSource", { source: preview.source }) }}
+            </span>
+            <div class="row-actions">
+              <button class="ghost small" @click="clearPreview">{{ t("skin.previewClear") }}</button>
+              <button class="primary small" :disabled="busy" @click="usePreview">{{ t("skin.galleryApply") }}</button>
+            </div>
+          </div>
         </div>
 
-        <div class="skin-controls">
+        <div class="skin-right">
+          <div class="segmented tabs">
+            <button :class="{ active: tab === 'appearance' }" @click="tab = 'appearance'">
+              {{ t("skin.tabAppearance") }}
+            </button>
+            <button :class="{ active: tab === 'library' }" @click="tab = 'library'">
+              {{ t("skin.tabLibrary") }}
+            </button>
+          </div>
+
+          <div v-show="tab === 'appearance'" class="skin-controls">
           <div class="skin-row">
             <span class="label">{{ t("skin.file") }}</span>
             <div class="row-actions">
@@ -213,40 +213,6 @@ onUnmounted(() => {
               </button>
             </div>
             <p class="hint">{{ t("skin.defaultsHint") }}</p>
-          </div>
-
-          <div v-if="!current.microsoft" class="skin-row column">
-            <span class="label">{{ t("skin.online") }}</span>
-            <div class="online-row">
-              <input
-                v-model="elyNickname"
-                maxlength="16"
-                spellcheck="false"
-                :placeholder="t('skin.onlinePlaceholder')"
-                @keyup.enter="lookupEly"
-              />
-              <select v-model="source" class="online-source" :title="t('skin.source')">
-                <option v-for="entry in sources" :key="entry" :value="entry">{{ t(SOURCE_LABELS[entry]) }}</option>
-              </select>
-              <button class="ghost small" :disabled="elyBusy || !elyNickname.trim()" @click="lookupEly">
-                {{ elyBusy ? t("editor.working") : t("skin.onlineLookup") }}
-              </button>
-            </div>
-            <p class="hint">{{ t("skin.onlineHint") }}</p>
-            <button class="ghost small browse" @click="browserOpen = true">
-              {{ t("skin.browse") }}
-            </button>
-            <p v-if="elyError" class="error">{{ elyError }}</p>
-            <div v-if="elyFound" class="online-found">
-              <SkinHead :bytes="elyFound.bytes" :size="40" />
-              <div class="online-meta">
-                <strong>{{ elyFound.nickname }}</strong>
-                <span class="hint">
-                  {{ t("skin.onlineModel", { model: elyFound.slim ? t("skin.slim") : t("skin.wide") }) }}
-                </span>
-              </div>
-              <button class="primary small" :disabled="busy" @click="useEly">{{ t("skin.onlineUse") }}</button>
-            </div>
           </div>
 
           <div class="skin-row">
@@ -299,10 +265,14 @@ onUnmounted(() => {
 
           <p v-if="error" class="error">{{ error }}</p>
           <p v-if="status" class="hint">{{ status }}</p>
+          </div>
+
+          <div v-show="tab === 'library'" class="skin-controls">
+            <SkinGallery @preview="onGalleryPreview" />
+          </div>
         </div>
       </div>
     </section>
-    <SkinBrowser v-if="browserOpen" @close="browserOpen = false" @picked="onBrowserPick" />
   </div>
 </template>
 
@@ -357,10 +327,33 @@ onUnmounted(() => {
   overflow: hidden;
 }
 
+.skin-right {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+  min-height: 0;
+  overflow-y: auto;
+}
+
 .skin-controls {
   display: flex;
   flex-direction: column;
   gap: 14px;
+}
+
+.tabs {
+  align-self: flex-start;
+}
+
+.preview-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px;
+  border-top: 1px solid var(--border);
+  background: var(--field-soft);
 }
 
 .skin-row {
