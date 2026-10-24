@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from "vue";
-import { api, type AccountView } from "../api";
+import { api, type AccountView, type SkinSource } from "../api";
 import SkinHead from "../components/SkinHead.vue";
 import SkinPreview from "../components/SkinPreview.vue";
+import SkinBrowser from "./SkinBrowser.vue";
 import { t } from "../i18n";
 
 const props = defineProps<{ account: AccountView }>();
@@ -21,6 +22,14 @@ const elyNickname = ref("");
 const elyBusy = ref(false);
 const elyError = ref<string | null>(null);
 const elyFound = ref<{ nickname: string; slim: boolean; bytes: ArrayBuffer } | null>(null);
+const source = ref<SkinSource>("auto");
+const browserOpen = ref(false);
+const SOURCE_LABELS: Record<SkinSource, string> = {
+  auto: "skin.sourceAuto",
+  mojang: "skin.sourceMojang",
+  ely: "skin.sourceEly",
+};
+const sources: SkinSource[] = ["auto", "mojang", "ely"];
 
 async function loadDefaults() {
   try {
@@ -93,9 +102,9 @@ async function lookupEly() {
   elyError.value = null;
   elyFound.value = null;
   try {
-    const found = await api.previewOnlineSkin(nickname);
+    const found = await api.previewOnlineSkin(nickname, source.value);
     elyFound.value = {
-      nickname: found.nickname,
+      nickname: found.name,
       slim: found.slim,
       bytes: new Uint8Array(found.skin).buffer as ArrayBuffer,
     };
@@ -108,7 +117,19 @@ async function lookupEly() {
 
 async function useEly() {
   if (!elyFound.value) return;
-  await apply(api.applyOnlineSkin(current.value.id, elyFound.value.nickname), t("skin.onlineApplied"));
+  await apply(api.applyOnlineSkin(current.value.id, elyFound.value.nickname, source.value), t("skin.onlineApplied"));
+}
+
+async function onBrowserPick(payload: { nickname: string | null; skin: ArrayBuffer; slim: boolean; source: string }) {
+  browserOpen.value = false;
+  if (payload.nickname) {
+    await apply(api.applyOnlineSkin(current.value.id, payload.nickname, "auto"), t("skin.onlineApplied"));
+    return;
+  }
+  await apply(
+    api.applyGallerySkin(current.value.id, Array.from(new Uint8Array(payload.skin)), payload.slim),
+    t("skin.onlineApplied"),
+  );
 }
 
 async function chooseModel(model: "wide" | "slim") {
@@ -204,11 +225,17 @@ onUnmounted(() => {
                 :placeholder="t('skin.onlinePlaceholder')"
                 @keyup.enter="lookupEly"
               />
+              <select v-model="source" class="online-source" :title="t('skin.source')">
+                <option v-for="entry in sources" :key="entry" :value="entry">{{ t(SOURCE_LABELS[entry]) }}</option>
+              </select>
               <button class="ghost small" :disabled="elyBusy || !elyNickname.trim()" @click="lookupEly">
                 {{ elyBusy ? t("editor.working") : t("skin.onlineLookup") }}
               </button>
             </div>
             <p class="hint">{{ t("skin.onlineHint") }}</p>
+            <button class="ghost small browse" @click="browserOpen = true">
+              {{ t("skin.browse") }}
+            </button>
             <p v-if="elyError" class="error">{{ elyError }}</p>
             <div v-if="elyFound" class="online-found">
               <SkinHead :bytes="elyFound.bytes" :size="40" />
@@ -275,6 +302,7 @@ onUnmounted(() => {
         </div>
       </div>
     </section>
+    <SkinBrowser v-if="browserOpen" @close="browserOpen = false" @picked="onBrowserPick" />
   </div>
 </template>
 
@@ -487,5 +515,13 @@ onUnmounted(() => {
   .skin-body {
     grid-template-columns: 1fr;
   }
+}
+.online-source {
+  max-width: 132px;
+  font-size: 11.5px;
+}
+
+.browse {
+  align-self: flex-start;
 }
 </style>

@@ -147,14 +147,25 @@ pub struct CapeView {
     pub active: bool,
 }
 
-/// Skin found on ely.by, before the user decides to wear it.
+/// Skin found online, before the user decides to wear it.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OnlineSkinPreview {
+    /// Name as typed.
     pub nickname: String,
+    /// Name the source reports, which can differ in case.
+    pub name: String,
     pub slim: bool,
     pub skin: Vec<u8>,
-    /// Where the texture came from, for the UI to show.
+    /// `Mojang` or `ely.by`, for the UI to show.
     pub source: String,
+}
+
+/// One skin from the browsable gallery.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GalleryPreview {
+    pub id: i64,
+    pub time: u64,
+    pub skin: Vec<u8>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -598,22 +609,47 @@ impl Launcher {
     }
 
     /// Download a skin from ely.by without applying it.
-    pub fn preview_online_skin(&self, nickname: &str) -> Result<OnlineSkinPreview> {
+    /// Look a nickname up online, Mojang first and ely.by as the fallback.
+    pub fn preview_online_skin(&self, nickname: &str, source: &str) -> Result<OnlineSkinPreview> {
         let http = Http::new()?;
-        let found = tntl_auth::ely_skin(&http, nickname)?;
+        let source =
+            tntl_auth::SkinSource::from_key(source).with_context(|| format!("unknown skin source {source}"))?;
+        let found = tntl_auth::online_skin(&http, nickname, source)?;
         Ok(OnlineSkinPreview {
             nickname: found.nickname,
+            name: found.name,
             slim: found.slim,
             skin: found.skin,
-            source: "ely.by".to_string(),
+            source: found.source,
         })
     }
 
-    /// Wear the skin a nickname publishes on ely.by.
-    pub fn apply_online_skin(&self, id: &str, nickname: &str) -> Result<AccountView> {
+    /// Wear the skin a nickname publishes online.
+    pub fn apply_online_skin(&self, id: &str, nickname: &str, source: &str) -> Result<AccountView> {
         let http = Http::new()?;
-        let found = tntl_auth::ely_skin(&http, nickname)?;
+        let source =
+            tntl_auth::SkinSource::from_key(source).with_context(|| format!("unknown skin source {source}"))?;
+        let found = tntl_auth::online_skin(&http, nickname, source)?;
         self.set_account_skin(id, &found.skin, Some(if found.slim { "slim" } else { "wide" }))
+    }
+
+    /// Wear a gallery texture directly (no nickname attached).
+    pub fn apply_gallery_skin(&self, id: &str, skin: &[u8], slim: bool) -> Result<AccountView> {
+        tntl_auth::validate_skin(skin)?;
+        self.set_account_skin(id, skin, Some(if slim { "slim" } else { "wide" }))
+    }
+
+    /// Recently uploaded textures from the public gallery, newest first.
+    pub fn skin_gallery(&self, page: u32, count: usize) -> Result<Vec<GalleryPreview>> {
+        let http = Http::new()?;
+        Ok(tntl_auth::gallery(&http, page, count.clamp(1, 24))?
+            .into_iter()
+            .map(|entry| GalleryPreview {
+                id: entry.id,
+                time: entry.time,
+                skin: entry.skin,
+            })
+            .collect())
     }
 
     pub fn remove_account(&self, id: &str) -> Result<()> {

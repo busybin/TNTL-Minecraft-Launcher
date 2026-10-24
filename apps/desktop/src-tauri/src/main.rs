@@ -1247,9 +1247,11 @@ async fn set_default_skin(
 async fn preview_online_skin(
     state: State<'_, AppState>,
     nickname: String,
+    source: Option<String>,
 ) -> Result<tntl_app::OnlineSkinPreview, String> {
     let launcher = state_launcher(&state);
-    tauri::async_runtime::spawn_blocking(move || launcher.preview_online_skin(&nickname).map_err(message))
+    let source = source.unwrap_or_else(|| "auto".to_string());
+    tauri::async_runtime::spawn_blocking(move || launcher.preview_online_skin(&nickname, &source).map_err(message))
         .await
         .map_err(message)?
 }
@@ -1259,11 +1261,40 @@ async fn apply_online_skin(
     state: State<'_, AppState>,
     id: String,
     nickname: String,
+    source: Option<String>,
 ) -> Result<tntl_app::AccountView, String> {
     let launcher = state_launcher(&state);
-    tauri::async_runtime::spawn_blocking(move || launcher.apply_online_skin(&id, &nickname).map_err(message))
+    let source = source.unwrap_or_else(|| "auto".to_string());
+    tauri::async_runtime::spawn_blocking(move || launcher.apply_online_skin(&id, &nickname, &source).map_err(message))
         .await
         .map_err(message)?
+}
+
+#[tauri::command]
+async fn apply_gallery_skin(
+    state: State<'_, AppState>,
+    id: String,
+    skin: Vec<u8>,
+    slim: bool,
+) -> Result<tntl_app::AccountView, String> {
+    let launcher = state_launcher(&state);
+    tauri::async_runtime::spawn_blocking(move || launcher.apply_gallery_skin(&id, &skin, slim).map_err(message))
+        .await
+        .map_err(message)?
+}
+
+#[tauri::command]
+async fn skin_gallery(
+    state: State<'_, AppState>,
+    page: u32,
+    count: Option<usize>,
+) -> Result<Vec<tntl_app::GalleryPreview>, String> {
+    let launcher = state_launcher(&state);
+    tauri::async_runtime::spawn_blocking(move || {
+        launcher.skin_gallery(page, count.unwrap_or(12)).map_err(message)
+    })
+    .await
+    .map_err(message)?
 }
 
 #[tauri::command]
@@ -1633,6 +1664,8 @@ fn main() {
             set_default_skin,
             preview_online_skin,
             apply_online_skin,
+            apply_gallery_skin,
+            skin_gallery,
             default_skins,
             default_skin_image,
             set_account_cape,

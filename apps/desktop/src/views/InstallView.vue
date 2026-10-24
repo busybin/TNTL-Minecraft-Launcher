@@ -34,7 +34,9 @@ const unusedLocal = computed(() => local.value.filter((version) => !version.inst
 
 async function loadLocal() {
   try {
-    local.value = await api.installedVersions();
+    const list = await api.installedVersions();
+    // Unused versions first: they are the ones worth deleting.
+    local.value = list.sort((left, right) => left.instances.length - right.instances.length);
   } catch {
     local.value = [];
   }
@@ -296,7 +298,7 @@ watch(installing, (now, before) => {
 
       <p v-if="loadError" class="error">{{ loadError }}</p>
 
-      <section class="local">
+      <section v-if="local.length" class="local">
         <button class="local-head" @click="toggleLocal">
           <Icon name="cube" :size="13" />
           <span class="local-title">{{ t("install.local.title") }}</span>

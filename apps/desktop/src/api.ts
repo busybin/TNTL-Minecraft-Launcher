@@ -141,14 +141,30 @@ export interface AccountsResponse {
   client_id: boolean;
 }
 
-/** Skin found on ely.by, before the user applies it. */
+/** Skin found online, before the user applies it. */
 export interface OnlineSkinPreview {
+  /** Name as typed. */
   nickname: string;
+  /** Name the source reports, which can differ in case. */
+  name: string;
   slim: boolean;
   /** PNG bytes, serialized as a number array by the IPC layer. */
   skin: number[];
+  /** `Mojang` or `ely.by`. */
   source: string;
 }
+
+/** One texture from the public gallery. */
+export interface GallerySkin {
+  id: number;
+  /** Upload time, seconds since the Unix epoch. */
+  time: number;
+  /** PNG bytes, serialized as a number array by the IPC layer. */
+  skin: number[];
+}
+
+/** Which service a nickname lookup asks. */
+export type SkinSource = "auto" | "mojang" | "ely";
 
 export interface DeviceCode {
   device_code: string;
@@ -684,10 +700,14 @@ export const api = {
   defaultSkins: () => invoke<string[]>("default_skins"),
   defaultSkinImage: (key: string) => invoke<ArrayBuffer>("default_skin_image", { key }),
   setDefaultSkin: (id: string, key: string) => invoke<AccountView>("set_default_skin", { id, key }),
-  previewOnlineSkin: (nickname: string) =>
-    invoke<OnlineSkinPreview>("preview_online_skin", { nickname }),
-  applyOnlineSkin: (id: string, nickname: string) =>
-    invoke<AccountView>("apply_online_skin", { id, nickname }),
+  previewOnlineSkin: (nickname: string, source: SkinSource = "auto") =>
+    invoke<OnlineSkinPreview>("preview_online_skin", { nickname, source }),
+  applyOnlineSkin: (id: string, nickname: string, source: SkinSource = "auto") =>
+    invoke<AccountView>("apply_online_skin", { id, nickname, source }),
+  applyGallerySkin: (id: string, skin: number[], slim: boolean) =>
+    invoke<AccountView>("apply_gallery_skin", { id, skin, slim }),
+  skinGallery: (page: number, count = 12) =>
+    invoke<GallerySkin[]>("skin_gallery", { page, count }),
   setAccountCape: (id: string, cape: string | null) =>
     invoke<AccountView>("set_account_cape", { id, cape }),
   refreshAccount: (id: string) => invoke<AccountView>("refresh_account", { id }),

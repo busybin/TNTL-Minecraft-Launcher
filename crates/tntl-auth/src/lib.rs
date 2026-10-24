@@ -10,18 +10,18 @@ use thiserror::Error;
 use uuid::{Builder, Variant, Version};
 
 mod default_skins;
-mod ely;
 mod msa;
+mod online;
 mod skin;
 mod store;
 
 pub use default_skins::{DEFAULT_SKINS, default_skin_image};
-pub use ely::{OnlineSkin, ely_skin};
 pub use msa::{
     CapeEntry, DeviceCode, DevicePoll, MsaProfile, MsaSession, SkinEntry, capes, clear_cape, fetch_profile,
     poll_device_code, refresh_session, request_device_code, reset_skin, save_cape_image, save_skin_image, set_cape,
     upload_skin,
 };
+pub use online::{GallerySkin, OnlineSkin, SkinSource, ely_skin, gallery, mojang_skin, online_skin};
 pub use skin::{
     is_legacy_skin, png_dimensions, read_cape, read_skin, remove_skin, validate_skin, write_cape, write_skin,
 };

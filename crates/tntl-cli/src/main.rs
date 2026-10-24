@@ -100,12 +100,33 @@ enum Command {
         /// Remove the skin.
         #[arg(long)]
         clear: bool,
+        /// Use the skin a nickname publishes online (Mojang, then ely.by).
+        #[arg(long, value_name = "NICK")]
+        from_online: Option<String>,
         /// Use the skin a nickname publishes on ely.by.
         #[arg(long, value_name = "NICK")]
         from_ely: Option<String>,
+        /// Use the skin a premium nickname publishes on Mojang.
+        #[arg(long, value_name = "NICK")]
+        from_mojang: Option<String>,
+        /// Look a nickname up without changing anything.
+        #[arg(long, value_name = "NICK")]
+        lookup: Option<String>,
+        /// Which service `--lookup` asks: `auto`, `mojang` or `ely`.
+        #[arg(long, default_value = "auto", value_name = "SOURCE")]
+        source: String,
         /// Use one of the launcher's built-in skins.
         #[arg(long, value_name = "KEY")]
         builtin: Option<String>,
+    },
+    /// Browse recently uploaded skins from the public gallery.
+    Skins {
+        #[arg(long, default_value_t = 0)]
+        page: u32,
+        #[arg(long, default_value_t = 12)]
+        count: usize,
+        #[arg(long)]
+        json: bool,
     },
     /// Install a vanilla version, or a version with a mod loader on top.
     Install {
@@ -176,9 +197,9 @@ enum Command {
         /// Delete without asking.
         #[arg(long)]
         yes: bool,
-        /// Also delete version files that no other instance uses.
+        /// Keep version files that no other instance uses.
         #[arg(long)]
-        cleanup: bool,
+        keep_versions: bool,
     },
     /// List instances.
     List,
@@ -529,7 +550,11 @@ fn run(cli: Cli) -> Result<i32> {
             model,
             apply,
             clear,
+            from_online,
             from_ely,
+            from_mojang,
+            lookup,
+            source,
             builtin,
         } => cmd_skin(
             &launcher,
@@ -539,10 +564,15 @@ fn run(cli: Cli) -> Result<i32> {
                 model: model.as_deref(),
                 apply: apply.as_deref(),
                 clear,
+                from_online: from_online.as_deref(),
                 from_ely: from_ely.as_deref(),
+                from_mojang: from_mojang.as_deref(),
+                lookup: lookup.as_deref(),
+                source: &source,
                 builtin: builtin.as_deref(),
             },
         ),
+        Command::Skins { page, count, json } => cmd_skins(&launcher, page, count, json),
         Command::Install {
             version,
             loader,
@@ -563,7 +593,11 @@ fn run(cli: Cli) -> Result<i32> {
         Command::Loader { instance, action } => cmd_loader(&launcher, &instance, action),
         Command::Import { path, name, version } => cmd_import(&launcher, &path, name, version),
         Command::Rename { instance, name } => cmd_rename(&launcher, &instance, &name),
-        Command::Delete { instance, yes, cleanup } => cmd_delete(&launcher, &instance, yes, cleanup),
+        Command::Delete {
+            instance,
+            yes,
+            keep_versions,
+        } => cmd_delete(&launcher, &instance, yes, !keep_versions),
         Command::Installed { delete, cleanup, json } => cmd_installed(&launcher, delete.as_deref(), cleanup, json),
         Command::List => cmd_list(&launcher),
         Command::Plan { instance, json } => cmd_plan(&launcher, &instance, json),
@@ -942,13 +976,34 @@ fn cmd_login(launcher: &Launcher, client_id: Option<&str>) -> Result<i32> {
     }
 }
 
+fn cmd_skins(launcher: &Launcher, page: u32, count: usize, json: bool) -> Result<i32> {
+    let skins = launcher.skin_gallery(page, count)?;
+    if json {
+        let ids: Vec<_> = skins
+            .iter()
+            .map(|skin| serde_json::json!({"id": skin.id, "time": skin.time, "bytes": skin.skin.len()}))
+            .collect();
+        println!("{}", serde_json::to_string_pretty(&ids)?);
+        return Ok(0);
+    }
+    println!("page {page}: {} skin(s) from MineSkin", skins.len());
+    for skin in skins {
+        println!("  {:<12} {:>8} bytes", skin.id, skin.skin.len());
+    }
+    Ok(0)
+}
+
 /// Everything `tntl skin` can do in one call.
 struct SkinArgs<'a> {
     set: Option<PathBuf>,
     model: Option<&'a str>,
     apply: Option<&'a str>,
     clear: bool,
+    from_online: Option<&'a str>,
     from_ely: Option<&'a str>,
+    from_mojang: Option<&'a str>,
+    lookup: Option<&'a str>,
+    source: &'a str,
     builtin: Option<&'a str>,
 }
 
@@ -966,7 +1021,11 @@ fn cmd_skin(launcher: &Launcher, account: &str, args: SkinArgs<'_>) -> Result<i3
         model,
         apply,
         clear,
+        from_online,
         from_ely,
+        from_mojang,
+        lookup,
+        source,
         builtin,
     } = args;
     let mut view = None;
@@ -977,8 +1036,26 @@ fn cmd_skin(launcher: &Launcher, account: &str, args: SkinArgs<'_>) -> Result<i3
     if let Some(key) = builtin {
         view = Some(launcher.set_default_skin(&id, key)?);
     }
+    if let Some(nickname) = from_online {
+        view = Some(launcher.apply_online_skin(&id, nickname, "auto")?);
+    }
     if let Some(nickname) = from_ely {
-        view = Some(launcher.apply_online_skin(&id, nickname)?);
+        view = Some(launcher.apply_online_skin(&id, nickname, "ely")?);
+    }
+    if let Some(nickname) = from_mojang {
+        view = Some(launcher.apply_online_skin(&id, nickname, "mojang")?);
+    }
+    if let Some(nickname) = lookup {
+        let found = launcher.preview_online_skin(nickname, source)?;
+        println!(
+            "{} ({}) from {}: {} bytes, {} model",
+            found.name,
+            found.nickname,
+            found.source,
+            found.skin.len(),
+            if found.slim { "slim" } else { "wide" }
+        );
+        return Ok(0);
     }
     if clear {
         view = Some(launcher.clear_account_skin(&id)?);

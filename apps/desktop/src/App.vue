@@ -244,9 +244,8 @@ function closeDetail() {
 
 async function remove(name: string) {
   if (!window.confirm(t("app.deleteConfirm", { name }))) return;
-  const cleanup = window.confirm(t("app.deleteCleanupConfirm", { name }));
   try {
-    const removed = await api.deleteInstance(name, cleanup);
+    const removed = await api.deleteInstance(name, true);
     if (detailInstance.value === name) detailInstance.value = null;
     notify(
       removed.length
