@@ -164,7 +164,7 @@ header {
 }
 
 header .icon {
-  margin-left: auto;
+  margin-inline-start: auto;
 }
 
 .body {

@@ -6,7 +6,7 @@
 use std::path::PathBuf;
 use std::sync::Mutex;
 
-use tntl_app::{InstalledMod, InstanceView, JavaView, Launcher, ModSearchPage, VersionView};
+use tntl_app::{InstalledMod, InstalledVersion, InstanceView, JavaView, Launcher, ModSearchPage, VersionView};
 use tntl_instance::Instance;
 use tntl_launch::{GameHandle, GameProcess, LaunchOptions};
 use tntl_resolve::{MissingKind, VerifyMode};
@@ -353,9 +353,25 @@ fn load_instance(state: State<'_, AppState>, name: String) -> Result<Instance, S
 }
 
 #[tauri::command]
-fn delete_instance(state: State<'_, AppState>, name: String) -> Result<(), String> {
+fn delete_instance(
+    state: State<'_, AppState>,
+    name: String,
+    cleanup: Option<bool>,
+) -> Result<Vec<String>, String> {
     ensure_stopped(&state, &name)?;
-    state_launcher(&state).delete_instance(&name).map_err(message)
+    state_launcher(&state)
+        .delete_instance_with_cleanup(&name, cleanup.unwrap_or(false))
+        .map_err(message)
+}
+
+#[tauri::command]
+fn installed_versions(state: State<'_, AppState>) -> Vec<InstalledVersion> {
+    state_launcher(&state).installed_version_details()
+}
+
+#[tauri::command]
+fn delete_version(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    state_launcher(&state).delete_version(&id).map_err(message)
 }
 
 #[tauri::command]
@@ -1542,6 +1558,8 @@ fn main() {
             clear_instance_java,
             load_instance,
             delete_instance,
+            installed_versions,
+            delete_version,
             rename_instance,
             import_instance,
             list_mods,

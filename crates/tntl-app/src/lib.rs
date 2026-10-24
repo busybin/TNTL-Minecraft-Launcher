@@ -1099,6 +1099,71 @@ impl Launcher {
         Ok(())
     }
 
+    /// Delete an instance and, when asked, the version directories only it used.
+    /// Returns the version ids that were removed.
+    pub fn delete_instance_with_cleanup(&self, name: &str, cleanup: bool) -> Result<Vec<String>> {
+        let chain = self.instance_chain(name);
+        self.delete_instance(name)?;
+        if !cleanup {
+            return Ok(Vec::new());
+        }
+        let mut removed = Vec::new();
+        for id in chain {
+            if !self.version_installed(&id) || !self.version_users(&id).is_empty() {
+                continue;
+            }
+            let dir = self.versions_dir().join(&id);
+            if fs::remove_dir_all(&dir).is_ok() {
+                removed.push(id);
+            }
+        }
+        Ok(removed)
+    }
+
+    /// Version ids an instance launches through, child first; empty when the
+    /// instance or its metadata cannot be read.
+    pub fn instance_chain(&self, name: &str) -> Vec<String> {
+        let Ok(dir) = self.instance_dir(name) else {
+            return Vec::new();
+        };
+        let Ok(instance) = Instance::load(&dir) else {
+            return Vec::new();
+        };
+        let layout = instance.layout(&self.root);
+        match self.load_chain(&layout, &instance.version_id) {
+            Ok(chain) => chain.into_iter().map(|json| json.id).collect(),
+            Err(_) => vec![instance.version_id.clone()],
+        }
+    }
+
+    /// Instances that launch through `id`, loader versions included.
+    pub fn version_users(&self, id: &str) -> Vec<String> {
+        self.instance_chains()
+            .into_iter()
+            .filter(|(_, chain)| chain.iter().any(|version| version.as_str() == id))
+            .map(|(name, _)| name)
+            .collect()
+    }
+
+    fn instance_chains(&self) -> Vec<(String, Vec<String>)> {
+        let Ok(entries) = fs::read_dir(self.instances_dir()) else {
+            return Vec::new();
+        };
+        let mut names: Vec<String> = entries
+            .flatten()
+            .filter(|entry| entry.path().is_dir())
+            .map(|entry| entry.file_name().to_string_lossy().to_string())
+            .collect();
+        names.sort();
+        names
+            .into_iter()
+            .map(|name| {
+                let chain = self.instance_chain(&name);
+                (name, chain)
+            })
+            .collect()
+    }
+
     pub fn game_dir(&self, name: &str) -> Result<PathBuf> {
         let instance = self.load_instance(name)?;
         Ok(instance.game_dir(&self.instance_dir(name)?))
@@ -1658,20 +1723,81 @@ impl Launcher {
         Ok(views)
     }
 
+    pub fn versions_dir(&self) -> PathBuf {
+        self.root.join("versions")
+    }
+
+    /// A version directory with its own JSON counts as installed.
+    pub fn version_installed(&self, id: &str) -> bool {
+        validate_version_id(id).is_ok() && self.layout().version_json(id).exists()
+    }
+
     /// Versions already present in `versions/`.
     pub fn installed_versions(&self) -> Vec<String> {
-        let dir = self.root.join("versions");
+        let dir = self.versions_dir();
         let mut versions = Vec::new();
         if let Ok(entries) = fs::read_dir(&dir) {
             for entry in entries.flatten() {
                 let id = entry.file_name().to_string_lossy().to_string();
-                if self.layout().version_json(&id).exists() {
+                if self.version_installed(&id) {
                     versions.push(id);
                 }
             }
         }
         versions.sort();
         versions
+    }
+
+    /// Installed versions with their size and the instances that need them.
+    pub fn installed_version_details(&self) -> Vec<InstalledVersion> {
+        let chains = self.instance_chains();
+        self.installed_versions()
+            .into_iter()
+            .map(|id| {
+                let instances = chains
+                    .iter()
+                    .filter(|(_, chain)| chain.iter().any(|version| version.as_str() == id.as_str()))
+                    .map(|(name, _)| name.clone())
+                    .collect::<Vec<_>>();
+                let bytes = dir_size(&self.versions_dir().join(&id));
+                InstalledVersion { id, bytes, instances }
+            })
+            .collect()
+    }
+
+    /// Remove one installed version. Refuses while an instance still uses it;
+    /// shared libraries and assets are left alone.
+    pub fn delete_version(&self, id: &str) -> Result<()> {
+        validate_version_id(id)?;
+        if !self.version_installed(id) {
+            bail!("version {id} is not installed");
+        }
+        let users = self.version_users(id);
+        if !users.is_empty() {
+            bail!(
+                "version {id} is used by {}; delete or move those instances first",
+                users.join(", ")
+            );
+        }
+        let dir = self.versions_dir().join(id);
+        fs::remove_dir_all(&dir).with_context(|| format!("cannot delete {}", dir.display()))
+    }
+
+    /// Remove every installed version no instance uses. Returns the removed ids
+    /// and the bytes freed.
+    pub fn delete_unused_versions(&self) -> Result<(Vec<String>, u64)> {
+        let mut removed = Vec::new();
+        let mut bytes = 0;
+        for version in self.installed_version_details() {
+            if !version.instances.is_empty() {
+                continue;
+            }
+            if self.delete_version(&version.id).is_ok() {
+                bytes += version.bytes;
+                removed.push(version.id);
+            }
+        }
+        Ok((removed, bytes))
     }
 
     /// Releases only, releases plus snapshots, or everything including
@@ -3817,6 +3943,19 @@ fn directory_name(value: &str) -> String {
     sanitize_name(value.trim_matches('.'))
 }
 
+fn validate_version_id(id: &str) -> Result<()> {
+    if id.is_empty()
+        || id == "."
+        || id == ".."
+        || id.contains('/')
+        || id.contains('\\')
+        || id.chars().any(char::is_control)
+    {
+        bail!("invalid version id: {id}");
+    }
+    Ok(())
+}
+
 pub fn validate_name(name: &str) -> Result<()> {
     if name.is_empty()
         || name == "."
@@ -3901,6 +4040,15 @@ impl DiskEntry {
 pub struct DiskUsage {
     pub entries: Vec<DiskEntry>,
     pub total: u64,
+}
+
+/// An installed `versions/<id>/` directory.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct InstalledVersion {
+    pub id: String,
+    pub bytes: u64,
+    /// Instances whose version chain contains this id; empty means unused.
+    pub instances: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -4012,6 +4160,62 @@ mod tests {
         fs::write(&log, "[12:00:00] [main/INFO]: Setting user: Player\n").unwrap();
         assert!(detect_install(&log).is_none());
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn version_cleanup_respects_instances() {
+        let root = std::env::temp_dir().join(format!("tntl-version-cleanup-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let launcher = Launcher::from_root(Some(root.clone()));
+        let layout = launcher.layout();
+        let write = |id: &str, parent: Option<&str>| {
+            let path = layout.version_json(id);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            let body = match parent {
+                Some(parent) => format!(r#"{{"id":"{id}","inheritsFrom":"{parent}"}}"#),
+                None => format!(r#"{{"id":"{id}"}}"#),
+            };
+            fs::write(path, body).unwrap();
+        };
+        write("1.20.1", None);
+        write("1.20.1-fabric", Some("1.20.1"));
+        write("1.19.4", None);
+
+        launcher
+            .create_instance(&Instance::new("pack", "1.20.1-fabric"))
+            .unwrap();
+        launcher.create_instance(&Instance::new("solo", "1.20.1")).unwrap();
+
+        let details = launcher.installed_version_details();
+        let fabric = details.iter().find(|entry| entry.id == "1.20.1-fabric").unwrap();
+        assert_eq!(fabric.instances, vec!["pack".to_string()]);
+        assert!(
+            details
+                .iter()
+                .find(|entry| entry.id == "1.19.4")
+                .unwrap()
+                .instances
+                .is_empty()
+        );
+
+        let error = launcher.delete_version("1.20.1").unwrap_err().to_string();
+        assert!(error.contains("used by pack, solo"), "{error}");
+        launcher.delete_version("1.19.4").unwrap();
+        assert!(launcher.delete_version("1.19.4").is_err());
+
+        // Only the chain of the deleted instance goes away; shared versions stay.
+        assert_eq!(
+            launcher.delete_instance_with_cleanup("pack", true).unwrap(),
+            vec!["1.20.1-fabric".to_string()]
+        );
+        assert_eq!(launcher.installed_versions(), vec!["1.20.1".to_string()]);
+
+        assert_eq!(
+            launcher.delete_instance_with_cleanup("solo", true).unwrap(),
+            vec!["1.20.1".to_string()]
+        );
+        assert!(launcher.installed_versions().is_empty());
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]

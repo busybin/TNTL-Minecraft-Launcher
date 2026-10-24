@@ -104,6 +104,13 @@ export interface Bootstrap {
   accounts: AccountsResponse;
 }
 
+export interface InstalledVersion {
+  id: string;
+  bytes: number;
+  /** Instances whose version chain contains this id; empty means unused. */
+  instances: string[];
+}
+
 export interface CapeView {
   id: string;
   alias: string;
@@ -542,7 +549,10 @@ export const api = {
   loadInstance: (name: string) => invoke<InstanceConfig>("load_instance", { name }),
   saveInstance: (instance: InstanceConfig) => invoke<void>("save_instance", { instance }),
   clearInstanceJava: (name: string) => invoke<void>("clear_instance_java", { name }),
-  deleteInstance: (name: string) => invoke<void>("delete_instance", { name }),
+  deleteInstance: (name: string, cleanup = false) =>
+    invoke<string[]>("delete_instance", { name, cleanup }),
+  installedVersions: () => invoke<InstalledVersion[]>("installed_versions"),
+  deleteVersion: (id: string) => invoke<void>("delete_version", { id }),
   renameInstance: (name: string, newName: string) => invoke<string>("rename_instance", { name, newName }),
   duplicateInstance: (name: string, newName: string) =>
     invoke<string>("duplicate_instance", { name, newName }),

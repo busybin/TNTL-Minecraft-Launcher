@@ -5,6 +5,7 @@ import {
   events,
   formatBytes,
   formatSpeed,
+  type InstalledVersion,
   type LoaderKind,
   type LoaderView,
   type UnlistenFn,
@@ -16,12 +17,64 @@ import { maybePromptJava } from "../javaPrompt";
 import { installSpeed as speed, installState, resetInstallTransfer } from "../installState";
 
 const props = defineProps<{ installed: string[] }>();
+const emit = defineEmits<{ installed: [] }>();
 
 const versions = ref<VersionView[]>([]);
 const loading = ref(false);
 const loadError = ref<string | null>(null);
 const search = ref("");
 const channel = ref<"release" | "snapshot" | "all">("release");
+
+/** Versions on this machine, with sizes and the instances that need them. */
+const local = ref<InstalledVersion[]>([]);
+const localOpen = ref(false);
+const localBusy = ref<string | null>(null);
+const localTotal = computed(() => local.value.reduce((sum, version) => sum + version.bytes, 0));
+const unusedLocal = computed(() => local.value.filter((version) => !version.instances.length));
+
+async function loadLocal() {
+  try {
+    local.value = await api.installedVersions();
+  } catch {
+    local.value = [];
+  }
+}
+
+function toggleLocal() {
+  localOpen.value = !localOpen.value;
+  if (localOpen.value) void loadLocal();
+}
+
+async function removeVersion(version: InstalledVersion) {
+  if (!window.confirm(t("install.local.deleteConfirm", { id: version.id }))) return;
+  localBusy.value = version.id;
+  try {
+    await api.deleteVersion(version.id);
+    await loadLocal();
+    emit("installed");
+  } catch (cause) {
+    loadError.value = String(cause);
+  } finally {
+    localBusy.value = null;
+  }
+}
+
+async function removeUnused() {
+  const unused = unusedLocal.value;
+  if (!unused.length) return;
+  if (!window.confirm(t("install.local.cleanupConfirm", { count: unused.length }))) return;
+  localBusy.value = "*";
+  for (const version of unused) {
+    try {
+      await api.deleteVersion(version.id);
+    } catch {
+      // A version that turned out to be in use stays; the list shows why.
+    }
+  }
+  await loadLocal();
+  localBusy.value = null;
+  emit("installed");
+}
 
 const selected = ref<string | null>(null);
 const instanceName = ref("");
@@ -185,6 +238,7 @@ async function start() {
 
 onMounted(async () => {
   await load();
+  void loadLocal();
   try {
     unlisteners.push(
       await events.onInstallStart((payload) => {
@@ -205,6 +259,11 @@ onMounted(async () => {
 });
 
 onUnmounted(() => unlisteners.forEach((unlisten) => unlisten()));
+
+watch(() => props.installed, () => void loadLocal());
+watch(installing, (now, before) => {
+  if (before && !now) void loadLocal();
+});
 </script>
 
 <template>
@@ -236,6 +295,47 @@ onUnmounted(() => unlisteners.forEach((unlisten) => unlisten()));
       </div>
 
       <p v-if="loadError" class="error">{{ loadError }}</p>
+
+      <section class="local">
+        <button class="local-head" @click="toggleLocal">
+          <Icon name="cube" :size="13" />
+          <span class="local-title">{{ t("install.local.title") }}</span>
+          <span class="count">{{ local.length }}</span>
+          <span class="local-total mono">{{ formatBytes(localTotal) }}</span>
+          <Icon name="chevron" :size="14" class="local-chev" :class="{ open: localOpen }" />
+        </button>
+        <div v-if="localOpen" class="local-body">
+          <p v-if="!local.length" class="empty-note">{{ t("install.local.empty") }}</p>
+          <div v-for="version in local" :key="version.id" class="local-row">
+            <span class="mono local-id">{{ version.id }}</span>
+            <span class="mono local-bytes">{{ formatBytes(version.bytes) }}</span>
+            <span class="local-use" :class="{ unused: !version.instances.length }">
+              {{ version.instances.length
+                ? t("install.local.usedBy", { names: version.instances.join(", ") })
+                : t("install.local.unused") }}
+            </span>
+            <button
+              class="icon danger"
+              :disabled="version.instances.length > 0 || localBusy !== null"
+              :title="version.instances.length
+                ? t('install.local.inUse', { names: version.instances.join(', ') })
+                : t('install.local.delete')"
+              @click="removeVersion(version)"
+            >
+              <Icon name="trash" :size="14" />
+            </button>
+          </div>
+          <button
+            v-if="unusedLocal.length"
+            class="ghost local-clean"
+            :disabled="localBusy !== null"
+            @click="removeUnused"
+          >
+            <Icon name="trash" :size="13" />
+            {{ t("install.local.cleanup", { count: unusedLocal.length }) }}
+          </button>
+        </div>
+      </section>
 
       <div class="rows scroll">
         <template v-if="loading && !versions.length">
@@ -471,7 +571,7 @@ onUnmounted(() => unlisteners.forEach((unlisten) => unlisten()));
 }
 
 .count {
-  margin-left: auto;
+  margin-inline-start: auto;
   font-size: 11.5px;
   color: var(--muted);
   background: var(--surface-4);
@@ -487,6 +587,97 @@ onUnmounted(() => unlisteners.forEach((unlisten) => unlisten()));
   background: var(--row-bg);
   overflow-y: auto;
   overscroll-behavior: contain;
+}
+
+.local {
+  flex: none;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface-1);
+  overflow: hidden;
+}
+
+.local-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 9px 14px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--text);
+  text-align: left;
+}
+
+.local-head:hover {
+  background: var(--surface-3);
+}
+
+.local-title {
+  font-size: 12.5px;
+  font-weight: 550;
+}
+
+.local-total {
+  font-size: 11px;
+  color: var(--muted-2);
+}
+
+.local-chev {
+  color: var(--muted-2);
+  transition: transform 140ms ease;
+}
+
+.local-chev.open {
+  transform: rotate(90deg);
+}
+
+.local-body {
+  border-top: 1px solid var(--surface-3);
+  max-height: 220px;
+  overflow-y: auto;
+}
+
+.local-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 80px minmax(0, 160px) 30px;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 14px;
+  font-size: 12px;
+  border-bottom: 1px solid var(--surface-2);
+}
+
+.local-id {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.local-bytes {
+  color: var(--muted-2);
+  text-align: right;
+}
+
+.local-use {
+  font-size: 11px;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.local-use.unused {
+  color: var(--warning);
+}
+
+.local-clean {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin: 8px 14px 10px;
+  font-size: 11.5px;
 }
 
 .row {
@@ -563,8 +754,7 @@ onUnmounted(() => unlisteners.forEach((unlisten) => unlisten()));
   color: var(--muted-2);
   border-color: transparent;
   background: transparent;
-  padding-left: 0;
-  padding-right: 0;
+  padding-inline: 0;
 }
 
 .row:hover .chev {
@@ -708,7 +898,7 @@ onUnmounted(() => unlisteners.forEach((unlisten) => unlisten()));
 .knob {
   position: absolute;
   top: 3px;
-  left: 3px;
+  inset-inline-start: 3px;
   width: 14px;
   height: 14px;
   border-radius: 50%;

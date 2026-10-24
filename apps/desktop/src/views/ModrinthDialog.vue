@@ -390,7 +390,7 @@ header {
 }
 
 header .icon {
-  margin-left: auto;
+  margin-inline-start: auto;
 }
 
 .sources {
@@ -590,6 +590,6 @@ footer {
 }
 
 footer .ghost {
-  margin-left: auto;
+  margin-inline-start: auto;
 }
 </style>

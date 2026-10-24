@@ -564,7 +564,7 @@ const rest = computed(() => visible.value.filter((instance) => instance !== feat
 }
 
 .section-head .small {
-  margin-left: auto;
+  margin-inline-start: auto;
   font-size: 12px;
   padding: 6px 12px;
 }

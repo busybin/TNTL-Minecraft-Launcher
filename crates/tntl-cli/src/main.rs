@@ -176,9 +176,23 @@ enum Command {
         /// Delete without asking.
         #[arg(long)]
         yes: bool,
+        /// Also delete version files that no other instance uses.
+        #[arg(long)]
+        cleanup: bool,
     },
     /// List instances.
     List,
+    /// List versions installed on this machine, or delete them.
+    Installed {
+        /// Delete one version that no instance uses.
+        #[arg(long, value_name = "ID")]
+        delete: Option<String>,
+        /// Delete every installed version no instance uses.
+        #[arg(long)]
+        cleanup: bool,
+        #[arg(long)]
+        json: bool,
+    },
     /// Print the launch plan of an instance.
     Plan {
         instance: String,
@@ -549,7 +563,8 @@ fn run(cli: Cli) -> Result<i32> {
         Command::Loader { instance, action } => cmd_loader(&launcher, &instance, action),
         Command::Import { path, name, version } => cmd_import(&launcher, &path, name, version),
         Command::Rename { instance, name } => cmd_rename(&launcher, &instance, &name),
-        Command::Delete { instance, yes } => cmd_delete(&launcher, &instance, yes),
+        Command::Delete { instance, yes, cleanup } => cmd_delete(&launcher, &instance, yes, cleanup),
+        Command::Installed { delete, cleanup, json } => cmd_installed(&launcher, delete.as_deref(), cleanup, json),
         Command::List => cmd_list(&launcher),
         Command::Plan { instance, json } => cmd_plan(&launcher, &instance, json),
         Command::Launch {
@@ -1180,13 +1195,54 @@ fn cmd_rename(launcher: &Launcher, old: &str, new: &str) -> Result<i32> {
     Ok(0)
 }
 
-fn cmd_delete(launcher: &Launcher, name: &str, yes: bool) -> Result<i32> {
+fn cmd_delete(launcher: &Launcher, name: &str, yes: bool, cleanup: bool) -> Result<i32> {
     if !yes && !confirm(&format!("delete instance {name} and its game directory?"))? {
         println!("cancelled");
         return Ok(0);
     }
-    launcher.delete_instance(name)?;
+    let removed = launcher.delete_instance_with_cleanup(name, cleanup)?;
     println!("deleted {name}");
+    for id in removed {
+        println!("removed unused version {id}");
+    }
+    Ok(0)
+}
+
+fn cmd_installed(launcher: &Launcher, delete: Option<&str>, cleanup: bool, json: bool) -> Result<i32> {
+    if let Some(id) = delete {
+        launcher.delete_version(id)?;
+        println!("deleted version {id}");
+        return Ok(0);
+    }
+    if cleanup {
+        let (removed, bytes) = launcher.delete_unused_versions()?;
+        if removed.is_empty() {
+            println!("no unused versions");
+        } else {
+            println!("removed {} version(s), {} freed", removed.len(), human_bytes(bytes));
+            for id in removed {
+                println!("  {id}");
+            }
+        }
+        return Ok(0);
+    }
+    let versions = launcher.installed_version_details();
+    if json {
+        println!("{}", serde_json::to_string_pretty(&versions)?);
+        return Ok(0);
+    }
+    if versions.is_empty() {
+        println!("no versions installed in {}", launcher.versions_dir().display());
+        return Ok(0);
+    }
+    for version in versions {
+        let users = if version.instances.is_empty() {
+            "unused".to_string()
+        } else {
+            format!("used by {}", version.instances.join(", "))
+        };
+        println!("{:<28} {:>9}  {users}", version.id, human_bytes(version.bytes));
+    }
     Ok(0)
 }
 

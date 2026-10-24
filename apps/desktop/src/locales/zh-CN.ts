@@ -15,6 +15,8 @@ const zh: Record<string, string> = {
   "app.noLog": "（还没有日志）",
   "app.deleteConfirm": "删除实例「{name}」及其游戏目录？",
   "app.deleted": "已删除 {name}",
+  "app.deleteCleanupConfirm": "同时删除只有「{name}」用到的游戏文件吗？其它实例仍需要的版本会保留。",
+  "app.deletedWithVersions": "已删除 {name} 和 {count} 个版本目录",
   "app.saved": "实例已保存",
   "app.imported": "已导入 {name}",
   "app.modpackInstalled": "已安装整合包 {name}",
@@ -184,6 +186,16 @@ const zh: Record<string, string> = {
   "install.pickBuild": "请先选择一个 {loader} 版本。",
   "install.loaderNoBuild": "{loader} 没有适用于 {game} 的版本。",
   "install.loaderUnsupported": "{loader} 不支持 {game}：它只覆盖 1.3.2–1.13.2。",
+
+  "install.local.title": "本机已安装的版本",
+  "install.local.empty": "还没有安装任何版本。",
+  "install.local.usedBy": "被 {names} 使用",
+  "install.local.unused": "没有实例使用",
+  "install.local.inUse": "仍被 {names} 使用",
+  "install.local.delete": "删除版本文件",
+  "install.local.deleteConfirm": "删除 {id} 的版本文件？游戏可以重新下载，但正在使用它的实例必须先删掉。",
+  "install.local.cleanup": "清理 {count} 个没被使用的版本",
+  "install.local.cleanupConfirm": "删除 {count} 个没被使用的版本的版本文件？共享库和资源会保留。",
 
   "editor.saving": "保存中…",
   "editor.save": "保存修改",
@@ -514,6 +526,7 @@ const zh: Record<string, string> = {
   "skin.wide": "粗手臂",
   "skin.slim": "细手臂",
   "skin.applyOffline": "在游戏里使用这个皮肤",
+  "skin.none": "没有皮肤",
   "skin.applyOfflineHint": "离线皮肤没有 Mojang 签名，启动器会用一个资源包把它盖到默认皮肤上；只在单人游戏/本地世界有效。",
   "skin.cape": "披风",
   "skin.noCape": "不戴",
@@ -549,6 +562,13 @@ const zh: Record<string, string> = {
   "editor.depsUnresolved": "Modrinth 上找不到完全对应的：{list}",
   "language.en": "English",
   "language.zh-CN": "简体中文",
+  "language.es": "Español",
+  "language.fr": "Français",
+  "language.ar": "العربية",
+  "language.pt": "Português",
+  "language.ru": "Русский",
+  "language.ja": "日本語",
+  "language.system": "跟随系统",
 };
 
 export default zh;

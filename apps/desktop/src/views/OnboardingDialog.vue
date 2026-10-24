@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ref } from "vue";
 import { api, type LauncherSettings } from "../api";
-import { LOCALES, locale, setLocale, t } from "../i18n";
+import { languageChoices, choice, setLocale, t } from "../i18n";
 import Icon from "../components/Icon.vue";
 
 const props = defineProps<{ settings: LauncherSettings }>();
@@ -48,12 +48,12 @@ async function finish(action: "close" | "install" | "importMc") {
         <span>{{ t("onboarding.language") }}</span>
         <div class="segmented">
           <button
-            v-for="entry in LOCALES"
+            v-for="entry in languageChoices"
             :key="entry"
-            :class="{ active: locale === entry }"
+            :class="{ active: choice === entry }"
             @click="setLocale(entry)"
           >
-            {{ t(`language.${entry}`) }}
+            {{ entry === "system" ? t("language.system") : t(`language.${entry}`) }}
           </button>
         </div>
       </label>

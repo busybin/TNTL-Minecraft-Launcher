@@ -2281,7 +2281,7 @@ async function save() {
 }
 
 .side-item .count {
-  margin-left: auto;
+  margin-inline-start: auto;
   font-size: 10px;
   color: var(--muted-2);
 }
@@ -2365,7 +2365,7 @@ label {
 label small {
   color: var(--muted-2);
   font-size: 10.5px;
-  margin-left: 4px;
+  margin-inline-start: 4px;
 }
 
 textarea {
@@ -2398,7 +2398,7 @@ textarea {
 }
 
 .count {
-  margin-left: 6px;
+  margin-inline-start: 6px;
   font-size: 10.5px;
   color: var(--muted-2);
 }
@@ -2410,7 +2410,7 @@ textarea {
 }
 
 .group-head h3 {
-  margin-right: auto;
+  margin-inline-end: auto;
 }
 
 .group-head .ghost {
@@ -2452,7 +2452,7 @@ textarea {
 }
 
 .updates li .ghost {
-  margin-left: auto;
+  margin-inline-start: auto;
   padding: 4px 10px;
   font-size: 11px;
 }
@@ -2547,7 +2547,7 @@ textarea {
 }
 
 .toggle {
-  margin-left: auto;
+  margin-inline-start: auto;
   flex: none;
   border: 1px solid var(--border);
   background: var(--surface-3);
@@ -2626,7 +2626,7 @@ textarea {
 }
 
 .presets .hint {
-  margin-right: 4px;
+  margin-inline-end: 4px;
 }
 
 .server-fields {

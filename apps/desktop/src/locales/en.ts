@@ -15,6 +15,8 @@ const en: Record<string, string> = {
   "app.noLog": "(no log yet)",
   "app.deleteConfirm": "Delete instance \"{name}\" and its game directory?",
   "app.deleted": "Deleted {name}",
+  "app.deleteCleanupConfirm": "Also delete the game files that only \"{name}\" used? Versions still needed by other instances stay.",
+  "app.deletedWithVersions": "Deleted {name} and {count} version folder(s)",
   "app.saved": "Instance saved",
   "app.imported": "Imported {name}",
   "app.modpackInstalled": "Installed modpack {name}",
@@ -184,6 +186,16 @@ const en: Record<string, string> = {
   "install.pickBuild": "Pick a {loader} build first.",
   "install.loaderNoBuild": "{loader} has no build for {game}.",
   "install.loaderUnsupported": "{loader} does not support {game}: it only covers 1.3.2–1.13.2.",
+
+  "install.local.title": "Installed on this machine",
+  "install.local.empty": "No versions installed yet.",
+  "install.local.usedBy": "Used by {names}",
+  "install.local.unused": "Unused",
+  "install.local.inUse": "Still used by {names}",
+  "install.local.delete": "Delete version files",
+  "install.local.deleteConfirm": "Delete the version files of {id}? The game can re-download them, but any instances using it must be removed first.",
+  "install.local.cleanup": "Remove {count} unused version(s)",
+  "install.local.cleanupConfirm": "Delete the version files of {count} unused version(s)? Shared libraries and assets stay.",
 
   "editor.saving": "Saving…",
   "editor.save": "Save changes",
@@ -514,6 +526,7 @@ const en: Record<string, string> = {
   "skin.wide": "Wide",
   "skin.slim": "Slim",
   "skin.applyOffline": "Use this skin in game",
+  "skin.none": "No skin",
   "skin.applyOfflineHint": "Offline skins have no Mojang signature, so the launcher paints this one over the default skins with a resource pack. Single-player only.",
   "skin.cape": "Cape",
   "skin.noCape": "None",
@@ -549,6 +562,13 @@ const en: Record<string, string> = {
   "editor.depsUnresolved": "Modrinth has no exact match for: {list}",
   "language.en": "English",
   "language.zh-CN": "简体中文",
+  "language.es": "Español",
+  "language.fr": "Français",
+  "language.ar": "العربية",
+  "language.pt": "Português",
+  "language.ru": "Русский",
+  "language.ja": "日本語",
+  "language.system": "Follow system",
 };
 
 export default en;

@@ -14,7 +14,7 @@ import {
 } from "../api";
 import Icon from "../components/Icon.vue";
 import TransferBar from "../components/TransferBar.vue";
-import { LOCALES, locale, setLocale, t } from "../i18n";
+import { languageChoices, choice, setLocale, t } from "../i18n";
 import { useTransfer } from "../progress";
 
 const props = defineProps<{
@@ -236,12 +236,12 @@ async function copyRoot() {
 
       <div class="segmented">
         <button
-          v-for="entry in LOCALES"
+          v-for="entry in languageChoices"
           :key="entry"
-          :class="{ active: locale === entry }"
+          :class="{ active: choice === entry }"
           @click="setLocale(entry)"
         >
-          {{ t(`language.${entry}`) }}
+          {{ entry === "system" ? t("language.system") : t(`language.${entry}`) }}
         </button>
       </div>
     </section>
@@ -699,7 +699,7 @@ code {
 .vendor {
   font-size: 10.5px;
   color: var(--muted-2);
-  margin-left: auto;
+  margin-inline-start: auto;
 }
 
 .download {

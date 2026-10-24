@@ -244,10 +244,15 @@ function closeDetail() {
 
 async function remove(name: string) {
   if (!window.confirm(t("app.deleteConfirm", { name }))) return;
+  const cleanup = window.confirm(t("app.deleteCleanupConfirm", { name }));
   try {
-    await api.deleteInstance(name);
+    const removed = await api.deleteInstance(name, cleanup);
     if (detailInstance.value === name) detailInstance.value = null;
-    notify(t("app.deleted", { name }));
+    notify(
+      removed.length
+        ? t("app.deletedWithVersions", { name, count: removed.length })
+        : t("app.deleted", { name }),
+    );
     await refresh();
   } catch (cause) {
     error.value = String(cause);
@@ -684,7 +689,7 @@ onUnmounted(() => {
   align-items: center;
   gap: 18px;
   padding: 18px 0 16px;
-  border-right: 1px solid var(--border);
+  border-inline-end: 1px solid var(--border);
   background: var(--rail-bg);
   backdrop-filter: blur(16px);
 }

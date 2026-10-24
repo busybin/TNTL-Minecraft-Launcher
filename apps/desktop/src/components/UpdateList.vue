@@ -49,7 +49,7 @@ defineEmits<{ apply: [files: string[]] }>();
 }
 
 .updates-head .primary.small {
-  margin-left: auto;
+  margin-inline-start: auto;
   padding: 4px 12px;
   font-size: 11px;
 }
@@ -70,7 +70,7 @@ li {
 }
 
 li .ghost {
-  margin-left: auto;
+  margin-inline-start: auto;
   padding: 4px 10px;
   font-size: 11px;
 }
