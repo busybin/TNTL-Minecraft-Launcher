@@ -398,10 +398,13 @@ impl<'a> Modrinth<'a> {
         Ok(versions)
     }
 
-    /// Game builds Modrinth tags a project with, newest first.
+    /// Release game builds Modrinth tags projects with, newest first. Snapshots
+    /// and pre-releases are excluded: they only clutter a version picker.
     pub fn game_versions(&self) -> Result<Vec<GameVersionTag>, ModrinthError> {
         let url = format!("{}/tag/game_version", endpoints::MODRINTH_API);
-        self.get_json(&url)
+        let mut tags: Vec<GameVersionTag> = self.get_json(&url)?;
+        tags.retain(|tag| tag.version_type == "release");
+        Ok(tags)
     }
 
     pub fn version(&self, id: &str) -> Result<Version, ModrinthError> {
@@ -527,14 +530,17 @@ impl<'a> Modrinth<'a> {
             let Some(version) = latest.get(&sha1) else {
                 continue;
             };
-            // Do not move a release install onto a beta/alpha. Only ask for the
-            // current channel when the candidate actually is a prerelease.
-            if version.version_type != "release"
-                && self
-                    .version_by_hash(&sha1)?
-                    .is_none_or(|current| current.version_type == "release")
-            {
-                continue;
+            // `/version_files/update` returns the newest build matching the
+            // filters, which can be older than the installed file. Compare
+            // channel rank and publish date so an update never downgrades.
+            let current = self.version_by_hash(&sha1)?;
+            if let Some(current) = &current {
+                if channel_rank(&version.version_type) < channel_rank(&current.version_type) {
+                    continue;
+                }
+                if version.date_published < current.date_published {
+                    continue;
+                }
             }
             updates.extend(update_for(local, version, kind));
         }
@@ -579,7 +585,14 @@ impl<'a> Modrinth<'a> {
         let skipped = matches!(outcome, DownloadOutcome::AlreadyValid);
 
         let previous = dir.join(&update.file);
-        if previous != dest && previous.is_file() {
+        // A build that only changes the case of its file name resolves to the
+        // same entry on Windows and macOS; deleting it would remove the file
+        // that was just downloaded.
+        let same_entry = previous
+            .file_name()
+            .zip(dest.file_name())
+            .is_some_and(|(old, new)| old.to_string_lossy().eq_ignore_ascii_case(&new.to_string_lossy()));
+        if previous != dest && !same_entry && previous.is_file() {
             fs::remove_file(&previous).map_err(|source| ModrinthError::Io { path: previous, source })?;
         }
         if !skipped {
@@ -754,6 +767,15 @@ fn replacement_file(update: &ModUpdate) -> String {
         format!("{}.disabled", update.latest_file)
     } else {
         update.latest_file.clone()
+    }
+}
+
+/// Modrinth release channels, most stable first.
+fn channel_rank(version_type: &str) -> u8 {
+    match version_type {
+        "release" => 3,
+        "beta" => 2,
+        _ => 1,
     }
 }
 

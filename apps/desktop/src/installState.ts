@@ -49,6 +49,11 @@ export async function startInstallListeners() {
       events.onInstallFailed((error) => {
         installState.installing.value = false;
         installState.installError.value = error;
+        // Otherwise the bar keeps showing the last stage and a frozen speed
+        // next to the error.
+        installState.progress.value = 0;
+        installState.stage.value = null;
+        transfer.reset();
       }),
   ]) {
     try {

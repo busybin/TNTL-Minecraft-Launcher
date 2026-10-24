@@ -438,6 +438,8 @@ export interface ServerEntry {
 }
 
 export interface DiskEntry {
+  /** Translation key suffix: `settings.disk.<key>`. */
+  key: string;
   label: string;
   path: string;
   bytes: number;
@@ -466,7 +468,8 @@ export interface WorldInfo {
   version: string | null;
   game_mode: string | null;
   hardcore: boolean;
-  seed: number | null;
+  /** String: 64-bit seeds do not survive a JSON number. */
+  seed: string | null;
   last_played_ms: number | null;
   size: number;
 }
@@ -599,6 +602,8 @@ export const api = {
   instanceIcon: (name: string) => invoke<ArrayBuffer>("instance_icon", { name }),
   exportArchive: (name: string, path: string) =>
     invoke<ArchiveReport>("export_archive", { name, path }),
+  archiveKind: (path: string) =>
+    invoke<"instance" | "world" | "modpack" | "resource_pack" | "unknown">("archive_kind", { path }),
   importArchive: (path: string, name: string) => invoke<InstanceConfig>("import_archive", { path, name }),
   listCrashReports: (name: string) => invoke<CrashReport[]>("list_crash_reports", { name }),
   readCrashReport: (name: string, file: string) =>

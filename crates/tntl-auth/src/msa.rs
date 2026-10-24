@@ -186,6 +186,9 @@ pub fn request_device_code(client_id: &str) -> Result<DeviceCode, AuthError> {
 
 /// Poll once. `Done` has already walked the Xbox and Minecraft chain.
 pub fn poll_device_code(client_id: &str, device_code: &str) -> Result<DevicePoll, AuthError> {
+    if client_id.trim().is_empty() {
+        return Err(AuthError::MissingClientId);
+    }
     let response = client()?
         .post(TOKEN_URL)
         .header(reqwest::header::CONTENT_TYPE, "application/x-www-form-urlencoded")
@@ -388,6 +391,11 @@ pub fn fetch_profile(token: &str) -> Result<MsaProfile, AuthError> {
         return Err(AuthError::Api(
             "this Microsoft account does not own Minecraft: Java Edition".to_string(),
         ));
+    }
+    if status.as_u16() == 401 {
+        // The stored token is dead even though it has not expired: a clock
+        // that moved, or a session revoked elsewhere. Callers refresh and retry.
+        return Err(AuthError::Unauthorized);
     }
     if !status.is_success() {
         return Err(describe_failure("profile request", status.as_u16(), &body));

@@ -326,10 +326,11 @@ impl<'a> CurseForge<'a> {
     /// Files of a project that match the filter, newest first.
     pub fn files(&self, project: u64, filter: &Filter) -> Result<Vec<File>, CurseForgeError> {
         // The endpoint caps pageSize at 50; walk the pages so an older release
-        // is still found behind a wall of betas.
+        // is still found behind a wall of betas. The page cap only guards
+        // against a server that never reaches its own total.
         let mut data = Vec::new();
         let mut index = 0u32;
-        for _ in 0..20 {
+        for _ in 0..200 {
             let page: Paged<File> = self.get_json(&files_url(project, filter, index))?;
             let received = page.data.len() as u32;
             let total = page.pagination.total_count;
@@ -369,26 +370,30 @@ impl<'a> CurseForge<'a> {
             file.mod_id,
             file.id
         );
-        match self.get_json::<Envelope<Option<String>>>(&url) {
-            Ok(envelope) => {
-                envelope
-                    .data
-                    .filter(|url| !url.trim().is_empty())
-                    .ok_or_else(|| CurseForgeError::Unavailable {
-                        name: self.project_name(file.mod_id),
-                        file: file.file_name.clone(),
-                    })
-            }
+        let body = match self.http.get_bytes_with(&url, 8 * 1024 * 1024, &self.headers()) {
+            Ok(body) => body,
             // CurseForge answers 403 here for files whose author disabled
             // third-party downloads; that is not a bad API key.
-            Err(CurseForgeError::Source(SourceError::Status { status: 403 | 404, .. })) => {
-                Err(CurseForgeError::Unavailable {
+            Err(SourceError::Status { status: 403 | 404, .. }) => {
+                return Err(CurseForgeError::Unavailable {
                     name: self.project_name(file.mod_id),
                     file: file.file_name.clone(),
-                })
+                });
             }
-            Err(error) => Err(error),
-        }
+            Err(error) => return Err(error.into()),
+        };
+        let envelope: Envelope<Option<String>> =
+            serde_json::from_slice(&body).map_err(|source| CurseForgeError::Json {
+                url: url.clone(),
+                source,
+            })?;
+        envelope
+            .data
+            .filter(|url| !url.trim().is_empty())
+            .ok_or_else(|| CurseForgeError::Unavailable {
+                name: self.project_name(file.mod_id),
+                file: file.file_name.clone(),
+            })
     }
 
     fn project_name(&self, project: u64) -> String {
@@ -443,9 +448,9 @@ impl<'a> CurseForge<'a> {
                 .find(|file| file.release_type == 1)
                 .or_else(|| files.first())
                 .ok_or_else(|| CurseForgeError::Invalid(format!("{title} has no build for {}", describe(filter))))?;
-            if !accepts(kind, &file.file_name) {
+            if !accepts(kind, &file.file_name) || !valid_file_name(&file.file_name) {
                 return Err(CurseForgeError::Invalid(format!(
-                    "{title} published {}, which is not a {} file",
+                    "{title} published {}, which is not a usable {} file",
                     file.file_name,
                     kind.key()
                 )));
@@ -525,8 +530,13 @@ impl<'a> CurseForge<'a> {
         let mut names: HashMap<u64, String> = HashMap::new();
         let mut updates = Vec::new();
         for (local, entry) in entries {
-            let Ok(files) = self.files(entry.project_id, filter) else {
-                continue;
+            let files = match self.files(entry.project_id, filter) {
+                Ok(files) => files,
+                // A project or build that disappeared is not worth failing the
+                // whole check; a bad key or a network error is.
+                Err(CurseForgeError::Invalid(_)) | Err(CurseForgeError::Unavailable { .. }) => continue,
+                Err(CurseForgeError::Source(SourceError::Status { status: 404, .. })) => continue,
+                Err(error) => return Err(error),
             };
             let Some(file) = files
                 .iter()
@@ -537,6 +547,9 @@ impl<'a> CurseForge<'a> {
             let Ok(url) = self.download_url(file) else {
                 continue;
             };
+            if !valid_file_name(&file.file_name) {
+                continue;
+            }
             let title = self
                 .title(entry.project_id, &mut names)
                 .unwrap_or_else(|_| entry.project_id.to_string());
@@ -688,6 +701,16 @@ fn accepts(kind: ProjectKind, filename: &str) -> bool {
         ProjectKind::Mod => lower.ends_with(".jar"),
         ProjectKind::ResourcePack | ProjectKind::Shader => lower.ends_with(".zip") || lower.ends_with(".jar"),
     }
+}
+
+/// The API returns author-controlled file names; only a bare file name may be
+/// joined to a content directory.
+fn valid_file_name(filename: &str) -> bool {
+    !filename.is_empty()
+        && !filename.contains(['/', '\\', ':'])
+        && filename != ".."
+        && filename != "."
+        && !filename.chars().any(char::is_control)
 }
 
 fn display_version(file: &File) -> String {

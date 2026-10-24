@@ -483,13 +483,19 @@ function onPointerMove(event: PointerEvent) {
 }
 
 async function refreshTextures() {
+  // Decoding is async: a slower request for an older texture must not
+  // overwrite the result of a newer one.
   if (props.skin !== skinUrl) {
-    skinUrl = props.skin;
-    skinTexture.value = await load(props.skin);
+    const requested = props.skin;
+    skinUrl = requested;
+    const texture = await load(requested);
+    if (skinUrl === requested) skinTexture.value = texture;
   }
   if (props.cape !== capeUrl) {
-    capeUrl = props.cape ?? null;
-    capeTexture.value = await load(props.cape ?? null);
+    const requested = props.cape ?? null;
+    capeUrl = requested;
+    const texture = await load(requested);
+    if (capeUrl === requested) capeTexture.value = texture;
   }
   fitCache = null;
   buildModel();

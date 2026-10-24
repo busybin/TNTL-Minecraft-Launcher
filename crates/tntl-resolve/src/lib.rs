@@ -434,15 +434,18 @@ pub fn plan(input: &ResolveInput) -> Result<LaunchPlan, ResolveError> {
     let mut client_download: Option<(String, tntl_model::Artifact)> = None;
     for version in &input.chain {
         let path = input.roots.client_jar(&version.id);
-        if path.exists() {
+        let download = version
+            .downloads
+            .as_ref()
+            .and_then(|downloads| downloads.client.clone());
+        let sha1 = download.as_ref().and_then(|download| download.sha1.clone());
+        let size = download.as_ref().and_then(|download| download.size);
+        if planner.probe(&path, sha1.as_deref(), size) {
             client_jar = Some(path);
             break;
         }
         if client_download.is_none()
-            && let Some(download) = version
-                .downloads
-                .as_ref()
-                .and_then(|downloads| downloads.client.clone())
+            && let Some(download) = download
         {
             client_download = Some((version.id.clone(), download));
         }
@@ -584,18 +587,17 @@ pub fn plan(input: &ResolveInput) -> Result<LaunchPlan, ResolveError> {
     );
     let assets_root = virtual_assets.clone().unwrap_or_else(|| input.roots.assets_dir());
 
-    let mut game_args = if planner.merged.legacy_args.is_some() {
-        planner
-            .merged
-            .legacy_args
-            .as_deref()
-            .unwrap_or_default()
-            .split_whitespace()
-            .map(ToString::to_string)
-            .collect::<Vec<_>>()
-    } else {
-        planner.merged.game_args.clone()
-    };
+    // A legacy parent can contribute `minecraftArguments` while a child adds
+    // modern `arguments.game`; using the legacy string alone would drop the
+    // child's flags. Prefer the structured list and append what it lacks.
+    let mut game_args = planner.merged.game_args.clone();
+    if let Some(legacy) = planner.merged.legacy_args.as_deref() {
+        for token in legacy.split_whitespace() {
+            if !game_args.iter().any(|existing| existing == token) {
+                game_args.push(token.to_string());
+            }
+        }
+    }
     for arg in &mut game_args {
         let value = expand_placeholders(arg, &|key| {
             lookup_variable(

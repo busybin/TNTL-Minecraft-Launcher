@@ -106,15 +106,21 @@ const shortRoot = computed(() => {
   return value.length > 34 ? `…${value.slice(-33)}` : value;
 });
 
+let refreshToken = 0;
+
 async function refresh() {
+  const token = ++refreshToken;
   try {
     const data = await api.bootstrap();
+    if (token !== refreshToken) return;
     bootstrap.value = data;
     instances.value = data.instances;
-    running.value = await api.runningInstance();
+    const current = await api.runningInstance();
+    if (token !== refreshToken) return;
+    running.value = current;
     error.value = null;
   } catch (cause) {
-    error.value = String(cause);
+    if (token === refreshToken) error.value = String(cause);
   }
 }
 
@@ -364,10 +370,12 @@ async function loadBackground(path: string | null) {
 
 watch(
   settings,
-  (next) => {
+  (next, previous) => {
     applyTheme(next.theme);
     followSystemTheme();
-    void loadBackground(next.background);
+    // Every settings save emits the whole object; re-reading a 20 MB wallpaper
+    // for a theme click is not free.
+    if (next.background !== previous?.background) void loadBackground(next.background);
   },
   { deep: true },
 );
@@ -391,17 +399,39 @@ async function onDrop(paths: string[]) {
     return;
   }
   if (!lower.endsWith(".jar") && !lower.endsWith(".zip")) return;
-  if (!detailInstance.value) {
-    notify(t("app.dropNeedInstance"));
-    return;
-  }
+  const name = file.split(/[\\/]/).pop() ?? file;
   try {
     if (lower.endsWith(".jar")) {
+      if (!detailInstance.value) {
+        notify(t("app.dropNeedInstance"));
+        return;
+      }
       await api.addLocalMod(detailInstance.value, file);
-      notify(t("app.droppedMod", { file: file.split(/[\\/]/).pop() ?? file }));
-    } else {
+      notify(t("app.droppedMod", { file: name }));
+      reloadTick.value += 1;
+      return;
+    }
+    // A zip can be a resource pack, a world, a pack or an instance archive;
+    // guessing "resource pack" used to install world backups into shaderpacks.
+    const kind = await api.archiveKind(file);
+    if (kind === "modpack") {
+      modpackPath.value = file;
+      modpackOpen.value = true;
+      return;
+    }
+    if (!detailInstance.value) {
+      notify(t("app.dropNeedInstance"));
+      return;
+    }
+    if (kind === "resource_pack") {
       await api.addLocalContent(detailInstance.value, "resourcepack", file);
-      notify(t("app.droppedContent", { file: file.split(/[\\/]/).pop() ?? file }));
+      notify(t("app.droppedContent", { file: name }));
+    } else if (kind === "world") {
+      const world = await api.importWorld(detailInstance.value, file);
+      notify(t("app.droppedWorld", { name: world.name }));
+    } else {
+      notify(t("app.dropUnknown", { file: name }));
+      return;
     }
     reloadTick.value += 1;
   } catch (cause) {
@@ -573,9 +603,9 @@ onUnmounted(() => {
       :title="consoleTitle"
       :instance="consoleInstance"
       :lines="consoleLines"
-      :exit="consoleExit"
+      :exit="consoleExit && consoleExit.instance === consoleInstance ? consoleExit : null"
       :loading="logLoading"
-      :running="running !== null"
+      :running="consoleInstance !== null && running === consoleInstance"
       @close="consoleOpen = false"
       @stop="stop"
     />

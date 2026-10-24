@@ -52,11 +52,20 @@ pub struct WorldInfo {
     /// `survival`, `creative`, `adventure` or `spectator`.
     pub game_mode: Option<String>,
     pub hardcore: bool,
-    /// `RandomSeed` from `level.dat`.
+    /// `RandomSeed` from `level.dat`. Serialised as a string: a JSON number
+    /// would be rounded to 53 bits by every JavaScript client.
+    #[serde(serialize_with = "seed_as_string")]
     pub seed: Option<i64>,
     /// Milliseconds since the epoch, as written by the game.
     pub last_played_ms: Option<i64>,
     pub size: u64,
+}
+
+fn seed_as_string<S: serde::Serializer>(seed: &Option<i64>, serializer: S) -> Result<S::Ok, S::Error> {
+    match seed {
+        Some(seed) => serializer.serialize_str(&seed.to_string()),
+        None => serializer.serialize_none(),
+    }
 }
 
 pub fn saves_dir(game_dir: &Path) -> PathBuf {
@@ -379,9 +388,17 @@ fn copy_dir(from: &Path, to: &Path) -> Result<(), WorldError> {
     for entry in fs::read_dir(from).map_err(|error| io_err(from, error))?.flatten() {
         let path = entry.path();
         let target = to.join(entry.file_name());
-        if path.is_dir() {
+        // Follow no symlinks: a link to an ancestor would recurse forever, and
+        // backups skip them too.
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() {
+            continue;
+        }
+        if meta.is_dir() {
             copy_dir(&path, &target)?;
-        } else if path.is_file() {
+        } else if meta.is_file() {
             fs::copy(&path, &target).map_err(|error| io_err(&target, error))?;
         }
     }
@@ -537,7 +554,8 @@ impl Cursor<'_> {
             return Err("negative NBT string length".to_string());
         }
         let bytes = self.take(len as usize)?;
-        Ok(String::from_utf8_lossy(bytes).to_string())
+        // `level.dat` strings are Java modified UTF-8, not plain UTF-8.
+        Ok(crate::nbt::decode_modified_utf8(bytes).unwrap_or_else(|| String::from_utf8_lossy(bytes).to_string()))
     }
 
     fn payload(&mut self, kind: u8, depth: usize) -> Result<Nbt, String> {
@@ -565,7 +583,9 @@ impl Cursor<'_> {
                 if len < 0 || len as usize > self.bytes.len() {
                     return Err("invalid NBT list length".to_string());
                 }
-                let mut items = Vec::with_capacity(len as usize);
+                // `len` is only bounded by the file size; reserving that many
+                // 32-byte nodes would let a small crafted file ask for gigabytes.
+                let mut items = Vec::with_capacity((len as usize).min(4096));
                 for _ in 0..len {
                     items.push(self.payload(item, depth + 1)?);
                 }

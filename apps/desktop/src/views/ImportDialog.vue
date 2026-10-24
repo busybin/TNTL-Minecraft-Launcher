@@ -90,7 +90,7 @@ async function run() {
         </label>
         <label>
           <span>{{ t("import.version") }} <small>{{ t("import.versionHint") }}</small></span>
-          <input v-model="version" class="mono" spellcheck="false" :placeholder="`${t('import.optional')}, e.g. 1.20.1`" />
+          <input v-model="version" class="mono" spellcheck="false" :placeholder="t('import.versionPlaceholder')" />
         </label>
         <p class="hint">
           <Icon name="info" :size="13" />

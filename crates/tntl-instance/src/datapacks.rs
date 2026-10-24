@@ -201,12 +201,24 @@ pub fn add(game_dir: &Path, world: &str, source: &Path) -> Result<DatapackInfo, 
             index += 1;
         }
     }
+    // Validate before copying: a non-zip file would otherwise land in the
+    // world's datapacks directory and then be reported as a failure.
+    if !source.is_dir() && !name.to_ascii_lowercase().ends_with(".zip") {
+        return Err(DatapackError::Name(name));
+    }
     if source.is_dir() {
         copy_dir(source, &target)?;
     } else {
         fs::copy(source, &target).map_err(|error| io_error(source, error))?;
     }
-    entry_info(&target, true).ok_or(DatapackError::Name(name))
+    entry_info(&target, true).ok_or_else(|| {
+        if target.is_dir() {
+            let _ = fs::remove_dir_all(&target);
+        } else {
+            let _ = fs::remove_file(&target);
+        }
+        DatapackError::Name(name)
+    })
 }
 
 fn copy_dir(source: &Path, target: &Path) -> Result<(), DatapackError> {

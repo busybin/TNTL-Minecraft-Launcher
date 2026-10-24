@@ -113,7 +113,7 @@ fn add_tree(
     zip: &mut zip::ZipWriter<BufWriter<File>>,
     base: &Path,
     prefix: &str,
-    skip_top: Option<&Path>,
+    skip: Option<&Path>,
     options: SimpleFileOptions,
     files: &mut usize,
     bytes: &mut u64,
@@ -131,7 +131,7 @@ fn add_tree(
                 .strip_prefix(base)
                 .map_err(|_| ArchiveError::UnsafeEntry(path.display().to_string()))?;
             if meta.is_dir() {
-                if !skipped(relative) && skip_top != Some(relative) {
+                if !skipped(relative) && skip != Some(path.as_path()) {
                     stack.push(path);
                 }
                 continue;
@@ -148,6 +148,46 @@ fn add_tree(
     Ok(())
 }
 
+/// What a zip holds, so a dropped file can be routed without guessing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ArchiveKind {
+    Instance,
+    World,
+    /// `.mrpack` (Modrinth index).
+    Modpack,
+    ResourcePack,
+    Unknown,
+}
+
+pub fn kind(path: &Path) -> Result<ArchiveKind, ArchiveError> {
+    let file = File::open(path).map_err(|error| io_err(path, error))?;
+    let mut zip = zip::ZipArchive::new(file).map_err(|error| ArchiveError::Zip(error.to_string()))?;
+    let mut names = Vec::with_capacity(zip.len());
+    for index in 0..zip.len() {
+        let entry = zip
+            .by_index(index)
+            .map_err(|error| ArchiveError::Zip(error.to_string()))?;
+        names.push(entry.name().to_string());
+    }
+    let has = |needle: &str| {
+        names
+            .iter()
+            .any(|name| name == needle || name.ends_with(&format!("/{needle}")))
+    };
+    Ok(if has(INSTANCE_FILE) {
+        ArchiveKind::Instance
+    } else if has("modrinth.index.json") {
+        ArchiveKind::Modpack
+    } else if has("level.dat") {
+        ArchiveKind::World
+    } else if has("pack.mcmeta") {
+        ArchiveKind::ResourcePack
+    } else {
+        ArchiveKind::Unknown
+    })
+}
+
 /// Write `instance_dir` as a zip archive at `target`.
 pub fn export(instance_dir: &Path, target: &Path) -> Result<ArchiveReport, ArchiveError> {
     if !instance_dir.join(INSTANCE_FILE).is_file() {
@@ -156,14 +196,13 @@ pub fn export(instance_dir: &Path, target: &Path) -> Result<ArchiveReport, Archi
     let instance = Instance::load(instance_dir).map_err(|error| ArchiveError::Instance(error.to_string()))?;
     let game_dir = instance.game_dir(instance_dir);
     // The game directory is archived as `minecraft/`; if it lives inside the
-    // instance, skip it during the first walk so entries are not duplicated.
-    let embedded = game_dir.strip_prefix(instance_dir).ok().and_then(|relative| {
-        relative.components().next().and_then(|part| match part {
-            Component::Normal(name) => Some(PathBuf::from(name)),
-            _ => None,
-        })
-    });
-    let skip_top = embedded.or_else(|| Some(PathBuf::from(GAME_PREFIX)));
+    // instance, skip exactly that subtree during the first walk (not its first
+    // path component, which would also drop sibling files).
+    let skip = game_dir
+        .strip_prefix(instance_dir)
+        .ok()
+        .filter(|relative| !relative.as_os_str().is_empty())
+        .map(|_| game_dir.as_path());
 
     let temporary = target.with_extension("zip.part");
     let file = File::create(&temporary).map_err(|error| io_err(&temporary, error))?;
@@ -172,15 +211,7 @@ pub fn export(instance_dir: &Path, target: &Path) -> Result<ArchiveReport, Archi
 
     let mut files = 0usize;
     let mut bytes = 0u64;
-    add_tree(
-        &mut zip,
-        instance_dir,
-        "",
-        skip_top.as_deref(),
-        options,
-        &mut files,
-        &mut bytes,
-    )?;
+    add_tree(&mut zip, instance_dir, "", skip, options, &mut files, &mut bytes)?;
     if game_dir != instance_dir && game_dir.is_dir() {
         add_tree(&mut zip, &game_dir, GAME_PREFIX, None, options, &mut files, &mut bytes)?;
     }
@@ -230,7 +261,11 @@ pub fn import(archive: &Path, instances_dir: &Path, name: &str) -> Result<PathBu
     }
     fs::create_dir_all(&target).map_err(|error| io_err(&target, error))?;
 
-    let result = extract(&mut zip, &prefix, &target);
+    // A directory that only contains a broken `instance.json` is invisible in
+    // the library and cannot be deleted from the UI, so validate before
+    // reporting success and drop it on any error.
+    let result = extract(&mut zip, &prefix, &target)
+        .and_then(|()| Instance::load(&target).map_err(|error| ArchiveError::Instance(error.to_string())));
     if let Err(error) = result {
         let _ = fs::remove_dir_all(&target);
         return Err(error);

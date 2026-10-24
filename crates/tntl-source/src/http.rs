@@ -114,6 +114,9 @@ impl Http {
         let builder = reqwest::blocking::Client::builder()
             .user_agent(endpoints::user_agent())
             .connect_timeout(Duration::from_secs(15))
+            // No read timeout exists on the blocking client; a total timeout
+            // keeps a stalled CDN or proxy from hanging an install forever.
+            .timeout(Duration::from_secs(900))
             .dns_resolver(std::sync::Arc::new(PreferIpv4))
             .pool_max_idle_per_host(8);
         let client = crate::network::apply_proxy(builder)?.build()?;
@@ -269,10 +272,13 @@ impl Http {
                 }
                 Err(error) => {
                     let _ = fs::remove_file(&temp);
-                    let retry = matches!(
-                        error,
-                        SourceError::Network(_) | SourceError::Status { .. } | SourceError::Body(_)
-                    );
+                    // A 404 or 403 does not become a 200 on the third try; only
+                    // transient statuses and broken connections are retried.
+                    let retry = match &error {
+                        SourceError::Network(_) | SourceError::Body(_) => true,
+                        SourceError::Status { status, .. } => retryable(*status),
+                        _ => false,
+                    };
                     last_error = Some(error);
                     if !retry {
                         break;
@@ -355,10 +361,13 @@ fn backoff(attempt: u32) -> Duration {
 }
 
 fn temp_path(dest: &Path) -> PathBuf {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
     let mut name = dest
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_else(|| "download".to_string());
-    name.push_str(&format!(".{}.part", std::process::id()));
+    name.push_str(&format!(".{}.{seq}.part", std::process::id()));
     dest.with_file_name(name)
 }

@@ -17,10 +17,15 @@ use tauri::{Emitter, Manager, State};
 struct AppState {
     launcher: Launcher,
     game: Mutex<Option<RunningGame>>,
+    /// One launch at a time: two Play clicks used to spawn two games.
+    launching: std::sync::atomic::AtomicBool,
 }
 
 struct RunningGame {
     name: String,
+    /// Imported instances can share a game directory, so the guard compares
+    /// this instead of the name alone.
+    game_dir: PathBuf,
     handle: GameHandle,
 }
 
@@ -63,27 +68,48 @@ fn state_launcher(state: &State<'_, AppState>) -> Launcher {
 /// The game rewrites instance files on exit, so edits wait until it is gone.
 fn ensure_stopped(state: &State<'_, AppState>, name: &str) -> Result<(), String> {
     let running = state.game.lock().unwrap_or_else(|poison| poison.into_inner());
-    match running.as_ref() {
-        Some(game) if game.name == name => Err(format!("instance {name} is running; close the game before editing it")),
-        _ => Ok(()),
+    let Some(game) = running.as_ref() else {
+        return Ok(());
+    };
+    if game.name == name {
+        return Err(format!("instance {name} is running; close the game before editing it"));
     }
+    let launcher = state_launcher(state);
+    let shared_game_dir = match (launcher.instance_dir(name), launcher.load_instance(name)) {
+        (Ok(dir), Ok(instance)) => instance.game_dir(&dir) == game.game_dir,
+        _ => false,
+    };
+    if shared_game_dir {
+        return Err(format!(
+            "instance {name} shares its game directory with the running instance {}; close the game first",
+            game.name
+        ));
+    }
+    Ok(())
 }
 
 #[tauri::command]
-fn bootstrap(state: State<'_, AppState>) -> Result<Bootstrap, String> {
+async fn bootstrap(state: State<'_, AppState>) -> Result<Bootstrap, String> {
     let launcher = state_launcher(&state);
-    Ok(Bootstrap {
-        root: launcher.root.display().to_string(),
-        instances: launcher.instance_views().map_err(message)?,
-        installed_versions: launcher.installed_versions(),
-        java: launcher.java_list(),
-        accounts: launcher.accounts().map_err(message)?,
+    tauri::async_runtime::spawn_blocking(move || {
+        Ok(Bootstrap {
+            root: launcher.root.display().to_string(),
+            instances: launcher.instance_views().map_err(message)?,
+            installed_versions: launcher.installed_versions(),
+            java: launcher.java_list(),
+            accounts: launcher.accounts().map_err(message)?,
+        })
     })
+    .await
+    .map_err(message)?
 }
 
 #[tauri::command]
-fn list_instances(state: State<'_, AppState>) -> Result<Vec<InstanceView>, String> {
-    state_launcher(&state).instance_views().map_err(message)
+async fn list_instances(state: State<'_, AppState>) -> Result<Vec<InstanceView>, String> {
+    let launcher = state_launcher(&state);
+    tauri::async_runtime::spawn_blocking(move || launcher.instance_views().map_err(message))
+        .await
+        .map_err(message)?
 }
 
 #[tauri::command]
@@ -200,20 +226,36 @@ async fn install_version(
                         bytes: report.bytes,
                     },
                 );
+                Ok(())
             }
             Err(error) => {
-                let _ = app.emit("install-failed", format!("{error:#}"));
+                let message = format!("{error:#}");
+                let _ = app.emit("install-failed", message.clone());
+                // Also fail the promise so the page can offer the matching
+                // Java runtime download instead of a bare banner.
+                Err(message)
             }
         }
     })
     .await
-    .map_err(message)?;
-    Ok(())
+    .map_err(message)?
+}
+
+/// What a zip archive contains: instance, world, modpack, resource pack.
+#[tauri::command]
+async fn archive_kind(path: String) -> Result<tntl_instance::archive::ArchiveKind, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        tntl_instance::archive::kind(std::path::Path::new(&path)).map_err(message)
+    })
+    .await
+    .map_err(message)?
 }
 
 #[tauri::command]
-fn modpack_info(path: String) -> Result<tntl_app::ModpackInfo, String> {
-    tntl_app::modpack_info(std::path::Path::new(&path)).map_err(message)
+async fn modpack_info(path: String) -> Result<tntl_app::ModpackInfo, String> {
+    tauri::async_runtime::spawn_blocking(move || tntl_app::modpack_info(std::path::Path::new(&path)).map_err(message))
+        .await
+        .map_err(message)?
 }
 
 #[derive(Clone, Serialize)]
@@ -385,8 +427,11 @@ fn rename_instance(state: State<'_, AppState>, name: String, new_name: String) -
 }
 
 #[tauri::command]
-fn list_mods(state: State<'_, AppState>, name: String) -> Result<Vec<tntl_instance::mods::ModInfo>, String> {
-    state_launcher(&state).mods(&name).map_err(message)
+async fn list_mods(state: State<'_, AppState>, name: String) -> Result<Vec<tntl_instance::mods::ModInfo>, String> {
+    let launcher = state_launcher(&state);
+    tauri::async_runtime::spawn_blocking(move || launcher.mods(&name).map_err(message))
+        .await
+        .map_err(message)?
 }
 
 #[tauri::command]
@@ -493,9 +538,16 @@ async fn install_missing_deps(
 }
 
 #[tauri::command]
-fn list_content(state: State<'_, AppState>, name: String, kind: String) -> Result<tntl_app::ContentListing, String> {
+async fn list_content(
+    state: State<'_, AppState>,
+    name: String,
+    kind: String,
+) -> Result<tntl_app::ContentListing, String> {
     let kind = tntl_app::ProjectKind::from_key(&kind).ok_or_else(|| format!("unknown project kind {kind}"))?;
-    state_launcher(&state).content(&name, kind).map_err(message)
+    let launcher = state_launcher(&state);
+    tauri::async_runtime::spawn_blocking(move || launcher.content(&name, kind).map_err(message))
+        .await
+        .map_err(message)?
 }
 
 #[tauri::command]
@@ -650,61 +702,91 @@ async fn update_pack(
 }
 
 #[tauri::command]
-fn launch_instance(app: tauri::AppHandle, state: State<'_, AppState>, name: String) -> Result<u32, String> {
-    let mut running = state.game.lock().unwrap_or_else(|poison| poison.into_inner());
-    if let Some(game) = running.as_ref() {
-        return Err(format!("instance {} is already running", game.name));
+async fn launch_instance(app: tauri::AppHandle, state: State<'_, AppState>, name: String) -> Result<u32, String> {
+    {
+        let running = state.game.lock().unwrap_or_else(|poison| poison.into_inner());
+        if let Some(game) = running.as_ref() {
+            return Err(format!("instance {} is already running", game.name));
+        }
+    }
+    if state
+        .launching
+        .swap(true, std::sync::atomic::Ordering::SeqCst)
+    {
+        return Err("another instance is already starting".to_string());
     }
     let launcher = state_launcher(&state);
-    let instance = launcher.load_instance(&name).map_err(message)?;
-    launcher.prepare_skin(&name).map_err(message)?;
-    let plan = launcher
-        .plan_instance(&instance, None, VerifyMode::Exists)
-        .map_err(message)?;
-    if !plan.missing.is_empty() {
-        let java_missing = plan.missing.iter().any(|missing| missing.kind == MissingKind::Java);
-        if java_missing {
-            let layout = instance.layout(&launcher.root);
-            let required = launcher
-                .load_chain(&layout, &instance.version_id)
-                .map(|chain| launcher.required_java(&chain))
-                .unwrap_or(8);
-            return Err(format!(
-                "no usable Java runtime found; this instance needs Java {required}"
-            ));
-        }
-        return Err(format!(
-            "instance {name} is incomplete; install {} again",
-            instance.version_id
-        ));
-    }
-    let log_path = launcher
-        .instance_dir(&name)
-        .map_err(message)?
-        .join("logs")
-        .join(format!("{}.log", timestamp()));
-    let settings = launcher.settings();
-    let mut options = LaunchOptions::new(&log_path);
-    if settings.quit_on_launch {
-        // Nothing reads the pipes once this process is gone, so hand the log
-        // file straight to the game.
-        options.detach_output = true;
-    } else {
-        let sink_app = app.clone();
-        options.line_sink = Some(std::sync::Arc::new(move |line: &str| {
-            let _ = sink_app.emit("game-line", line.to_string());
-        }));
-    }
-    let process = start_game(&plan, &options).map_err(message)?;
+    let prepared = {
+        let app = app.clone();
+        let name = name.clone();
+        let launcher = launcher.clone();
+        tauri::async_runtime::spawn_blocking(move || -> Result<_, String> {
+            let instance = launcher.load_instance(&name).map_err(message)?;
+            launcher.prepare_skin(&name).map_err(message)?;
+            let plan = launcher
+                .plan_instance(&instance, None, VerifyMode::Exists)
+                .map_err(message)?;
+            if !plan.missing.is_empty() {
+                let java_missing = plan.missing.iter().any(|missing| missing.kind == MissingKind::Java);
+                if java_missing {
+                    let layout = instance.layout(&launcher.root);
+                    let required = launcher
+                        .load_chain(&layout, &instance.version_id)
+                        .map(|chain| launcher.required_java(&chain))
+                        .unwrap_or(8);
+                    return Err(format!(
+                        "no usable Java runtime found; this instance needs Java {required}"
+                    ));
+                }
+                return Err(format!(
+                    "instance {name} is incomplete; install {} again",
+                    instance.version_id
+                ));
+            }
+            let log_path = launcher
+                .instance_dir(&name)
+                .map_err(message)?
+                .join("logs")
+                .join(format!("{}.log", timestamp()));
+            let settings = launcher.settings();
+            let mut options = LaunchOptions::new(&log_path);
+            if settings.quit_on_launch {
+                // Nothing reads the pipes once this process is gone, so hand
+                // the log file straight to the game.
+                options.detach_output = true;
+            } else {
+                let sink_app = app.clone();
+                options.line_sink = Some(std::sync::Arc::new(move |line: &str| {
+                    let _ = sink_app.emit("game-line", line.to_string());
+                }));
+            }
+            let process = start_game(&plan, &options).map_err(message)?;
+            launcher.mark_running(&name, process.id()).map_err(message)?;
+            let game_dir = launcher
+                .instance_dir(&name)
+                .map(|dir| instance.game_dir(&dir))
+                .unwrap_or_default();
+            Ok((process, settings.quit_on_launch, game_dir))
+        })
+        .await
+        .map_err(message)
+    };
+    state
+        .launching
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    let (process, quit_on_launch, game_dir) = prepared??;
     let pid = process.id();
     let handle = process.handle();
-    *running = Some(RunningGame {
-        name: name.clone(),
-        handle,
-    });
-    drop(running);
+    {
+        let mut running = state.game.lock().unwrap_or_else(|poison| poison.into_inner());
+        *running = Some(RunningGame {
+            name: name.clone(),
+            game_dir,
+            handle,
+        });
+    }
 
-    if settings.quit_on_launch {
+    if quit_on_launch {
         app.exit(0);
         return Ok(pid);
     }
@@ -735,6 +817,7 @@ fn launch_instance(app: tauri::AppHandle, state: State<'_, AppState>, name: Stri
         };
         if let Some(state) = exit_app.try_state::<AppState>() {
             let launcher = Launcher::from_root(Some(state.launcher.root.clone()));
+            launcher.clear_running(&name);
             let _ = launcher.record_playtime(&name, exit.duration_ms);
             let mut running = state.game.lock().unwrap_or_else(|poison| poison.into_inner());
             if running.as_ref().is_some_and(|game| game.name == name) {
@@ -785,23 +868,32 @@ fn read_instance_log(state: State<'_, AppState>, name: String) -> Result<String,
 }
 
 #[tauri::command]
-fn list_worlds(state: State<'_, AppState>, name: String) -> Result<Vec<tntl_instance::worlds::WorldInfo>, String> {
-    state_launcher(&state).worlds(&name).map_err(message)
+async fn list_worlds(state: State<'_, AppState>, name: String) -> Result<Vec<tntl_instance::worlds::WorldInfo>, String> {
+    let launcher = state_launcher(&state);
+    tauri::async_runtime::spawn_blocking(move || launcher.worlds(&name).map_err(message))
+        .await
+        .map_err(message)?
 }
 
 #[tauri::command]
-fn duplicate_world(
+async fn duplicate_world(
     state: State<'_, AppState>,
     name: String,
     world: String,
 ) -> Result<tntl_instance::worlds::WorldInfo, String> {
     ensure_stopped(&state, &name)?;
-    state_launcher(&state).duplicate_world(&name, &world).map_err(message)
+    let launcher = state_launcher(&state);
+    tauri::async_runtime::spawn_blocking(move || launcher.duplicate_world(&name, &world).map_err(message))
+        .await
+        .map_err(message)?
 }
 
 #[tauri::command]
-fn list_world_backups(state: State<'_, AppState>, name: String) -> Result<Vec<tntl_app::WorldBackup>, String> {
-    state_launcher(&state).world_backups(&name).map_err(message)
+async fn list_world_backups(state: State<'_, AppState>, name: String) -> Result<Vec<tntl_app::WorldBackup>, String> {
+    let launcher = state_launcher(&state);
+    tauri::async_runtime::spawn_blocking(move || launcher.world_backups(&name).map_err(message))
+        .await
+        .map_err(message)?
 }
 
 #[tauri::command]
@@ -944,12 +1036,15 @@ fn clear_instance_icon(state: State<'_, AppState>, name: String) -> Result<(), S
 
 /// Datapacks of one world, enabled ones first.
 #[tauri::command]
-fn list_datapacks(
+async fn list_datapacks(
     state: State<'_, AppState>,
     name: String,
     world: String,
 ) -> Result<Vec<tntl_app::DatapackInfo>, String> {
-    state_launcher(&state).datapacks(&name, &world).map_err(message)
+    let launcher = state_launcher(&state);
+    tauri::async_runtime::spawn_blocking(move || launcher.datapacks(&name, &world).map_err(message))
+        .await
+        .map_err(message)?
 }
 
 #[tauri::command]
@@ -1000,27 +1095,31 @@ async fn delete_datapack(
 
 /// Background image bytes; empty when none is configured.
 #[tauri::command]
-fn background_image(state: State<'_, AppState>) -> Result<tauri::ipc::Response, String> {
+async fn background_image(state: State<'_, AppState>) -> Result<tauri::ipc::Response, String> {
     const MAX_BACKGROUND: u64 = 24 * 1024 * 1024;
     let settings = state_launcher(&state).settings();
     let Some(path) = settings.background else {
         return Ok(tauri::ipc::Response::new(Vec::new()));
     };
-    let path = PathBuf::from(path);
-    let extension = path
-        .extension()
-        .and_then(|value| value.to_str())
-        .map(|value| value.to_ascii_lowercase())
-        .unwrap_or_default();
-    if !matches!(extension.as_str(), "png" | "jpg" | "jpeg" | "webp" | "gif") {
-        return Err(format!("{} is not a PNG, JPEG, WebP or GIF image", path.display()));
-    }
-    let size = std::fs::metadata(&path).map_err(message)?.len();
-    if size > MAX_BACKGROUND {
-        return Err(format!("{} is larger than 24 MiB", path.display()));
-    }
-    let bytes = std::fs::read(&path).map_err(message)?;
-    Ok(tauri::ipc::Response::new(bytes))
+    tauri::async_runtime::spawn_blocking(move || {
+        let path = PathBuf::from(path);
+        let extension = path
+            .extension()
+            .and_then(|value| value.to_str())
+            .map(|value| value.to_ascii_lowercase())
+            .unwrap_or_default();
+        if !matches!(extension.as_str(), "png" | "jpg" | "jpeg" | "webp" | "gif") {
+            return Err(format!("{} is not a PNG, JPEG, WebP or GIF image", path.display()));
+        }
+        let size = std::fs::metadata(&path).map_err(message)?.len();
+        if size > MAX_BACKGROUND {
+            return Err(format!("{} is larger than 24 MiB", path.display()));
+        }
+        let bytes = std::fs::read(&path).map_err(message)?;
+        Ok(tauri::ipc::Response::new(bytes))
+    })
+    .await
+    .map_err(message)?
 }
 
 /// Copy the newest log of an instance to `path`.
@@ -1035,12 +1134,14 @@ fn export_log(state: State<'_, AppState>, name: String, path: String) -> Result<
 
 /// Icon bytes; empty when the instance has no custom icon.
 #[tauri::command]
-fn instance_icon(state: State<'_, AppState>, name: String) -> Result<tauri::ipc::Response, String> {
-    let bytes = state_launcher(&state)
-        .instance_icon(&name)
-        .map_err(message)?
-        .unwrap_or_default();
-    Ok(tauri::ipc::Response::new(bytes))
+async fn instance_icon(state: State<'_, AppState>, name: String) -> Result<tauri::ipc::Response, String> {
+    let launcher = state_launcher(&state);
+    tauri::async_runtime::spawn_blocking(move || {
+        let bytes = launcher.instance_icon(&name).map_err(message)?.unwrap_or_default();
+        Ok(tauri::ipc::Response::new(bytes))
+    })
+    .await
+    .map_err(message)?
 }
 
 #[tauri::command]
@@ -1072,16 +1173,22 @@ async fn import_archive(state: State<'_, AppState>, path: String, name: String) 
 }
 
 #[tauri::command]
-fn list_crash_reports(
+async fn list_crash_reports(
     state: State<'_, AppState>,
     name: String,
 ) -> Result<Vec<tntl_instance::crashes::CrashReport>, String> {
-    state_launcher(&state).crash_reports(&name).map_err(message)
+    let launcher = state_launcher(&state);
+    tauri::async_runtime::spawn_blocking(move || launcher.crash_reports(&name).map_err(message))
+        .await
+        .map_err(message)?
 }
 
 #[tauri::command]
-fn read_crash_report(state: State<'_, AppState>, name: String, file: String) -> Result<String, String> {
-    state_launcher(&state).read_crash_report(&name, &file).map_err(message)
+async fn read_crash_report(state: State<'_, AppState>, name: String, file: String) -> Result<String, String> {
+    let launcher = state_launcher(&state);
+    tauri::async_runtime::spawn_blocking(move || launcher.read_crash_report(&name, &file).map_err(message))
+        .await
+        .map_err(message)?
 }
 
 #[tauri::command]
@@ -1092,17 +1199,29 @@ fn delete_crash_report(state: State<'_, AppState>, name: String, file: String) -
 }
 
 #[tauri::command]
-fn list_screenshots(
+async fn list_screenshots(
     state: State<'_, AppState>,
     name: String,
 ) -> Result<Vec<tntl_instance::screenshots::Screenshot>, String> {
-    state_launcher(&state).screenshots(&name).map_err(message)
+    let launcher = state_launcher(&state);
+    tauri::async_runtime::spawn_blocking(move || launcher.screenshots(&name).map_err(message))
+        .await
+        .map_err(message)?
 }
 
 #[tauri::command]
-fn read_screenshot(state: State<'_, AppState>, name: String, file: String) -> Result<tauri::ipc::Response, String> {
-    let bytes = state_launcher(&state).read_screenshot(&name, &file).map_err(message)?;
-    Ok(tauri::ipc::Response::new(bytes))
+async fn read_screenshot(
+    state: State<'_, AppState>,
+    name: String,
+    file: String,
+) -> Result<tauri::ipc::Response, String> {
+    let launcher = state_launcher(&state);
+    tauri::async_runtime::spawn_blocking(move || {
+        let bytes = launcher.read_screenshot(&name, &file).map_err(message)?;
+        Ok(tauri::ipc::Response::new(bytes))
+    })
+    .await
+    .map_err(message)?
 }
 
 #[tauri::command]
@@ -1521,8 +1640,16 @@ fn open_url(url: String) -> Result<(), String> {
     }
     #[cfg(target_os = "windows")]
     let mut command = {
+        use std::os::windows::process::CommandExt;
         let mut command = std::process::Command::new("cmd");
-        command.args(["/C", "start", "", url]);
+        // `cmd /C start` re-parses its arguments; a bare URL containing `&`
+        // would split the command line and run the tail. Quote it as a single
+        // raw argument.
+        command
+            .arg("/C")
+            .arg("start")
+            .arg("")
+            .raw_arg(format!("\"{}\"", url.replace('"', "%22")));
         command
     };
     #[cfg(target_os = "linux")]
@@ -1541,11 +1668,12 @@ fn message(error: impl std::fmt::Display) -> String {
     format!("{error:#}")
 }
 
+/// Milliseconds: two launches within the same second used to share a log file.
 fn timestamp() -> u64 {
     use std::time::{SystemTime, UNIX_EPOCH};
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_secs())
+        .map(|duration| duration.as_millis() as u64)
         .unwrap_or_default()
 }
 
@@ -1573,6 +1701,7 @@ fn main() {
         .manage(AppState {
             launcher,
             game: Mutex::new(None),
+            launching: std::sync::atomic::AtomicBool::new(false),
         })
         .invoke_handler(tauri::generate_handler![
             bootstrap,
@@ -1585,6 +1714,7 @@ fn main() {
             check_loader_update,
             install_version,
             modpack_info,
+            archive_kind,
             install_modpack,
             java_offers,
             install_java,

@@ -201,9 +201,9 @@ enum Command {
         /// Delete without asking.
         #[arg(long)]
         yes: bool,
-        /// Keep version files that no other instance uses.
+        /// Also delete version files that no other instance uses.
         #[arg(long)]
-        keep_versions: bool,
+        cleanup: bool,
     },
     /// List instances.
     List,
@@ -301,6 +301,9 @@ enum Command {
         /// Copy this zip into the world.
         #[arg(long, value_name = "FILE")]
         add: Option<PathBuf>,
+        /// Delete without asking.
+        #[arg(long)]
+        yes: bool,
         #[arg(long)]
         json: bool,
     },
@@ -602,11 +605,7 @@ fn run(cli: Cli) -> Result<i32> {
         Command::Loader { instance, action } => cmd_loader(&launcher, &instance, action),
         Command::Import { path, name, version } => cmd_import(&launcher, &path, name, version),
         Command::Rename { instance, name } => cmd_rename(&launcher, &instance, &name),
-        Command::Delete {
-            instance,
-            yes,
-            keep_versions,
-        } => cmd_delete(&launcher, &instance, yes, !keep_versions),
+        Command::Delete { instance, yes, cleanup } => cmd_delete(&launcher, &instance, yes, cleanup),
         Command::Installed { delete, cleanup, json } => cmd_installed(&launcher, delete.as_deref(), cleanup, json),
         Command::List => cmd_list(&launcher),
         Command::Plan { instance, json } => cmd_plan(&launcher, &instance, json),
@@ -644,8 +643,9 @@ fn run(cli: Cli) -> Result<i32> {
             disable,
             delete,
             add,
+            yes,
             json,
-        } => cmd_datapacks(&launcher, &instance, world, enable, disable, delete, add, json),
+        } => cmd_datapacks(&launcher, &instance, world, enable, disable, delete, add, yes, json),
         Command::AddFile { instance, path, kind } => cmd_add_file(&launcher, &instance, &path, &kind),
         Command::Duplicate { instance, name } => cmd_duplicate(&launcher, &instance, &name),
         Command::Export {
@@ -1083,7 +1083,11 @@ fn cmd_skin(launcher: &Launcher, account: &str, args: SkinArgs<'_>) -> Result<i3
         view = Some(launcher.clear_account_skin(&id)?);
     }
     if let Some(apply) = apply {
-        let enabled = matches!(apply.trim().to_ascii_lowercase().as_str(), "on" | "true" | "yes" | "1");
+        let enabled = match apply.trim().to_ascii_lowercase().as_str() {
+            "on" => true,
+            "off" => false,
+            other => bail!("--apply takes on or off, not {other:?}"),
+        };
         view = Some(launcher.update_account(&id, model, Some(enabled))?);
     } else if model.is_some() && view.is_none() {
         view = Some(launcher.update_account(&id, model, None)?);
@@ -1460,6 +1464,7 @@ fn cmd_launch(
     echo: bool,
     java: Option<&Path>,
 ) -> Result<i32> {
+    launcher.ensure_not_running(name)?;
     let instance = launcher.load_instance(name)?;
     launcher.prepare_skin(name)?;
     let plan = launcher.plan_instance(&instance, java, VerifyMode::Exists)?;
@@ -1472,19 +1477,28 @@ fn cmd_launch(
         if plan.missing.iter().any(|missing| missing.kind == MissingKind::Java) {
             bail!("no usable Java found; run `tntl java` to see what is installed");
         }
-        bail!(
-            "instance {name} is incomplete; run `tntl install {}`",
-            instance.version_id
-        );
+        let environment = launcher.environment(name)?;
+        match environment.loader.as_deref() {
+            Some(loader) => bail!(
+                "instance {name} is incomplete; run `tntl install {} --loader {loader}`",
+                environment.game_version
+            ),
+            None => bail!(
+                "instance {name} is incomplete; run `tntl install {}`",
+                environment.game_version
+            ),
+        }
     }
     let instance_dir = launcher.instance_dir(name)?;
     let log_path = instance_dir.join("logs").join(format!("{}.log", timestamp()));
     let mut options = LaunchOptions::new(&log_path);
     options.echo = echo;
     let process = tntl_launch::launch(&plan, &options)?;
+    launcher.mark_running(name, process.id())?;
     println!("launched {} (pid {})", instance.version_id, process.id());
     println!("log: {}", log_path.display());
     let outcome = process.wait_timeout(timeout.map(Duration::from_secs))?;
+    launcher.clear_running(name);
     if let Err(error) = launcher.record_playtime(name, outcome.duration_ms) {
         eprintln!("cannot record play time: {error:#}");
     }
@@ -1848,7 +1862,7 @@ fn cmd_worlds(
                     .duration_since(UNIX_EPOCH)
                     .map(|duration| duration.as_millis() as i64)
                     .unwrap_or_default();
-                let age = (now - ms).max(0) / 1000;
+                let age = now.saturating_sub(ms).max(0) / 1000;
                 if age < 3600 {
                     format!("{}m ago", age / 60)
                 } else if age < 86_400 {
@@ -1879,8 +1893,15 @@ fn cmd_datapacks(
     disable: Option<String>,
     delete: Option<String>,
     add: Option<PathBuf>,
+    yes: bool,
     json: bool,
 ) -> Result<i32> {
+    let mutating = enable.is_some() || disable.is_some() || delete.is_some() || add.is_some();
+    if mutating && world.is_none() {
+        // The default world is the most recently played one; acting on it by
+        // accident is how packs end up deleted from the wrong save.
+        bail!("pass --world <save> when adding, enabling, disabling or deleting datapacks");
+    }
     let world = match world {
         Some(world) => world,
         None => match launcher.worlds(instance)?.into_iter().next() {
@@ -1902,6 +1923,10 @@ fn cmd_datapacks(
         println!("enabled {file} in {world}");
     }
     if let Some(file) = delete {
+        if !yes && !confirm(&format!("delete datapack {file} from {world}?"))? {
+            println!("cancelled");
+            return Ok(0);
+        }
         packs = launcher.delete_datapack(instance, &world, &file)?;
         println!("deleted {file} from {world}");
     }
@@ -2137,22 +2162,21 @@ fn cmd_content(
 fn cmd_pack(launcher: &Launcher, instance: &str, apply: bool, version: Option<String>, json: bool) -> Result<i32> {
     let update = launcher.check_pack_update(instance)?;
     if apply {
-        let target = match version {
-            Some(id) => update
-                .targets
-                .iter()
-                .find(|target| target.version_id == id)
-                .with_context(|| format!("version {id} is not a newer build of {}", update.name))?,
+        // An explicit version may be older than the current build (a rollback),
+        // so it is not looked up in the "newer builds" list.
+        let chosen = match version {
+            Some(id) => id,
             None => update
                 .targets
                 .first()
-                .with_context(|| format!("{} is up to date ({})", update.name, update.current_version))?,
+                .with_context(|| format!("{} is up to date ({})", update.name, update.current_version))?
+                .version_id
+                .clone(),
         };
-        let chosen = target.clone();
         let last_stage = std::sync::Mutex::new(String::new());
         let report = launcher.update_pack(
             instance,
-            &chosen.version_id,
+            &chosen,
             &|event: InstallEvent| {
                 let mut stage = last_stage.lock().unwrap_or_else(|poison| poison.into_inner());
                 if *stage != event.stage {
@@ -2288,12 +2312,23 @@ fn cmd_doctor(launcher: &Launcher) -> Result<i32> {
     println!("data dir: {}", launcher.root.display());
     println!("instances: {}", list_instances(launcher)?.len());
     println!("java:");
-    let installs = tntl_java::discover();
+    let managed = launcher.java_dir();
+    let installs = launcher.java_installs();
     if installs.is_empty() {
         println!("  none found");
     }
     for install in installs {
-        println!("  {} ({} {})", install.path.display(), install.major, install.version);
+        let origin = if install.path.starts_with(&managed) {
+            "managed"
+        } else {
+            "system"
+        };
+        println!(
+            "  {} ({} {}, {origin})",
+            install.path.display(),
+            install.major,
+            install.version
+        );
     }
     println!("endpoints:");
     println!("  manifest {}", endpoints::VERSION_MANIFEST);
@@ -2374,9 +2409,10 @@ fn print_missing(plan: &LaunchPlan) {
     }
 }
 
+/// Milliseconds: two launches within the same second used to share a log file.
 fn timestamp() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_secs())
+        .map(|duration| duration.as_millis() as u64)
         .unwrap_or_default()
 }

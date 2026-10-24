@@ -1,6 +1,7 @@
 //! Crash reports written by the game into `crash-reports/`.
 
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -74,12 +75,19 @@ pub fn read(game_dir: &Path, file: &str) -> Result<String, CrashError> {
         return Err(CrashError::Invalid(file.to_string()));
     }
     let path = reports_dir(game_dir).join(file);
-    let bytes = fs::read(&path).map_err(|error| CrashError::Io {
-        path: path.clone(),
-        source: error,
-    })?;
-    let bytes = &bytes[..bytes.len().min(MAX_REPORT_BYTES as usize)];
-    Ok(String::from_utf8_lossy(bytes).to_string())
+    let mut bytes = Vec::new();
+    fs::File::open(&path)
+        .map_err(|error| CrashError::Io {
+            path: path.clone(),
+            source: error,
+        })?
+        .take(MAX_REPORT_BYTES)
+        .read_to_end(&mut bytes)
+        .map_err(|error| CrashError::Io {
+            path: path.clone(),
+            source: error,
+        })?;
+    Ok(String::from_utf8_lossy(&bytes).to_string())
 }
 
 /// Delete one report.

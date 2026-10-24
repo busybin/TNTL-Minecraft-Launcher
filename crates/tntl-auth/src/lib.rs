@@ -64,6 +64,8 @@ pub enum AuthError {
     UnknownAccount(String),
     #[error("no skin published for {0}")]
     NoOnlineSkin(String),
+    #[error("the stored sign-in token is no longer valid")]
+    Unauthorized,
 }
 
 /// What the game needs to start: name, UUID and a session token.

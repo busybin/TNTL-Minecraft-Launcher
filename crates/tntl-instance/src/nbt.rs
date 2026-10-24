@@ -109,7 +109,16 @@ pub fn write_file(path: &Path, root: &Tag) -> Result<(), NbtError> {
             source: error,
         })?;
     }
-    let temporary = path.with_extension("nbt.part");
+    let temporary = {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static COUNTER: AtomicU64 = AtomicU64::new(0);
+        let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let name = path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "nbt".to_string());
+        path.with_file_name(format!(".{name}.{}.{seq}.part", std::process::id()))
+    };
     let file = fs::File::create(&temporary).map_err(|error| NbtError::Io {
         path: temporary.clone(),
         source: error,
@@ -289,7 +298,12 @@ fn read_string(cursor: &mut io::Cursor<&[u8]>) -> Result<String, NbtError> {
     let length = read_u16(cursor)? as usize;
     let mut bytes = vec![0u8; length];
     cursor.read_exact(&mut bytes).map_err(read_error)?;
-    let mut units = Vec::with_capacity(length);
+    decode_modified_utf8(&bytes).ok_or_else(|| NbtError::Invalid("string is not modified UTF-8".to_string()))
+}
+
+/// Decode Java's modified UTF-8. `None` when the bytes are malformed.
+pub fn decode_modified_utf8(bytes: &[u8]) -> Option<String> {
+    let mut units = Vec::with_capacity(bytes.len());
     let mut index = 0;
     while index < bytes.len() {
         let first = bytes[index];
@@ -299,31 +313,28 @@ fn read_string(cursor: &mut io::Cursor<&[u8]>) -> Result<String, NbtError> {
                 index += 1;
             }
             0xc0..=0xdf => {
-                let Some(second) = bytes.get(index + 1).copied() else {
-                    return Err(NbtError::Invalid("string is not modified UTF-8".to_string()));
-                };
+                let second = *bytes.get(index + 1)?;
                 if second & 0xc0 != 0x80 {
-                    return Err(NbtError::Invalid("string is not modified UTF-8".to_string()));
+                    return None;
                 }
                 units.push((((first & 0x1f) as u16) << 6) | (second & 0x3f) as u16);
                 index += 2;
             }
             0xe0..=0xef => {
-                let (Some(second), Some(third)) = (bytes.get(index + 1).copied(), bytes.get(index + 2).copied()) else {
-                    return Err(NbtError::Invalid("string is not modified UTF-8".to_string()));
-                };
+                let second = *bytes.get(index + 1)?;
+                let third = *bytes.get(index + 2)?;
                 if second & 0xc0 != 0x80 || third & 0xc0 != 0x80 {
-                    return Err(NbtError::Invalid("string is not modified UTF-8".to_string()));
+                    return None;
                 }
                 units.push((((first & 0x0f) as u16) << 12) | (((second & 0x3f) as u16) << 6) | (third & 0x3f) as u16);
                 index += 3;
             }
-            _ => return Err(NbtError::Invalid("string is not modified UTF-8".to_string())),
+            _ => return None,
         }
     }
     // Unpaired surrogates cannot exist in a Rust string; the game never writes
     // them in practice, and losing one is recoverable where a hard error is not.
-    Ok(String::from_utf16_lossy(&units))
+    Some(String::from_utf16_lossy(&units))
 }
 
 fn read_u8(cursor: &mut io::Cursor<&[u8]>) -> Result<u8, NbtError> {
@@ -365,6 +376,15 @@ fn read_error(source: io::Error) -> NbtError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn decodes_java_surrogate_pairs() {
+        // U+1F600 as two 3-byte halves, the way `DataOutput.writeUTF` stores it.
+        let bytes = [0xed, 0xa0, 0xbd, 0xed, 0xb8, 0x80];
+        assert_eq!(decode_modified_utf8(&bytes).as_deref(), Some("\u{1F600}"));
+        assert_eq!(decode_modified_utf8(&[0xc0, 0x80]).as_deref(), Some("\0"));
+        assert_eq!(decode_modified_utf8(&[0xff]), None);
+    }
 
     #[test]
     fn round_trips() {

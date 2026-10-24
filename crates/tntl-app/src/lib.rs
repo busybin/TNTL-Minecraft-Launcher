@@ -32,13 +32,32 @@ use tntl_store::RootLayout;
 
 pub use tntl_source::Http;
 
+/// Whether `pid` is a live process. Linux exposes this through `/proc`; on
+/// Windows the marker's age is the only cheap signal, so a leftover file stops
+/// blocking after a few hours.
+fn process_alive(pid: u32) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        std::path::Path::new(&format!("/proc/{pid}")).exists()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = pid;
+        true
+    }
+}
+
 /// A launcher data directory: `instances/`, `versions/`, `libraries/`, `assets/`.
+#[derive(Clone)]
 pub struct Launcher {
     pub root: PathBuf,
 }
 
 /// Copy of the pack index an instance was installed from.
 pub const PACK_FILE: &str = "modpack.json";
+
+/// Marker holding the pid of a running game, inside the instance directory.
+pub const RUNNING_FILE: &str = ".running";
 
 /// Which Modrinth project a pack instance came from, so it can be updated.
 pub const PACK_SOURCE_FILE: &str = "modpack.source.json";
@@ -627,11 +646,17 @@ impl Launcher {
         let source =
             tntl_auth::SkinSource::from_key(source).with_context(|| format!("unknown skin source {source}"))?;
         let found = tntl_auth::online_skin(&http, nickname, source)?;
+        // Previews render the stored (square) layout; old accounts still
+        // publish 64x32 skins, which would lose a limb in the 3-D model.
+        let prepared = tntl_auth::prepare_skin(&found.skin).unwrap_or_else(|_| tntl_auth::PreparedSkin {
+            png: found.skin.clone(),
+            slim: Some(found.slim),
+        });
         Ok(OnlineSkinPreview {
             nickname: found.nickname,
             name: found.name,
-            slim: found.slim,
-            skin: found.skin,
+            slim: prepared.slim.unwrap_or(found.slim),
+            skin: prepared.png,
             source: found.source,
         })
     }
@@ -664,11 +689,17 @@ impl Launcher {
             skins: page
                 .skins
                 .into_iter()
-                .map(|entry| GalleryPreview {
-                    id: entry.id,
-                    time: entry.time,
-                    skin: entry.skin,
-                    slim: entry.slim,
+                .map(|entry| {
+                    let prepared = tntl_auth::prepare_skin(&entry.skin).unwrap_or_else(|_| tntl_auth::PreparedSkin {
+                        png: entry.skin.clone(),
+                        slim: entry.slim,
+                    });
+                    GalleryPreview {
+                        id: entry.id,
+                        time: entry.time,
+                        skin: prepared.png,
+                        slim: prepared.slim.or(entry.slim),
+                    }
                 })
                 .collect(),
             next: page.next,
@@ -772,11 +803,18 @@ impl Launcher {
 
     /// Query the Mojang profile again and refresh the cached skin and cape.
     pub fn refresh_account(&self, id: &str) -> Result<AccountView> {
-        let mut store = AccountStore::load(&self.root)?;
-        let session = self.refresh_msa(&mut store, id)?;
-        let mut account = store.get(id).cloned().with_context(|| format!("no account {id}"))?;
-        apply_profile(&mut account, &session.profile);
-        store.upsert(account)?;
+        let session = AccountStore::update(&self.root, |store| {
+            let convert = |error: anyhow::Error| tntl_auth::AuthError::Api(format!("{error:#}"));
+            let session = self.refresh_msa(store, id).map_err(convert)?;
+            let mut account = store
+                .get(id)
+                .cloned()
+                .with_context(|| format!("no account {id}"))
+                .map_err(convert)?;
+            apply_profile(&mut account, &session.profile);
+            store.upsert(account)?;
+            Ok(session)
+        })?;
         self.cache_profile_images(id, &session.profile);
         self.view_of(id)
     }
@@ -822,9 +860,11 @@ impl Launcher {
         account.refresh_token = Some(session.refresh_token.clone());
         account.expires_at = Some(session.expires_at);
         apply_profile(&mut account, &session.profile);
-        let mut store = AccountStore::load(&self.root)?;
-        let id = store.upsert(account)?;
-        store.set_current(&id)?;
+        let id = AccountStore::update(&self.root, |store| {
+            let id = store.upsert(account)?;
+            store.set_current(&id)?;
+            Ok(id)
+        })?;
         self.cache_profile_images(&id, &session.profile);
         Ok(MsaPoll::SignedIn {
             account: self.view_of(&id)?,
@@ -840,13 +880,20 @@ impl Launcher {
         if !account.needs_refresh()
             && let Some(token) = account.access_token.clone()
         {
-            let profile = tntl_auth::fetch_profile(&token)?;
-            return Ok(MsaSession {
-                access_token: token,
-                refresh_token: account.refresh_token.clone().unwrap_or_default(),
-                expires_at: account.expires_at.unwrap_or_default(),
-                profile,
-            });
+            match tntl_auth::fetch_profile(&token) {
+                Ok(profile) => {
+                    return Ok(MsaSession {
+                        access_token: token,
+                        refresh_token: account.refresh_token.clone().unwrap_or_default(),
+                        expires_at: account.expires_at.unwrap_or_default(),
+                        profile,
+                    });
+                }
+                // The server rejected a token we believed valid (clock change,
+                // revoked session). Refresh once instead of failing the launch.
+                Err(tntl_auth::AuthError::Unauthorized) => {}
+                Err(error) => return Err(error.into()),
+            }
         }
         let client = self
             .msa_client_id()
@@ -971,10 +1018,14 @@ impl Launcher {
         let http = Http::new()?;
         let modrinth = Modrinth::new(&http);
         let versions = modrinth.project_versions(project)?;
+        // Same channel rule as update checks: a brand-new alpha must not win
+        // over the newest stable release.
         let version = versions
-            .into_iter()
-            .next()
-            .with_context(|| format!("{project} has no versions"))?;
+            .iter()
+            .find(|version| version.version_type == "release")
+            .or_else(|| versions.first())
+            .with_context(|| format!("{project} has no versions"))?
+            .clone();
         let file = version
             .files
             .iter()
@@ -1051,44 +1102,53 @@ impl Launcher {
         }
         let _report = self.install(&request, version_progress)?;
 
-        let mut instance = self.load_instance(&name)?;
         let instance_dir = self.instance_dir(&name)?;
-        let game_dir = instance.game_dir(&instance_dir);
-        let files = ftb.install(&version, &game_dir, self.settings().concurrency, pack_progress)?;
-        // Large FTB packs rarely fit in the 4 GiB default.
-        if let Some(recommended) = version.recommended_memory_mb {
-            let recommended = recommended.clamp(1024, 65_536);
-            if recommended > instance.max_memory_mb {
-                instance.max_memory_mb = recommended;
-                self.save_instance(&instance)?;
+        // Same rule as the .mrpack path: a failure after the instance was
+        // registered leaves a half installed instance that cannot be retried
+        // under the same name, so drop it.
+        let result = (|| -> Result<ModpackReport> {
+            let mut instance = self.load_instance(&name)?;
+            let game_dir = instance.game_dir(&instance_dir);
+            let files = ftb.install(&version, &game_dir, self.settings().concurrency, pack_progress)?;
+            // Large FTB packs rarely fit in the 4 GiB default.
+            if let Some(recommended) = version.recommended_memory_mb {
+                let recommended = recommended.clamp(1024, 65_536);
+                if recommended > instance.max_memory_mb {
+                    instance.max_memory_mb = recommended;
+                    self.save_instance(&instance)?;
+                }
             }
+            let source = FtbSource {
+                pack_id,
+                pack_name: pack.name.clone(),
+                version_id: version.id,
+                version_name: version.name.clone(),
+                version_kind: version.kind.clone(),
+                updated: version.updated,
+                game_version: version.game_version.clone(),
+                loader: version.loader_key(),
+                files: version
+                    .client_files()
+                    .map(|file| FtbFileEntry {
+                        path: file.path.clone(),
+                        sha1: file.sha1.clone(),
+                    })
+                    .collect(),
+            };
+            tntl_store::atomic_write_json(&instance_dir.join(FTB_FILE), &source)?;
+            Ok(ModpackReport {
+                instance: name.clone(),
+                name: pack.name.clone(),
+                game_version: version.game_version.clone(),
+                loader: request.loader.map(|kind| kind.key().to_string()),
+                version_id: version.name.clone(),
+                files,
+            })
+        })();
+        if result.is_err() {
+            let _ = fs::remove_dir_all(&instance_dir);
         }
-        let source = FtbSource {
-            pack_id,
-            pack_name: pack.name.clone(),
-            version_id: version.id,
-            version_name: version.name.clone(),
-            version_kind: version.kind.clone(),
-            updated: version.updated,
-            game_version: version.game_version.clone(),
-            loader: version.loader_key(),
-            files: version
-                .client_files()
-                .map(|file| FtbFileEntry {
-                    path: file.path.clone(),
-                    sha1: file.sha1.clone(),
-                })
-                .collect(),
-        };
-        tntl_store::atomic_write_json(&instance_dir.join(FTB_FILE), &source)?;
-        Ok(ModpackReport {
-            instance: name,
-            name: pack.name,
-            game_version: version.game_version,
-            loader: request.loader.map(|kind| kind.key().to_string()),
-            version_id: version.name,
-            files,
-        })
+        result
     }
 
     /// Add one finished game run to the instance's play time.
@@ -1131,9 +1191,77 @@ impl Launcher {
         Ok(dir)
     }
 
+    /// Point an instance at another version chain. The file is re-read here so
+    /// edits made while a slow install was running (memory, JVM args, notes)
+    /// survive instead of being reverted to the snapshot taken before it.
+    fn set_instance_version(&self, name: &str, version_id: &str) -> Result<()> {
+        let mut instance = self.load_instance(name)?;
+        instance.version_id = version_id.to_string();
+        self.save_instance(&instance)?;
+        Ok(())
+    }
+
+    /// Record the pid of the game that is running from this instance. The file
+    /// is how a second launcher process (the CLI, another window) knows the
+    /// instance is in use; the in-memory flag only covers one process.
+    pub fn mark_running(&self, name: &str, pid: u32) -> Result<()> {
+        let dir = self.instance_dir(name)?;
+        tntl_store::atomic_write_json(&dir.join(RUNNING_FILE), &serde_json::json!({ "pid": pid }))?;
+        Ok(())
+    }
+
+    /// Drop the marker; a missing file is fine.
+    pub fn clear_running(&self, name: &str) {
+        if let Ok(dir) = self.instance_dir(name) {
+            let _ = fs::remove_file(dir.join(RUNNING_FILE));
+        }
+    }
+
+    /// Pid of a game still running from this instance, if any.
+    pub fn running_pid(&self, name: &str) -> Option<u32> {
+        let dir = self.instance_dir(name).ok()?;
+        let path = dir.join(RUNNING_FILE);
+        let bytes = fs::read(&path).ok()?;
+        let pid = serde_json::from_slice::<serde_json::Value>(&bytes)
+            .ok()
+            .and_then(|value| value.get("pid").and_then(serde_json::Value::as_u64))
+            .and_then(|pid| u32::try_from(pid).ok())?;
+        #[cfg(target_os = "linux")]
+        {
+            if process_alive(pid) {
+                return Some(pid);
+            }
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            // No cheap liveness check here: trust a recent marker, expire an
+            // old one so a crash cannot block the instance forever.
+            let fresh = fs::metadata(&path)
+                .and_then(|meta| meta.modified())
+                .ok()
+                .and_then(|time| time.elapsed().ok())
+                .is_some_and(|age| age < std::time::Duration::from_secs(6 * 3600));
+            if fresh {
+                return Some(pid);
+            }
+        }
+        // The game (or the launcher) died without cleaning up.
+        let _ = fs::remove_file(&path);
+        None
+    }
+
+    /// Refuse to touch an instance whose game is still running.
+    pub fn ensure_not_running(&self, name: &str) -> Result<()> {
+        if let Some(pid) = self.running_pid(name) {
+            bail!("instance {name} is running (pid {pid}); close the game first");
+        }
+        Ok(())
+    }
+
     /// Move an instance directory and update the name inside `instance.json`.
     pub fn rename_instance(&self, old: &str, new: &str) -> Result<PathBuf> {
         validate_name(new)?;
+        self.ensure_not_running(old)?;
         let old_dir = self.instance_dir(old)?;
         let new_dir = self.instance_dir(new)?;
         if old == new {
@@ -1154,10 +1282,12 @@ impl Launcher {
 
     /// Delete an instance directory (game files inside it included).
     pub fn delete_instance(&self, name: &str) -> Result<()> {
+        self.ensure_not_running(name)?;
         let dir = self.instance_dir(name)?;
-        if dir.exists() {
-            fs::remove_dir_all(&dir).with_context(|| format!("cannot delete {}", dir.display()))?;
+        if !dir.join(tntl_instance::INSTANCE_FILE).exists() {
+            bail!("instance {name} does not exist");
         }
+        fs::remove_dir_all(&dir).with_context(|| format!("cannot delete {}", dir.display()))?;
         Ok(())
     }
 
@@ -1381,17 +1511,17 @@ impl Launcher {
         let dir = self.instance_dir(name)?;
         let game_dir = instance.game_dir(&dir);
         let mut entries = vec![
-            DiskEntry::new("Game files", game_dir.clone()),
-            DiskEntry::new("Natives", dir.join("natives")),
-            DiskEntry::new("Logs", dir.join("logs")),
-            DiskEntry::new("Crash reports", game_dir.join("crash-reports")),
-            DiskEntry::new("World backups", dir.join("backups")),
-            DiskEntry::new("Shared assets", self.root.join("assets")),
-            DiskEntry::new("Shared libraries", self.root.join("libraries")),
-            DiskEntry::new("Shared versions", self.root.join("versions")),
-            DiskEntry::new("Java runtimes", self.root.join("java")),
+            DiskEntry::new("game_files", "Game files", game_dir.clone()),
+            DiskEntry::new("natives", "Natives", dir.join("natives")),
+            DiskEntry::new("logs", "Logs", dir.join("logs")),
+            DiskEntry::new("crash_reports", "Crash reports", game_dir.join("crash-reports")),
+            DiskEntry::new("world_backups", "World backups", dir.join("backups")),
+            DiskEntry::new("shared_assets", "Shared assets", self.root.join("assets")),
+            DiskEntry::new("shared_libraries", "Shared libraries", self.root.join("libraries")),
+            DiskEntry::new("shared_versions", "Shared versions", self.root.join("versions")),
+            DiskEntry::new("java_runtimes", "Java runtimes", self.root.join("java")),
         ];
-        entries.retain(|entry| entry.bytes > 0 || ["Game files", "Shared assets"].contains(&entry.label.as_str()));
+        entries.retain(|entry| entry.bytes > 0 || ["game_files", "shared_assets"].contains(&entry.key.as_str()));
         let total = entries.iter().map(|entry| entry.bytes).sum();
         Ok(DiskUsage { entries, total })
     }
@@ -1403,7 +1533,7 @@ impl Launcher {
         let game_dir = self.game_dir(name)?;
         let targets = [
             ("logs", dir.join("logs")),
-            ("crash reports", game_dir.join("crash-reports")),
+            ("crash_reports", game_dir.join("crash-reports")),
             ("natives", dir.join("natives")),
         ];
         let mut report = CleanupReport::default();
@@ -1679,7 +1809,7 @@ impl Launcher {
     }
 
     /// Managed runtimes first, then whatever the machine already has.
-    fn java_installs(&self) -> Vec<JavaInstall> {
+    pub fn java_installs(&self) -> Vec<JavaInstall> {
         let mut installs = tntl_java::discover_in(&self.java_dir());
         installs.extend(tntl_java::discover());
         installs
@@ -1921,7 +2051,8 @@ impl Launcher {
         version: Option<&str>,
         progress: &(dyn Fn(InstallEvent) + Send + Sync),
     ) -> Result<LoaderStatus> {
-        let mut instance = self.load_instance(name)?;
+        self.ensure_not_running(name)?;
+        let instance = self.load_instance(name)?;
         let layout = instance.layout(&self.root);
         let environment = self.environment(name)?;
         let game = environment.game_version;
@@ -1958,14 +2089,13 @@ impl Launcher {
                 id
             }
         };
-        instance.version_id = target;
-        self.save_instance(&instance)?;
+        self.set_instance_version(name, &target)?;
         self.loader_status(name)
     }
 
     /// Drop the mod loader and launch the vanilla version underneath it.
     pub fn remove_loader(&self, name: &str) -> Result<LoaderStatus> {
-        let mut instance = self.load_instance(name)?;
+        let instance = self.load_instance(name)?;
         let environment = self.environment(name)?;
         if environment.loader.is_none() {
             bail!("instance {name} has no mod loader");
@@ -1978,8 +2108,7 @@ impl Launcher {
                 layout.root.display()
             );
         }
-        instance.version_id = environment.game_version;
-        self.save_instance(&instance)?;
+        self.set_instance_version(name, &environment.game_version)?;
         self.loader_status(name)
     }
 
@@ -2158,7 +2287,19 @@ impl Launcher {
         let modrinth = Modrinth::new(&http);
         let project_id = pack_project(&modrinth, &dir, &index)?;
         let versions = modrinth.project_versions(&project_id)?;
-        let current_version = index.version_id.trim().to_string();
+        // The archive's own `versionId` is author-defined (dates, `v1.0.0`, …),
+        // so prefer the Modrinth version number recorded at install time and
+        // keep the index value as a fallback.
+        let recorded = read_pack_source(&dir)
+            .map(|source| source.version_number.trim().to_string())
+            .unwrap_or_default();
+        let current_version = [recorded.as_str(), index.version_id.trim()]
+            .into_iter()
+            .find(|candidate| {
+                !candidate.is_empty() && versions.iter().any(|version| version.version_number == *candidate)
+            })
+            .unwrap_or_else(|| index.version_id.trim())
+            .to_string();
         let current = versions
             .iter()
             .find(|version| version.version_number == current_version)
@@ -2219,6 +2360,7 @@ impl Launcher {
         version_progress: &(dyn Fn(InstallEvent) + Send + Sync),
         pack_progress: &(dyn Fn(PackEvent) + Send + Sync),
     ) -> Result<PackUpdateReport> {
+        self.ensure_not_running(name)?;
         let instance = self.load_instance(name)?;
         let dir = self.instance_dir(name)?;
         if let Some(source) = read_ftb_source(&dir) {
@@ -2249,7 +2391,6 @@ impl Launcher {
         let total = (file.size > 0).then_some(file.size);
         http.download(&request, &mut |done| pack_progress(PackEvent::Archive { done, total }))?;
 
-        let mut instance = instance;
         let result = (|| -> Result<PackUpdateReport> {
             let pack = Modpack::open(&archive)?;
             let game = pack.game_version()?;
@@ -2275,9 +2416,7 @@ impl Launcher {
                     version_number: version.version_number.clone(),
                 },
             )?;
-            instance.version_id = report.version_id.clone();
-            self.save_instance(&instance)?;
-
+            self.set_instance_version(name, &report.version_id)?;
             Ok(PackUpdateReport {
                 instance: name.to_string(),
                 name: pack.name(),
@@ -2302,6 +2441,7 @@ impl Launcher {
         version_progress: &(dyn Fn(InstallEvent) + Send + Sync),
         pack_progress: &(dyn Fn(PackEvent) + Send + Sync),
     ) -> Result<RepairReport> {
+        self.ensure_not_running(name)?;
         let instance = self.load_instance(name)?;
         let dir = self.instance_dir(name)?;
         let http = Http::new()?;
@@ -2411,6 +2551,9 @@ impl Launcher {
 
         let dir = self.instance_dir(&instance.name)?;
         let game_dir = instance.game_dir(&dir);
+        let files = ftb.install(&version, &game_dir, self.settings().concurrency, pack_progress)?;
+        // Install first, then drop files the new build no longer ships; a
+        // failure halfway must not leave the instance without its mods.
         let keep: HashSet<&str> = version.client_files().map(|file| file.path.as_str()).collect();
         let mut removed = 0;
         for file in &source.files {
@@ -2434,7 +2577,6 @@ impl Launcher {
                 removed += 1;
             }
         }
-        let files = ftb.install(&version, &game_dir, self.settings().concurrency, pack_progress)?;
         let updated_source = FtbSource {
             pack_id: source.pack_id,
             pack_name: pack.name.clone(),
@@ -2453,12 +2595,10 @@ impl Launcher {
                 .collect(),
         };
         tntl_store::atomic_write_json(&dir.join(FTB_FILE), &updated_source)?;
-        let mut instance = instance.clone();
-        instance.version_id = report.version_id.clone();
-        self.save_instance(&instance)?;
+        self.set_instance_version(&instance.name, &report.version_id)?;
 
         Ok(PackUpdateReport {
-            instance: instance.name,
+            instance: instance.name.clone(),
             name: pack.name,
             version_number: version.name,
             version_id: report.version_id,
@@ -2600,10 +2740,24 @@ impl Launcher {
         if file.contains('/') || file.contains('\\') || file == ".." {
             bail!("invalid mod file name: {file}");
         }
-        let path = dir.join(file);
-        if !path.is_file() {
-            bail!("mod {file} is not installed in {}", dir.display());
-        }
+        // Enabling needs the on-disk name (`foo.jar.disabled`); accepting the
+        // plain file name too saves a confusing failure.
+        let path = {
+            let direct = dir.join(file);
+            if direct.is_file() {
+                direct
+            } else {
+                let alternate = match file.strip_suffix(".disabled") {
+                    Some(stem) => dir.join(stem),
+                    None => dir.join(format!("{file}.disabled")),
+                };
+                if alternate.is_file() {
+                    alternate
+                } else {
+                    bail!("mod {file} is not installed in {}", dir.display());
+                }
+            }
+        };
         tntl_instance::mods::set_enabled(&path, enabled)?;
         Ok(tntl_instance::mods::scan(&dir)?)
     }
@@ -2996,13 +3150,16 @@ impl Launcher {
             Modrinth::new(&http).updates(&locals, &filter, kind)?
         };
         let mut seen: HashSet<String> = updates.iter().map(|update| update.file.clone()).collect();
-        updates.extend(
-            self.curseforge_updates(name, kind)
-                .unwrap_or_default()
-                .into_iter()
-                .map(|(update, _)| update)
-                .filter(|update| seen.insert(update.file.clone())),
-        );
+        // Only ask CurseForge about files it installed, but then surface its
+        // errors: a swallowed bad key or rate limit looks like "up to date".
+        if !self.content_sources(name)?.entries(kind).is_empty() {
+            updates.extend(
+                self.curseforge_updates(name, kind)?
+                    .into_iter()
+                    .map(|(update, _)| update)
+                    .filter(|update| seen.insert(update.file.clone())),
+            );
+        }
         Ok(updates)
     }
 
@@ -3045,15 +3202,28 @@ impl Launcher {
         files: &[String],
         progress: &(dyn Fn(tntl_modrinth::InstallEvent) + Send + Sync),
     ) -> Result<Vec<InstalledMod>> {
-        let selected: Vec<ModUpdate> = self
-            .check_updates(name, kind)?
+        let (dir, _, _) = self.local_content(name, kind)?;
+        let updates = self.check_updates(name, kind)?;
+        if !files.is_empty() {
+            let installed = content_files(&dir);
+            let unknown: Vec<&str> = files
+                .iter()
+                .map(String::as_str)
+                .filter(|file| {
+                    !updates.iter().any(|update| update.file == *file) && !installed.iter().any(|name| name == file)
+                })
+                .collect();
+            if !unknown.is_empty() {
+                bail!("{name} has no {} called {}", kind.dir(), unknown.join(", "));
+            }
+        }
+        let selected: Vec<ModUpdate> = updates
             .into_iter()
             .filter(|update| files.is_empty() || files.iter().any(|file| file == &update.file))
             .collect();
         if selected.is_empty() {
             return Ok(Vec::new());
         }
-        let (dir, _, _) = self.local_content(name, kind)?;
         let http = Http::new()?;
         let modrinth = Modrinth::new(&http);
         let curseforge = self.curseforge_updates(name, kind).unwrap_or_default();
@@ -3474,21 +3644,34 @@ fn parse_index(sort: &str) -> Result<SearchIndex> {
 
 fn read_pack_index(instance_dir: &Path) -> Result<PackIndex> {
     let path = instance_dir.join(PACK_FILE);
-    let bytes = fs::read(&path).with_context(|| {
+    let bytes = match fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            bail!(
+                "{} is not a modpack instance; install a .mrpack to get pack updates",
+                instance_dir.display()
+            );
+        }
+        Err(error) => return Err(error).with_context(|| format!("cannot read {}", path.display())),
+    };
+    serde_json::from_slice(&bytes).with_context(|| {
         format!(
-            "{} is not a modpack instance; install a .mrpack to get pack updates",
-            instance_dir.display()
+            "{} is corrupt; reinstall the pack to restore update checks",
+            path.display()
         )
-    })?;
-    serde_json::from_slice(&bytes).with_context(|| format!("invalid pack index at {}", path.display()))
+    })
+}
+
+fn read_pack_source(instance_dir: &Path) -> Option<PackSource> {
+    let bytes = fs::read(instance_dir.join(PACK_SOURCE_FILE)).ok()?;
+    serde_json::from_slice(&bytes).ok()
 }
 
 /// Modrinth project a pack instance belongs to. Checked from the sidecar first,
 /// then guessed from the pack name and remembered for next time.
 fn pack_project(modrinth: &Modrinth, instance_dir: &Path, index: &PackIndex) -> Result<String> {
     let path = instance_dir.join(PACK_SOURCE_FILE);
-    if let Ok(bytes) = fs::read(&path)
-        && let Ok(source) = serde_json::from_slice::<PackSource>(&bytes)
+    if let Some(source) = read_pack_source(instance_dir)
         && !source.project_id.is_empty()
     {
         return Ok(source.project_id);
@@ -3800,7 +3983,14 @@ fn installed_loader(chain: &[VersionJson], game: &str) -> Option<(LoaderKind, St
         if build.is_empty() {
             continue;
         }
-        return Some((kind, format!("{game}-{build}")));
+        // Forge and NeoForge publish `<game>-<build>`; Fabric and Quilt publish
+        // bare builds, so prefixing them would never match the update list.
+        let version = match kind {
+            LoaderKind::Fabric | LoaderKind::Quilt => build.to_string(),
+            _ if build.starts_with(&format!("{game}-")) => build.to_string(),
+            _ => format!("{game}-{build}"),
+        };
+        return Some((kind, version));
     }
     None
 }
@@ -3906,7 +4096,9 @@ fn copy_content(game_dir: &Path, kind: ProjectKind, source: &Path) -> Result<Pat
     let dir = game_dir.join(kind.dir());
     fs::create_dir_all(&dir).with_context(|| format!("cannot create {}", dir.display()))?;
     let target = dir.join(&file);
-    if target.exists() {
+    // A disabled twin counts as installed too; creating both would leave a
+    // file that can never be toggled.
+    if target.exists() || tntl_store::target_respecting_disabled(&target) != target {
         bail!("{file} is already installed in {}", dir.display());
     }
     fs::copy(source, &target).with_context(|| format!("cannot copy {file} to {}", dir.display()))?;
@@ -4082,15 +4274,18 @@ pub fn newest_log(instance_dir: &Path) -> Option<PathBuf> {
 /// One directory in the disk usage report.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DiskEntry {
+    /// Stable key the UI translates; `label` is the English fallback.
+    pub key: String,
     pub label: String,
     pub path: PathBuf,
     pub bytes: u64,
 }
 
 impl DiskEntry {
-    fn new(label: &str, path: PathBuf) -> Self {
+    fn new(key: &str, label: &str, path: PathBuf) -> Self {
         let bytes = dir_size(&path);
         Self {
+            key: key.to_string(),
             label: label.to_string(),
             path,
             bytes,
@@ -4177,6 +4372,26 @@ impl LauncherSettings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn refuses_to_touch_a_running_instance() {
+        let root = std::env::temp_dir().join(format!("tntl-running-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let launcher = Launcher::from_root(Some(root.clone()));
+        launcher.create_instance(&Instance::new("live", "1.20.1")).unwrap();
+        // The test process itself is a live pid on Linux.
+        launcher.mark_running("live", std::process::id()).unwrap();
+        assert!(launcher.delete_instance("live").is_err());
+        launcher.clear_running("live");
+        assert_eq!(launcher.running_pid("live"), None);
+        launcher.delete_instance("live").unwrap();
+        // A marker whose process is gone is cleaned up instead of blocking.
+        launcher.create_instance(&Instance::new("stale", "1.20.1")).unwrap();
+        launcher.mark_running("stale", 0).unwrap();
+        assert_eq!(launcher.running_pid("stale"), None);
+        launcher.delete_instance("stale").unwrap();
+        let _ = fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn launch_requires_an_account() {

@@ -42,6 +42,16 @@ watch(
   },
 );
 
+// The selected instance can be deleted (or the list can load late).
+watch(
+  () => props.instances,
+  (list) => {
+    if (!list.some((entry) => entry.name === storageInstance.value)) {
+      storageInstance.value = list[0]?.name ?? null;
+    }
+  },
+);
+
 async function saveSettings() {
   savingSettings.value = true;
   settingsStatus.value = null;
@@ -119,7 +129,10 @@ async function cleanup() {
   try {
     const report = await api.cleanupInstance(storageInstance.value);
     storageStatus.value = report.removed.length
-      ? t("settings.cleanupDone", { list: report.removed.join(", "), size: formatBytes(report.bytes) })
+      ? t("settings.cleanupDone", {
+          list: report.removed.map((key) => t(`settings.cleanupKind.${key}`)).join(", "),
+          size: formatBytes(report.bytes),
+        })
       : t("settings.nothingToClean");
     await loadUsage();
   } catch (cause) {
@@ -486,8 +499,8 @@ async function copyRoot() {
       </div>
 
       <div v-if="usage" class="usage-list">
-        <div v-for="entry in usage.entries" :key="entry.label" class="usage-row">
-          <span>{{ entry.label }}</span>
+        <div v-for="entry in usage.entries" :key="entry.key" class="usage-row">
+          <span>{{ t(`settings.disk.${entry.key}`) }}</span>
           <span class="mono usage-path">{{ entry.path }}</span>
           <strong class="mono">{{ formatBytes(entry.bytes) }}</strong>
         </div>

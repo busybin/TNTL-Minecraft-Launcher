@@ -129,8 +129,10 @@ pub(super) fn run(
 
     // Profiles without processors predate the 1.13 patching scheme: the loader
     // jar ships inside the installer, and the vanilla client jar is used as-is.
+    // Processors do not replace those jars, so extract installer-provided
+    // artifacts in both branches.
+    let extracted = install_bundled_jars(&profile, &json, &mut archive, roots)?;
     if profile.processors.is_empty() {
-        let extracted = install_bundled_jars(&profile, &mut archive, roots)?;
         drop(archive);
         installer_download_libraries(installer, &profile, progress)?;
         atomic_write(&target_json, &version_bytes)?;
@@ -222,7 +224,7 @@ struct BundledJar {
     sha1: Option<String>,
 }
 
-fn bundled_jars(profile: &InstallProfile) -> Vec<BundledJar> {
+fn bundled_jars(profile: &InstallProfile, json: &VersionJson) -> Vec<BundledJar> {
     let mut jars = Vec::new();
     if let Some(install) = &profile.install
         && !install.file_path.is_empty()
@@ -236,7 +238,10 @@ fn bundled_jars(profile: &InstallProfile) -> Vec<BundledJar> {
             sha1: None,
         });
     }
-    for library in &profile.libraries {
+    // Both lists can name an artifact with an empty URL, which means the
+    // installer ships it under `maven/` instead of a repository. 1.13-1.16.5
+    // profiles do this for the launch jar, which is declared in `version.json`.
+    for library in profile.libraries.iter().chain(json.libraries.iter()) {
         let Some(artifact) = library
             .downloads
             .as_ref()
@@ -247,9 +252,10 @@ fn bundled_jars(profile: &InstallProfile) -> Vec<BundledJar> {
         let Some(path) = artifact.path.as_ref().filter(|path| !path.is_empty()) else {
             continue;
         };
-        // An empty URL means the artifact is not published anywhere: the
-        // installer carries it under `maven/`.
         if !artifact.url.trim().is_empty() {
+            continue;
+        }
+        if jars.iter().any(|jar| &jar.relative == path) {
             continue;
         }
         jars.push(BundledJar {
@@ -263,10 +269,11 @@ fn bundled_jars(profile: &InstallProfile) -> Vec<BundledJar> {
 
 fn install_bundled_jars(
     profile: &InstallProfile,
+    json: &VersionJson,
     archive: &mut zip::ZipArchive<File>,
     roots: &RootLayout,
 ) -> Result<usize, ForgeError> {
-    let jars = bundled_jars(profile);
+    let jars = bundled_jars(profile, json);
     for jar in &jars {
         let bytes = read_entry(archive, &jar.entry)?
             .ok_or_else(|| ForgeError::Zip(format!("installer entry {} is missing", jar.entry)))?;
@@ -834,7 +841,7 @@ mod tests {
         )
         .unwrap();
         assert!(profile.processors.is_empty());
-        let infos = bundled_jars(&profile);
+        let infos = bundled_jars(&profile, &VersionJson::default());
         assert_eq!(infos.len(), 1);
         assert_eq!(infos[0].entry, "forge-1.7.10-10.13.4.1614-1.7.10-universal.jar");
         assert_eq!(
@@ -863,7 +870,7 @@ mod tests {
             }"#,
         )
         .unwrap();
-        let infos = bundled_jars(&profile);
+        let infos = bundled_jars(&profile, &VersionJson::default());
         assert_eq!(infos.len(), 1);
         assert_eq!(
             infos[0].entry,
@@ -874,6 +881,40 @@ mod tests {
             Some("029250575d3aa2cf80b56dffb66238a1eeaea2ac")
         );
         assert!(installer_provides(&profile, &profile.libraries[0]));
+    }
+
+    #[test]
+    fn extracts_processor_profiles_bundled_jars() {
+        // 1.13-1.16.5 profiles have processors *and* ship the launch jar in
+        // `maven/`, declared with an empty URL in version.json.
+        let profile: InstallProfile = serde_json::from_str(
+            r#"{
+                "json": "/version.json",
+                "processors": [{"jar": "net.minecraftforge:installer:1"}],
+                "libraries": [{
+                    "name": "net.minecraftforge:forge:1.16.5-36.2.34:universal",
+                    "downloads": {"artifact": {
+                        "path": "net/minecraftforge/forge/1.16.5-36.2.34/forge-1.16.5-36.2.34-universal.jar",
+                        "url": ""
+                    }}
+                }]
+            }"#,
+        )
+        .unwrap();
+        let json: VersionJson = serde_json::from_str(
+            r#"{"id": "1.16.5-forge-36.2.34", "inheritsFrom": "1.16.5", "libraries": [{
+                "name": "net.minecraftforge:forge:1.16.5-36.2.34",
+                "downloads": {"artifact": {
+                    "path": "net/minecraftforge/forge/1.16.5-36.2.34/forge-1.16.5-36.2.34.jar",
+                    "url": ""
+                }}
+            }]}"#,
+        )
+        .unwrap();
+        let infos = bundled_jars(&profile, &json);
+        let entries: Vec<&str> = infos.iter().map(|info| info.entry.as_str()).collect();
+        assert!(entries.contains(&"maven/net/minecraftforge/forge/1.16.5-36.2.34/forge-1.16.5-36.2.34.jar"));
+        assert!(entries.contains(&"maven/net/minecraftforge/forge/1.16.5-36.2.34/forge-1.16.5-36.2.34-universal.jar"));
     }
 
     #[test]
@@ -889,6 +930,6 @@ mod tests {
         )
         .unwrap();
         assert!(!installer_provides(&profile, &profile.libraries[0]));
-        assert!(bundled_jars(&profile).is_empty());
+        assert!(bundled_jars(&profile, &VersionJson::default()).is_empty());
     }
 }

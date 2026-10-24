@@ -78,12 +78,13 @@ impl<'a> Installer<'a> {
         options: &InstallOptions,
         progress: &(dyn Fn(InstallEvent) + Send + Sync),
     ) -> Result<InstallReport, SourceError> {
-        let manifest = self.http.version_manifest()?;
         progress(InstallEvent::new("manifest", 1, 1));
 
         // Version chain, target first. A version JSON that already exists on
         // disk wins: loader profiles are written by us and never appear in the
-        // Mojang manifest.
+        // Mojang manifest. The manifest itself is only fetched when a JSON is
+        // missing, so repairing an installed instance works offline.
+        let mut manifest = None;
         let mut chain = Vec::new();
         let mut current = Some(id.to_string());
         while let Some(version_id) = current {
@@ -93,8 +94,14 @@ impl<'a> Installer<'a> {
             let json = match self.load_local_version(&version_id) {
                 Some(json) => json,
                 None => {
-                    let summary = self.http.find_version(&manifest, &version_id)?;
-                    self.fetch_and_store_version(&summary)?
+                    let fetched = match manifest.take() {
+                        Some(fetched) => fetched,
+                        None => self.http.version_manifest()?,
+                    };
+                    let summary = self.http.find_version(&fetched, &version_id)?;
+                    let json = self.fetch_and_store_version(&summary)?;
+                    manifest = Some(fetched);
+                    json
                 }
             };
             current = json.inherits_from.clone();
@@ -175,14 +182,22 @@ impl<'a> Installer<'a> {
             && let Some(index_ref) = &asset_index
         {
             let index_path = self.roots.asset_index(&index_ref.id);
-            let bytes_json = std::fs::read(&index_path).map_err(|error| SourceError::Io {
-                path: index_path.clone(),
-                source: error,
-            })?;
-            let index: AssetIndex = serde_json::from_slice(&bytes_json).map_err(|error| SourceError::Io {
-                path: index_path.clone(),
-                source: std::io::Error::new(std::io::ErrorKind::InvalidData, error),
-            })?;
+            // A profile can name an index without publishing a URL. Without a
+            // local copy there is simply nothing to install; failing here read
+            // like a launcher bug.
+            let index: AssetIndex = match std::fs::read(&index_path) {
+                Ok(bytes_json) => serde_json::from_slice(&bytes_json).map_err(|error| SourceError::Io {
+                    path: index_path.clone(),
+                    source: std::io::Error::new(std::io::ErrorKind::InvalidData, error),
+                })?,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => AssetIndex::default(),
+                Err(error) => {
+                    return Err(SourceError::Io {
+                        path: index_path.clone(),
+                        source: error,
+                    });
+                }
+            };
             let mut assets = Vec::new();
             let mut queued = HashSet::new();
             for object in index.objects.values() {
@@ -339,13 +354,12 @@ impl<'a> Installer<'a> {
                         };
                         let mut last = 0u64;
                         let result = self.http.download(request, &mut |size| {
-                            // A retry restarts the byte counter of this file;
-                            // drop the bytes it reported before so the total
-                            // does not shrink (or wrap around).
-                            if size < last {
-                                bytes.fetch_sub(last as usize, Ordering::Relaxed);
+                            // A retry restarts this file's counter at zero. Only
+                            // forward deltas are added, so the total never
+                            // shrinks and retried bytes are not counted twice.
+                            if size > last {
+                                bytes.fetch_add((size - last) as usize, Ordering::Relaxed);
                             }
-                            bytes.fetch_add(size.saturating_sub(last) as usize, Ordering::Relaxed);
                             last = size;
                             // At most one event per 100 ms keeps the channel
                             // cheap while still tracking slow connections.

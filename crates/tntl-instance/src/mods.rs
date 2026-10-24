@@ -75,7 +75,7 @@ pub fn scan(dir: &Path) -> io::Result<Vec<ModInfo>> {
         let meta = entry.metadata().ok();
         let size = meta.as_ref().map(|meta| meta.len()).unwrap_or_default();
         let modified = meta.as_ref().and_then(modified_secs).unwrap_or_default();
-        let metadata = read_metadata(&entry.path()).unwrap_or_default();
+        let (metadata, nested) = read_jar(&entry.path());
         let Metadata {
             id,
             name,
@@ -84,7 +84,7 @@ pub fn scan(dir: &Path) -> io::Result<Vec<ModInfo>> {
             depends,
             mut provides,
         } = metadata;
-        provides.extend(read_nested_ids(&entry.path()));
+        provides.extend(nested);
         let fallback = stem.trim_end_matches(".jar").to_string();
         let info = ModInfo {
             id: id.unwrap_or_else(|| fallback.clone()),
@@ -109,9 +109,11 @@ pub fn scan(dir: &Path) -> io::Result<Vec<ModInfo>> {
     for (info, _, _) in &mut mods {
         info.duplicate = info.enabled && counts.get(&info.id).copied().unwrap_or(0) > 1;
     }
+    // Disabled jars count as installed: proposing to download a second copy of
+    // a switched-off library would put two jars with the same mod id in `mods/`,
+    // which the loader refuses to start with.
     let installed: Vec<String> = mods
         .iter()
-        .filter(|(info, _, _)| info.enabled)
         .flat_map(|(info, _, provides)| std::iter::once(info.id.clone()).chain(provides.iter().cloned()))
         .collect();
     let fabric_api = installed.iter().any(|id| id == "fabric-api");
@@ -188,21 +190,32 @@ const BUILTIN_MODS: &[&str] = &[
     "lowcodefml",
 ];
 
-fn read_metadata(path: &Path) -> io::Result<Metadata> {
-    let file = fs::File::open(path)?;
-    let mut archive = zip::ZipArchive::new(file).map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+/// Metadata and bundled module ids of one jar. Both live in the same archive,
+/// so it is opened once.
+fn read_jar(path: &Path) -> (Metadata, Vec<String>) {
+    let Ok(file) = fs::File::open(path) else {
+        return (Metadata::default(), Vec::new());
+    };
+    let Ok(mut archive) = zip::ZipArchive::new(file) else {
+        return (Metadata::default(), Vec::new());
+    };
+    let metadata = read_metadata(&mut archive).unwrap_or_default();
+    let nested = read_nested_ids(&mut archive);
+    (metadata, nested)
+}
 
-    if let Some(bytes) = read_entry(&mut archive, "fabric.mod.json")? {
+fn read_metadata(archive: &mut zip::ZipArchive<fs::File>) -> io::Result<Metadata> {
+    if let Some(bytes) = read_entry(archive, "fabric.mod.json")? {
         return Ok(parse_json(&bytes, ModLoader::Fabric, &["id", "name", "version"]));
     }
-    if let Some(bytes) = read_entry(&mut archive, "quilt.mod.json")? {
+    if let Some(bytes) = read_entry(archive, "quilt.mod.json")? {
         return Ok(parse_quilt(&bytes));
     }
     for (name, loader) in [
         ("META-INF/neoforge.mods.toml", ModLoader::NeoForge),
         ("META-INF/mods.toml", ModLoader::Forge),
     ] {
-        if let Some(bytes) = read_entry(&mut archive, name)? {
+        if let Some(bytes) = read_entry(archive, name)? {
             return Ok(parse_mods_toml(&bytes, loader));
         }
     }
@@ -211,14 +224,8 @@ fn read_metadata(path: &Path) -> io::Result<Metadata> {
 
 /// Ids shipped inside `META-INF/jars/`, so bundled dependencies do not show up
 /// as missing.
-fn read_nested_ids(path: &Path) -> Vec<String> {
+fn read_nested_ids(archive: &mut zip::ZipArchive<fs::File>) -> Vec<String> {
     const MAX_JAR: u64 = 16 * 1024 * 1024;
-    let Ok(file) = fs::File::open(path) else {
-        return Vec::new();
-    };
-    let Ok(mut archive) = zip::ZipArchive::new(file) else {
-        return Vec::new();
-    };
     let names: Vec<String> = (0..archive.len())
         .filter_map(|index| archive.by_index(index).ok().map(|entry| entry.name().to_string()))
         .filter(|name| name.starts_with("META-INF/jars/") && name.ends_with(".jar"))

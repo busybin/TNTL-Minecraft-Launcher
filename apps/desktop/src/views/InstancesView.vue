@@ -61,7 +61,8 @@ async function loadIcons() {
       delete broken.value[instance.name];
       continue;
     }
-    if (iconCache.value[instance.name]?.path === path) continue;
+    // The icon file keeps its name (`icon.png`) when replaced, so the cached
+    // bitmap is refreshed on every list change.
     forgetIcon(instance.name);
     delete broken.value[instance.name];
     try {

@@ -78,14 +78,16 @@ fn checked_path(game_dir: &Path, file: &str) -> Result<PathBuf, ScreenshotError>
 /// Read one PNG. The shell turns the bytes into a data URL.
 pub fn read(game_dir: &Path, file: &str) -> Result<Vec<u8>, ScreenshotError> {
     let path = checked_path(game_dir, file)?;
-    let bytes = fs::read(&path).map_err(|error| ScreenshotError::Io {
-        path: path.clone(),
-        source: error,
-    })?;
-    if bytes.len() as u64 > MAX_IMAGE_BYTES {
+    let size = fs::metadata(&path)
+        .map_err(|error| ScreenshotError::Io {
+            path: path.clone(),
+            source: error,
+        })?
+        .len();
+    if size > MAX_IMAGE_BYTES {
         return Err(ScreenshotError::Invalid(format!("{file} is too large")));
     }
-    Ok(bytes)
+    fs::read(&path).map_err(|error| ScreenshotError::Io { path, source: error })
 }
 
 pub fn delete(game_dir: &Path, file: &str) -> Result<(), ScreenshotError> {

@@ -159,6 +159,14 @@ impl Default for Instance {
     }
 }
 
+fn valid_instance_name(name: &str) -> bool {
+    !name.is_empty()
+        && name != "."
+        && name != ".."
+        && !name.contains(['/', '\\', ':'])
+        && !name.chars().any(char::is_control)
+}
+
 impl Instance {
     pub fn new(name: &str, version_id: &str) -> Self {
         Self {
@@ -181,6 +189,14 @@ impl Instance {
         })?;
         if instance.version_id.is_empty() {
             return Err(InstanceError::Invalid("version_id is empty".to_string()));
+        }
+        // Every consumer derives the instance directory from `name`, so a
+        // hand-edited name must not be able to point anywhere else.
+        if !valid_instance_name(&instance.name) {
+            return Err(InstanceError::Invalid(format!(
+                "unusable instance name {:?}",
+                instance.name
+            )));
         }
         Ok(instance)
     }
@@ -231,6 +247,21 @@ fn now() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rejects_instance_names_that_escape_the_directory() {
+        let dir = std::env::temp_dir().join(format!("tntl-name-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let mut instance = Instance::new("ok", "1.20.1");
+        instance.save(&dir).unwrap();
+        for bad in ["../evil", "a/b", "..", ""] {
+            let mut broken = Instance::new("ok", "1.20.1");
+            broken.name = bad.to_string();
+            broken.save(&dir).unwrap();
+            assert!(Instance::load(&dir).is_err(), "{bad:?} was accepted");
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn round_trips() {

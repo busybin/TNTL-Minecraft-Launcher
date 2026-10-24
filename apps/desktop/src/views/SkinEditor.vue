@@ -95,9 +95,9 @@ function onGalleryPreview(item: { nickname: string | null; skin: ArrayBuffer; sl
 async function usePreview() {
   const item = preview.value;
   if (!item) return;
-  const next = item.nickname
-    ? api.applyOnlineSkin(current.value.id, item.nickname, "auto")
-    : api.applyGallerySkin(current.value.id, Array.from(new Uint8Array(item.bytes)), item.slim);
+  // Wear exactly the texture that was previewed: re-resolving a nickname can
+  // answer from another source and install a different skin.
+  const next = api.applyGallerySkin(current.value.id, Array.from(new Uint8Array(item.bytes)), item.slim);
   clearPreview();
   await apply(next, t("skin.onlineApplied"));
 }

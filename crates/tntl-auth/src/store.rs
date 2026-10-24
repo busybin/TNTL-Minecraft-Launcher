@@ -195,6 +195,22 @@ impl AccountStore {
         Ok(store)
     }
 
+    /// Read, mutate and write under a process-wide lock. Two commands (a
+    /// login poll and a token refresh) must not overwrite each other's edits,
+    /// and Microsoft rotates refresh tokens on every use.
+    pub fn update<T>(
+        root: &Path,
+        mutate: impl FnOnce(&mut AccountStore) -> Result<T, AuthError>,
+    ) -> Result<T, AuthError> {
+        use std::sync::Mutex;
+        static LOCK: Mutex<()> = Mutex::new(());
+        let _guard = LOCK.lock().unwrap_or_else(|poison| poison.into_inner());
+        let mut store = Self::load(root)?;
+        let value = mutate(&mut store)?;
+        store.save()?;
+        Ok(value)
+    }
+
     pub fn save(&self) -> Result<(), AuthError> {
         tntl_store::atomic_write_private_json(&self.path, &self.data)?;
         Ok(())
@@ -269,11 +285,19 @@ pub fn skins_dir(root: &Path) -> PathBuf {
     root.join("skins")
 }
 
+/// Ids come from the callers, including IPC; only a bare file name may be
+/// joined to the skins directory.
+fn safe_id(id: &str) -> bool {
+    !id.is_empty() && id != "." && id != ".." && !id.contains(['/', '\\', ':']) && !id.chars().any(char::is_control)
+}
+
 pub fn skin_path(root: &Path, id: &str) -> PathBuf {
+    let id = if safe_id(id) { id } else { "invalid" };
     skins_dir(root).join(format!("{id}.png"))
 }
 
 pub fn cape_path(root: &Path, id: &str) -> PathBuf {
+    let id = if safe_id(id) { id } else { "invalid" };
     skins_dir(root).join(format!("{id}.cape.png"))
 }
 

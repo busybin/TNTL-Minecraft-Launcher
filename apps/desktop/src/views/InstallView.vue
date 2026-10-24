@@ -609,7 +609,7 @@ watch(installing, (now, before) => {
   border-radius: 0;
   background: transparent;
   color: var(--text);
-  text-align: left;
+  text-align: start;
 }
 
 .local-head:hover {
@@ -659,7 +659,7 @@ watch(installing, (now, before) => {
 
 .local-bytes {
   color: var(--muted-2);
-  text-align: right;
+  text-align: end;
 }
 
 .local-use {
@@ -692,7 +692,7 @@ watch(installing, (now, before) => {
   border: 0;
   border-radius: 0;
   background: transparent;
-  text-align: left;
+  text-align: start;
   color: var(--text);
   border-bottom: 1px solid var(--surface-3);
 }
@@ -721,7 +721,7 @@ watch(installing, (now, before) => {
 .row .date {
   color: var(--muted-2);
   font-size: 11.5px;
-  text-align: right;
+  text-align: end;
 }
 
 .row .chev {

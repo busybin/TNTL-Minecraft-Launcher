@@ -371,11 +371,17 @@ function onLoaderProgress(event: InstallEvent) {
 }
 
 onMounted(async () => {
-  unlisten = [
-    await events.onModProgress(onProgress),
-    await events.onPackProgress(onPackProgress),
-    await events.onInstallProgress(onLoaderProgress),
-  ];
+  for (const listen of [
+    () => events.onModProgress(onProgress),
+    () => events.onPackProgress(onPackProgress),
+    () => events.onInstallProgress(onLoaderProgress),
+  ]) {
+    try {
+      unlisten.push(await listen());
+    } catch {
+      // Progress bars are optional; the page itself must still load.
+    }
+  }
   try {
     config.value = await api.loadInstance(props.name);
     name.value = config.value.name;
@@ -885,6 +891,8 @@ async function importWorld() {
 }
 
 async function restoreWorld(backup: WorldBackup) {
+  // The backend imports a world; it cannot replace the damaged save, so say so.
+  if (!window.confirm(t("editor.worldRestoreConfirm", { name: backup.file }))) return;
   worldBusy.value = backup.file;
   try {
     const world = await api.importWorld(config.value?.name ?? props.name, backup.path);
@@ -934,6 +942,8 @@ async function duplicate() {
   duplicating.value = true;
   try {
     await api.duplicateInstance(props.name, target);
+    duplicateOpen.value = false;
+    duplicateName.value = "";
     emit("duplicated", target);
   } catch (cause) {
     error.value = String(cause);
@@ -1208,9 +1218,15 @@ async function applyPackUpdate(target: PackTarget) {
     const report = await api.updatePack(props.name, target.version_id);
     bundleStatus.value = t("editor.packUpdated", { version: report.version_number });
     packUpdate.value = null;
-    config.value = await api.loadInstance(props.name);
+    // Only the fields the update touched: reloading the whole config would
+    // throw away unsaved edits in the other tabs.
+    const fresh = await api.loadInstance(props.name);
+    if (config.value) {
+      config.value.version_id = fresh.version_id;
+      config.value.game_dir = fresh.game_dir;
+    }
     await Promise.all([reloadMods(), reloadContent(), reloadLoader()]);
-    emit("saved", config.value.name);
+    emit("saved", config.value?.name ?? props.name);
   } catch (cause) {
     const message = String(cause);
     if (!maybePromptJava(message, () => void applyPackUpdate(target))) error.value = message;
@@ -1682,7 +1698,7 @@ async function save() {
                   {{ world.version ?? "?" }} · {{ world.game_mode ?? "?" }} · {{ formatBytes(world.size) }}
                   <template v-if="world.seed !== null"> · {{ t("editor.seed", { seed: world.seed }) }}</template>
                   <template v-if="world.last_played_ms"> · {{ worldPlayed(world) }}</template>
-                  <template v-if="world.hardcore"> · hardcore</template>
+                  <template v-if="world.hardcore"> · {{ t("editor.hardcore") }}</template>
                 </small>
               </div>
               <button class="ghost small" :disabled="worldBusy !== null" @click="duplicateWorld(world)">
@@ -2145,6 +2161,10 @@ async function save() {
   transform: rotate(180deg);
 }
 
+[dir="rtl"] .back svg {
+  transform: none;
+}
+
 .head-art {
   flex: none;
   width: 54px;
@@ -2261,7 +2281,7 @@ async function save() {
   color: var(--muted);
   font-size: 12px;
   border-radius: 9px;
-  text-align: left;
+  text-align: start;
 }
 
 .side-item:hover:not(:disabled) {

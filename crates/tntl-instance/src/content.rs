@@ -101,7 +101,14 @@ fn mod_named(game_dir: &Path, needle: &str) -> bool {
     };
     entries.flatten().any(|entry| {
         let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
-        name.ends_with(".jar") && name.contains(needle)
+        if !name.ends_with(".jar") {
+            return false;
+        }
+        // Match the first token only: `spider-iris-fix.jar` is not Iris.
+        name.trim_end_matches(".jar")
+            .split(['-', '_', '.'])
+            .next()
+            .is_some_and(|token| token == needle)
     })
 }
 
@@ -278,6 +285,20 @@ fn pack_entries(options: &Options) -> Vec<String> {
     let raw = options.get("resourcePacks").unwrap_or("[]");
     serde_json::from_str(raw).unwrap_or_default()
 }
+
+/// Read a UTF-8 text file, replacing invalid bytes instead of failing. One bad
+/// byte in `options.txt` must not make the instance unlaunchable.
+fn read_text(path: &Path) -> Result<String, ContentError> {
+    let bytes = match fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(String::new()),
+        Err(error) => return Err(io_error(path, error)),
+    };
+    Ok(match String::from_utf8(bytes) {
+        Ok(text) => text,
+        Err(error) => String::from_utf8_lossy(error.as_bytes()).into_owned(),
+    })
+}
 /// `options.txt`: one `key:value` per line, order preserved.
 struct Options {
     lines: Vec<String>,
@@ -285,11 +306,7 @@ struct Options {
 
 impl Options {
     fn load(path: &Path) -> Result<Self, ContentError> {
-        let text = match fs::read_to_string(path) {
-            Ok(text) => text,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
-            Err(error) => return Err(io_error(path, error)),
-        };
+        let text = read_text(path)?;
         Ok(Self {
             lines: text.lines().map(ToString::to_string).collect(),
         })
@@ -329,11 +346,7 @@ struct Properties {
 
 impl Properties {
     fn load(path: &Path) -> Result<Self, ContentError> {
-        let text = match fs::read_to_string(path) {
-            Ok(text) => text,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
-            Err(error) => return Err(io_error(path, error)),
-        };
+        let text = read_text(path)?;
         Ok(Self {
             lines: text.lines().map(ToString::to_string).collect(),
         })

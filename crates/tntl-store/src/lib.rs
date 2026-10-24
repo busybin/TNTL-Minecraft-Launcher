@@ -63,7 +63,7 @@ impl RootLayout {
     }
 
     pub fn library(&self, relative: &str) -> PathBuf {
-        self.libraries_dir().join(relative)
+        join_relative(&self.libraries_dir(), relative)
     }
 
     pub fn assets_dir(&self) -> PathBuf {
@@ -71,18 +71,23 @@ impl RootLayout {
     }
 
     pub fn asset_index(&self, id: &str) -> PathBuf {
-        self.assets_dir().join("indexes").join(format!("{id}.json"))
+        join_relative(&self.assets_dir().join("indexes"), &format!("{id}.json"))
     }
 
     /// Pre-1.7 indexes are virtual: the game reads a plain tree of asset names
     /// instead of the hashed object store.
     pub fn assets_virtual_dir(&self, id: &str) -> PathBuf {
-        self.assets_dir().join("virtual").join(id)
+        join_relative(&self.assets_dir().join("virtual"), id)
     }
 
     pub fn asset_object(&self, hash: &str) -> PathBuf {
-        let prefix = hash.get(..2).unwrap_or("00");
-        self.assets_dir().join("objects").join(prefix).join(hash)
+        if hash.len() == 40 && hash.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            return self.assets_dir().join("objects").join(&hash[..2]).join(hash);
+        }
+        // Not a SHA-1: keep the value from escaping the object store.
+        let safe: String = hash.chars().filter(|c| c.is_ascii_alphanumeric()).collect();
+        let safe = if safe.is_empty() { "invalid".to_string() } else { safe };
+        self.assets_dir().join("objects").join("invalid").join(safe)
     }
 
     pub fn asset_object_url(hash: &str) -> String {
@@ -95,8 +100,22 @@ impl RootLayout {
     }
 
     pub fn log_config(&self, id: &str) -> PathBuf {
-        self.assets_dir().join("log_configs").join(id)
+        join_relative(&self.assets_dir().join("log_configs"), id)
     }
+}
+
+/// Join a path taken from version JSON onto a root directory. Components that
+/// would escape (absolute paths, `..`, drive letters) are dropped so a crafted
+/// version file cannot make the launcher write outside its root.
+fn join_relative(base: &Path, relative: &str) -> PathBuf {
+    let mut out = base.to_path_buf();
+    for part in relative.split(['/', '\\']) {
+        if part.is_empty() || part == "." || part == ".." || part.contains(':') {
+            continue;
+        }
+        out.push(part);
+    }
+    out
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -170,10 +189,23 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), StoreError> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|error| io_err(parent, error))?;
     }
-    let temp = path.with_extension(format!("tmp.{}", std::process::id()));
+    let temp = temp_path(path);
     fs::write(&temp, bytes).map_err(|error| io_err(&temp, error))?;
     fs::rename(&temp, path).map_err(|error| io_err(path, error))?;
     Ok(())
+}
+
+/// Unique sibling path for the write-then-rename dance. A pid alone is not
+/// enough: several commands in one process write the same file.
+fn temp_path(path: &Path) -> PathBuf {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().to_string())
+        .unwrap_or_else(|| "tmp".to_string());
+    path.with_file_name(format!(".{name}.{}.{seq}.tmp", std::process::id()))
 }
 
 /// Write JSON with stable pretty formatting.
@@ -193,7 +225,7 @@ pub fn atomic_write_private(path: &Path, bytes: &[u8]) -> Result<(), StoreError>
             let _ = fs::set_permissions(parent, fs::Permissions::from_mode(0o700));
         }
     }
-    let temp = path.with_extension(format!("tmp.{}", std::process::id()));
+    let temp = temp_path(path);
     #[cfg(unix)]
     {
         use std::io::Write;
@@ -261,6 +293,8 @@ pub fn target_respecting_disabled(path: &Path) -> PathBuf {
 }
 
 /// Extract a natives jar into `dest`, skipping excluded prefixes.
+const MAX_NATIVE_BYTES: u64 = 256 * 1024 * 1024;
+
 pub fn extract_natives(jar: &Path, dest: &Path, excludes: &[String]) -> Result<usize, StoreError> {
     let file = File::open(jar).map_err(|error| io_err(jar, error))?;
     let mut archive = zip::ZipArchive::new(file).map_err(|error| StoreError::Zip(error.to_string()))?;
@@ -288,7 +322,15 @@ pub fn extract_natives(jar: &Path, dest: &Path, excludes: &[String]) -> Result<u
             fs::create_dir_all(parent).map_err(|error| io_err(parent, error))?;
         }
         let mut out = File::create(&target).map_err(|error| io_err(&target, error))?;
-        io::copy(&mut entry, &mut out).map_err(|error| io_err(&target, error))?;
+        // Natives jars are a few MB; a hostile one must not fill the disk.
+        let copied =
+            io::copy(&mut entry.by_ref().take(MAX_NATIVE_BYTES), &mut out).map_err(|error| io_err(&target, error))?;
+        if copied >= MAX_NATIVE_BYTES {
+            return Err(StoreError::Zip(format!(
+                "{} is too large to be a natives jar",
+                target.display()
+            )));
+        }
         written += 1;
     }
     Ok(written)
@@ -316,6 +358,42 @@ mod tests {
             Verify::Sha1Mismatch { .. }
         ));
         assert_eq!(verify_file(&dir.join("missing"), None, None), Verify::Missing);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn keeps_json_paths_inside_the_root() {
+        let roots = RootLayout::new("/tmp/tntl-root");
+        assert_eq!(
+            roots.library("net/minecraft/a.jar"),
+            std::path::PathBuf::from("/tmp/tntl-root/libraries/net/minecraft/a.jar")
+        );
+        assert_eq!(
+            roots.library("../../etc/evil.jar"),
+            std::path::PathBuf::from("/tmp/tntl-root/libraries/etc/evil.jar")
+        );
+        assert_eq!(
+            roots.asset_object("../../x"),
+            std::path::PathBuf::from("/tmp/tntl-root/assets/objects/invalid/x")
+        );
+        assert!(roots.asset_object(&"a".repeat(40)).ends_with(&"a".repeat(40)));
+    }
+
+    #[test]
+    fn concurrent_writes_leave_one_complete_file() {
+        let dir = std::env::temp_dir().join(format!("tntl-atomic-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("same.txt");
+        let payloads: Vec<String> = (0..8).map(|index| format!("payload-{index}").repeat(2048)).collect();
+        std::thread::scope(|scope| {
+            for payload in &payloads {
+                let path = path.clone();
+                scope.spawn(move || atomic_write(&path, payload.as_bytes()).unwrap());
+            }
+        });
+        let written = fs::read_to_string(&path).unwrap();
+        assert!(payloads.contains(&written), "file is a mix of two writes");
         fs::remove_dir_all(&dir).unwrap();
     }
 

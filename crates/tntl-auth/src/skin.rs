@@ -29,7 +29,7 @@ pub fn validate_skin(bytes: &[u8]) -> Result<(u32, u32), AuthError> {
             "width {width} is not a multiple of 64 (64, 128, 256 ... 1024)"
         )));
     }
-    if height != width && height * 2 != width {
+    if height != width && height.checked_mul(2) != Some(width) {
         return Err(AuthError::InvalidSkin(format!(
             "{width}x{height} is neither square nor the legacy 64x32 layout"
         )));
@@ -78,7 +78,9 @@ pub fn write_skin(root: &Path, id: &str, bytes: &[u8]) -> Result<std::path::Path
     let dir = skins_dir(root);
     std::fs::create_dir_all(&dir).map_err(|error| crate::io_error(&dir, error))?;
     let path = skin_path(root, id);
-    std::fs::write(&path, &skin.png).map_err(|error| crate::io_error(&path, error))?;
+    // This file is the only copy of an offline account's skin; never truncate
+    // it in place.
+    tntl_store::atomic_write(&path, &skin.png).map_err(|error| AuthError::InvalidSkin(error.to_string()))?;
     Ok(path)
 }
 
@@ -94,7 +96,7 @@ pub fn write_cape(root: &Path, id: &str, bytes: &[u8]) -> Result<std::path::Path
     let dir = skins_dir(root);
     std::fs::create_dir_all(&dir).map_err(|error| crate::io_error(&dir, error))?;
     let path = cape_path(root, id);
-    std::fs::write(&path, bytes).map_err(|error| crate::io_error(&path, error))?;
+    tntl_store::atomic_write(&path, bytes).map_err(|error| AuthError::InvalidSkin(error.to_string()))?;
     Ok(path)
 }
 
