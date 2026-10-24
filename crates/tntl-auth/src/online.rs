@@ -10,7 +10,7 @@
 use serde::Deserialize;
 use tntl_source::{Http, SourceError};
 
-use crate::{AuthError, valid_username, validate_skin};
+use crate::{AuthError, prepare_skin, valid_username};
 
 const MOJANG_PROFILE: &str = "https://api.mojang.com/users/profiles/minecraft";
 const MOJANG_SESSION: &str = "https://sessionserver.mojang.com/session/minecraft/profile";
@@ -214,12 +214,12 @@ pub fn mojang_skin(http: &Http, nickname: &str) -> Result<OnlineSkin, AuthError>
         .skin
         .ok_or_else(|| AuthError::NoOnlineSkin(nickname.to_string()))?;
     let png = http.get_bytes(&https(&texture.url), 2 * 1024 * 1024)?;
-    validate_skin(&png)?;
+    let skin = prepare_skin(&png)?;
     Ok(OnlineSkin {
         nickname: nickname.to_string(),
         name,
-        skin: png,
-        slim: is_slim(&texture),
+        skin: skin.png,
+        slim: metadata_model(&texture).or(skin.slim).unwrap_or(false),
         source: "Mojang".to_string(),
     })
 }
@@ -255,12 +255,12 @@ pub fn ely_skin(http: &Http, nickname: &str) -> Result<OnlineSkin, AuthError> {
         .skin
         .ok_or_else(|| AuthError::NoOnlineSkin(nickname.to_string()))?;
     let png = http.get_bytes(&https(&texture.url), 2 * 1024 * 1024)?;
-    validate_skin(&png)?;
+    let skin = prepare_skin(&png)?;
     Ok(OnlineSkin {
         nickname: nickname.to_string(),
         name: nickname.to_string(),
-        skin: png,
-        slim: is_slim(&texture),
+        skin: skin.png,
+        slim: metadata_model(&texture).or(skin.slim).unwrap_or(false),
         source: "ely.by".to_string(),
     })
 }
@@ -324,17 +324,14 @@ pub fn gallery(
         let Ok(png) = http.get_bytes(&https(&entry.url), 2 * 1024 * 1024) else {
             continue;
         };
-        if validate_skin(&png).is_err() {
+        let Ok(skin) = prepare_skin(&png) else {
             continue;
-        }
-        let slim = entry
-            .variant
-            .as_deref()
-            .or(entry.model.as_deref())
-            .map(|value| value.eq_ignore_ascii_case("slim") || value.eq_ignore_ascii_case("alex"));
+        };
+        // Most uploads come back as `unknown`; the pixels decide then.
+        let slim = model_flag(entry.variant.as_deref().or(entry.model.as_deref())).or(skin.slim);
         skins.push(GallerySkin {
             id: entry.id,
-            skin: png,
+            skin: skin.png,
             time: entry.time.max(0.0) as u64,
             slim,
         });
@@ -342,12 +339,23 @@ pub fn gallery(
     Ok(GalleryPage { skins, next })
 }
 
-fn is_slim(texture: &TextureRef) -> bool {
-    texture
-        .metadata
-        .as_ref()
-        .and_then(|metadata| metadata.model.as_deref())
-        .is_some_and(|model| model.eq_ignore_ascii_case("slim"))
+/// The arm model a source reports, or `None` when it does not really know.
+fn model_flag(value: Option<&str>) -> Option<bool> {
+    let value = value?.trim();
+    if value.eq_ignore_ascii_case("slim") || value.eq_ignore_ascii_case("alex") {
+        Some(true)
+    } else if value.eq_ignore_ascii_case("steve")
+        || value.eq_ignore_ascii_case("classic")
+        || value.eq_ignore_ascii_case("wide")
+    {
+        Some(false)
+    } else {
+        None
+    }
+}
+
+fn metadata_model(texture: &TextureRef) -> Option<bool> {
+    model_flag(texture.metadata.as_ref()?.model.as_deref())
 }
 
 /// Texture URLs come back as plain `http://`, which some networks block.
@@ -404,7 +412,17 @@ mod tests {
     fn reads_slim_from_texture_metadata() {
         let body = br#"{"SKIN":{"url":"http://x/a.png","metadata":{"model":"slim"}}}"#;
         let textures: FlatTextures = serde_json::from_slice(body).unwrap();
-        assert!(is_slim(&textures.skin.unwrap()));
+        assert_eq!(metadata_model(&textures.skin.unwrap()), Some(true));
+    }
+
+    #[test]
+    fn ignores_unknown_arm_models() {
+        assert_eq!(model_flag(Some("slim")), Some(true));
+        assert_eq!(model_flag(Some("alex")), Some(true));
+        assert_eq!(model_flag(Some("classic")), Some(false));
+        assert_eq!(model_flag(Some("steve")), Some(false));
+        assert_eq!(model_flag(Some("unknown")), None);
+        assert_eq!(model_flag(None), None);
     }
 
     #[test]

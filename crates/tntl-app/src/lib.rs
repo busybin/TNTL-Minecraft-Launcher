@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 pub use tntl_auth::{AccountKind, DeviceCode, MsaProfile, SkinModel, StoredAccount};
-use tntl_auth::{AccountStore, MsaSession, read_skin, skin_path, validate_skin};
+use tntl_auth::{AccountStore, MsaSession, read_skin, skin_path};
 use tntl_curseforge::{ContentSources, CurseForge, SourceEntry};
 use tntl_instance::Instance;
 pub use tntl_instance::datapacks::DatapackInfo;
@@ -647,8 +647,10 @@ impl Launcher {
 
     /// Wear a gallery texture directly (no nickname attached).
     pub fn apply_gallery_skin(&self, id: &str, skin: &[u8], slim: bool) -> Result<AccountView> {
-        tntl_auth::validate_skin(skin)?;
-        self.set_account_skin(id, skin, Some(if slim { "slim" } else { "wide" }))
+        let skin = tntl_auth::prepare_skin(skin)?;
+        // The texture itself is a better witness than the upload's tag.
+        let slim = skin.slim.unwrap_or(slim);
+        self.set_account_skin(id, &skin.png, Some(if slim { "slim" } else { "wide" }))
     }
 
     /// One page of the public gallery; `after` is the cursor from the previous
@@ -705,7 +707,10 @@ impl Launcher {
 
     /// Store and, for Microsoft accounts, upload a skin.
     pub fn set_account_skin(&self, id: &str, png: &[u8], skin_model: Option<&str>) -> Result<AccountView> {
-        validate_skin(png)?;
+        // Legacy 64x32 textures are expanded here so the game, the generated
+        // resource pack and the preview all get the square layout.
+        let skin = tntl_auth::prepare_skin(png)?;
+        let png = skin.png.as_slice();
         let mut store = AccountStore::load(&self.root)?;
         let mut account = store.get(id).cloned().with_context(|| format!("no account {id}"))?;
         if let Some(model) = skin_model {

@@ -3800,6 +3800,7 @@ name = "tntl-auth"
 version = "2.0.0"
 dependencies = [
  "md-5",
+ "png 0.18.1",
  "reqwest 0.12.28",
  "serde",
  "serde_json",
