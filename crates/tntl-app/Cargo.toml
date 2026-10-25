@@ -7,6 +7,7 @@ license.workspace = true
 
 [dependencies]
 tntl-auth = { path = "../tntl-auth" }
+tntl-doctor = { path = "../tntl-doctor" }
 tntl-curseforge = { path = "../tntl-curseforge" }
 tntl-forge = { path = "../tntl-forge" }
 tntl-ftb = { path = "../tntl-ftb" }

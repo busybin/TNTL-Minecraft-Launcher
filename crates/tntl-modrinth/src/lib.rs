@@ -40,6 +40,10 @@ pub struct Filter {
     pub game_version: String,
     /// Modrinth loader key: `fabric`, `quilt`, `forge` or `neoforge`.
     pub loader: String,
+    /// Loader keys a build may carry instead of [`Self::loader`]. NeoForge
+    /// 1.20.1 is a Forge fork and loads Forge mods, which Modrinth tags
+    /// `forge` only.
+    pub accept: Vec<String>,
 }
 
 impl Filter {
@@ -55,6 +59,7 @@ impl Filter {
         Self {
             game_version: game_version.into(),
             loader,
+            accept: Vec::new(),
         }
     }
 
@@ -63,7 +68,27 @@ impl Filter {
         Self {
             game_version: game_version.into(),
             loader: String::new(),
+            accept: Vec::new(),
         }
+    }
+
+    /// Also accept builds tagged for another loader.
+    pub fn accepting(mut self, loader: impl Into<String>) -> Self {
+        let loader = loader.into().to_ascii_lowercase();
+        if !loader.is_empty() && loader != self.loader && !self.accept.contains(&loader) {
+            self.accept.push(loader);
+        }
+        self
+    }
+
+    /// Loader keys a build may carry, own loader first.
+    fn loaders(&self) -> Vec<&str> {
+        let mut keys: Vec<&str> = Vec::new();
+        if self.has_loader() {
+            keys.push(self.loader.as_str());
+        }
+        keys.extend(self.accept.iter().map(String::as_str));
+        keys
     }
 
     fn has_loader(&self) -> bool {
@@ -74,6 +99,12 @@ impl Filter {
     /// name the pack version, which is not a Minecraft version at all.
     fn has_game_version(&self) -> bool {
         !self.game_version.trim().is_empty()
+    }
+
+    /// Whether a build fits this filter. Public so the version picker can offer
+    /// only builds the instance can run.
+    pub fn accepts(&self, version: &Version) -> bool {
+        is_compatible(version, self)
     }
 }
 
@@ -300,6 +331,38 @@ pub enum InstallEvent {
     },
 }
 
+/// One build of a project, as offered by the version picker.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct VersionChoice {
+    pub id: String,
+    pub version_number: String,
+    /// `release`, `beta` or `alpha`.
+    pub version_type: String,
+    pub game_versions: Vec<String>,
+    pub loaders: Vec<String>,
+    pub date_published: String,
+    /// File the build installs.
+    pub file: String,
+    pub size: u64,
+}
+
+impl VersionChoice {
+    /// Build from a version, if it has a downloadable file.
+    pub fn from_version(version: &Version) -> Option<Self> {
+        let file = primary_file(version)?;
+        Some(Self {
+            id: version.id.clone(),
+            version_number: version.version_number.clone(),
+            version_type: version.version_type.clone(),
+            game_versions: version.game_versions.clone(),
+            loaders: version.loaders.clone(),
+            date_published: version.date_published.clone(),
+            file: file.filename.clone(),
+            size: file.size,
+        })
+    }
+}
+
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct InstalledMod {
     pub project_id: String,
@@ -317,6 +380,8 @@ struct Target {
     project: String,
     version_id: Option<String>,
     dependency: bool,
+    /// Overwrite an installed copy instead of reporting "already installed".
+    replace: bool,
 }
 
 /// A jar in an instance's `mods` directory, prepared for an update check.
@@ -378,21 +443,7 @@ impl<'a> Modrinth<'a> {
 
     /// Versions of `project` matching the filter, newest first.
     pub fn versions(&self, project: &str, filter: &Filter) -> Result<Vec<Version>, ModrinthError> {
-        let mut url = format!("{}/project/{}/version", endpoints::MODRINTH_API, encode(project));
-        let mut query = Vec::new();
-        if filter.has_game_version() {
-            query.push(format!(
-                "game_versions={}",
-                encode(&json_array([filter.game_version.trim()]))
-            ));
-        }
-        if filter.has_loader() {
-            query.push(format!("loaders={}", encode(&json_array([&filter.loader]))));
-        }
-        if !query.is_empty() {
-            url.push('?');
-            url.push_str(&query.join("&"));
-        }
+        let url = versions_url(project, filter);
         let mut versions: Vec<Version> = self.get_json(&url)?;
         versions.sort_by(|left, right| right.date_published.cmp(&left.date_published));
         Ok(versions)
@@ -634,18 +685,55 @@ impl<'a> Modrinth<'a> {
         kind: ProjectKind,
         progress: &mut dyn FnMut(InstallEvent),
     ) -> Result<Vec<InstalledMod>, ModrinthError> {
-        fs::create_dir_all(dir).map_err(|source| ModrinthError::Io {
-            path: dir.to_path_buf(),
-            source,
-        })?;
-        let mut queue: VecDeque<Target> = targets
+        let queue: VecDeque<Target> = targets
             .iter()
             .map(|project| Target {
                 project: project.clone(),
                 version_id: None,
                 dependency: false,
+                replace: false,
             })
             .collect();
+        self.install_queue(dir, queue, installed_ids, filter, kind, progress)
+    }
+
+    /// Install one specific build of a project and replace the copy the
+    /// instance already has. The version picker uses this to downgrade or to
+    /// take a build that is not the newest release.
+    #[allow(clippy::too_many_arguments)]
+    pub fn install_version(
+        &self,
+        dir: &Path,
+        project: &str,
+        version_id: &str,
+        installed_ids: &[String],
+        filter: &Filter,
+        kind: ProjectKind,
+        progress: &mut dyn FnMut(InstallEvent),
+    ) -> Result<Vec<InstalledMod>, ModrinthError> {
+        let queue: VecDeque<Target> = std::iter::once(Target {
+            project: project.to_string(),
+            version_id: Some(version_id.to_string()),
+            dependency: false,
+            replace: true,
+        })
+        .collect();
+        self.install_queue(dir, queue, installed_ids, filter, kind, progress)
+    }
+
+    fn install_queue(
+        &self,
+        dir: &Path,
+        mut queue: VecDeque<Target>,
+        installed_ids: &[String],
+        filter: &Filter,
+        kind: ProjectKind,
+        progress: &mut dyn FnMut(InstallEvent),
+    ) -> Result<Vec<InstalledMod>, ModrinthError> {
+        fs::create_dir_all(dir).map_err(|source| ModrinthError::Io {
+            path: dir.to_path_buf(),
+            source,
+        })?;
         let mut seen = HashSet::new();
         let mut installed = Vec::new();
 
@@ -666,7 +754,7 @@ impl<'a> Modrinth<'a> {
                 project: project.title.clone(),
             });
 
-            if is_installed(&project, installed_ids) {
+            if !target.replace && is_installed(&project, installed_ids) {
                 progress(InstallEvent::Skipped {
                     project: project.id.clone(),
                     title: project.title.clone(),
@@ -681,10 +769,10 @@ impl<'a> Modrinth<'a> {
                     if is_compatible(&version, filter) {
                         version
                     } else {
-                        self.latest(&project.id, filter)?
+                        self.latest(named(&project), filter)?
                     }
                 }
-                None => self.latest(&project.id, filter)?,
+                None => self.latest(named(&project), filter)?,
             };
 
             let file = primary_file(&version).ok_or_else(|| {
@@ -745,10 +833,19 @@ impl<'a> Modrinth<'a> {
                     project: dependency.project,
                     version_id: dependency.version_id,
                     dependency: true,
+                    replace: false,
                 }));
             }
         }
         Ok(installed)
+    }
+}
+
+fn named(project: &Project) -> &str {
+    if project.slug.is_empty() {
+        &project.id
+    } else {
+        &project.slug
     }
 }
 
@@ -819,6 +916,7 @@ fn required_dependencies(version: &Version) -> Vec<Target> {
                 project: project.clone(),
                 version_id: dependency.version_id.clone(),
                 dependency: true,
+                replace: false,
             })
         })
         .collect()
@@ -830,7 +928,11 @@ fn is_compatible(version: &Version, filter: &Filter) -> bool {
             .game_versions
             .iter()
             .any(|game| game == filter.game_version.trim()))
-        && (!filter.has_loader() || version.loaders.iter().any(|loader| loader == &filter.loader))
+        && (!filter.has_loader()
+            || version
+                .loaders
+                .iter()
+                .any(|loader| filter.loaders().contains(&loader.as_str())))
 }
 
 /// Jar metadata ids and Modrinth slugs differ in separators and case, so
@@ -859,7 +961,7 @@ fn describe(filter: &Filter) -> String {
         "any game version".to_string()
     };
     if filter.has_loader() {
-        format!("{game} with {}", filter.loader)
+        format!("{game} with {}", filter.loaders().join(" or "))
     } else {
         game
     }
@@ -887,7 +989,13 @@ fn search_url(query: &str, filter: &Filter, kind: ProjectKind, index: SearchInde
         facets.push(vec![format!("versions:{}", filter.game_version.trim())]);
     }
     if filter.has_loader() {
-        facets.push(vec![format!("categories:{}", filter.loader)]);
+        facets.push(
+            filter
+                .loaders()
+                .into_iter()
+                .map(|loader| format!("categories:{loader}"))
+                .collect(),
+        );
     }
     if kind == ProjectKind::Mod {
         facets.push(vec![
@@ -904,6 +1012,27 @@ fn search_url(query: &str, filter: &Filter, kind: ProjectKind, index: SearchInde
         index.key(),
         encode(&serde_json::to_string(&facets).unwrap_or_else(|_| "[]".to_string())),
     )
+}
+
+/// Version list URL of `project`, narrowed to the filter's game version and
+/// every loader it accepts.
+fn versions_url(project: &str, filter: &Filter) -> String {
+    let mut url = format!("{}/project/{}/version", endpoints::MODRINTH_API, encode(project));
+    let mut query = Vec::new();
+    if filter.has_game_version() {
+        query.push(format!(
+            "game_versions={}",
+            encode(&json_array([filter.game_version.trim()]))
+        ));
+    }
+    if filter.has_loader() {
+        query.push(format!("loaders={}", encode(&json_array(filter.loaders()))));
+    }
+    if !query.is_empty() {
+        url.push('?');
+        url.push_str(&query.join("&"));
+    }
+    url
 }
 
 /// JSON array literal, used for the subset of query parameters that take one.
@@ -980,6 +1109,36 @@ mod tests {
         );
         assert!(url.contains("query=jei"));
         assert!(url.starts_with(endpoints::MODRINTH_API));
+    }
+
+    #[test]
+    fn accepts_a_fallback_loader() {
+        let filter = Filter::new("1.20.1", "neoforge").accepting("forge");
+        let url = versions_url("rechiseled", &filter);
+        let decoded = url
+            .replace("%5B", "[")
+            .replace("%5D", "]")
+            .replace("%22", "\"")
+            .replace("%2C", ",")
+            .replace("%20", " ");
+        assert!(decoded.contains(r#"loaders=["neoforge","forge"]"#), "{decoded}");
+
+        let url = search_url("rechiseled", &filter, ProjectKind::Mod, SearchIndex::Relevance, 5, 0);
+        let decoded = url
+            .replace("%5B", "[")
+            .replace("%5D", "]")
+            .replace("%22", "\"")
+            .replace("%2C", ",")
+            .replace("%3A", ":");
+        assert!(
+            decoded.contains(r#"["categories:neoforge","categories:forge"]"#),
+            "{decoded}"
+        );
+
+        let forge_only: Version =
+            serde_json::from_str(r#"{"id":"v","game_versions":["1.20.1"],"loaders":["forge"]}"#).unwrap();
+        assert!(is_compatible(&forge_only, &filter));
+        assert!(!is_compatible(&forge_only, &Filter::new("1.20.1", "neoforge")));
     }
 
     #[test]

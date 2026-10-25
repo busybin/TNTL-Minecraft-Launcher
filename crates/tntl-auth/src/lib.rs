@@ -83,7 +83,7 @@ impl Account {
     /// Offline account. The UUID follows the vanilla launcher's
     /// `UUID.nameUUIDFromBytes("OfflinePlayer:<name>")` (MD5, version 3).
     pub fn offline(username: &str) -> Result<Self, AuthError> {
-        if !valid_username(username) {
+        if !valid_offline_name(username) {
             return Err(AuthError::InvalidName(username.to_string()));
         }
         Ok(Self {
@@ -113,6 +113,13 @@ pub fn valid_username(username: &str) -> bool {
     (3..=16).contains(&username.chars().count()) && username.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
 }
 
+/// Offline names never reach Mojang, so the 3-character minimum does not
+/// apply. The game accepts the name as-is; only keep it shell- and
+/// filesystem-safe.
+pub fn valid_offline_name(username: &str) -> bool {
+    (1..=16).contains(&username.chars().count()) && username.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+}
+
 pub(crate) fn now_secs() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -139,8 +146,12 @@ mod tests {
         assert_eq!(first.uuid.len(), 32);
         // Vanilla vector: nameUUIDFromBytes("OfflinePlayer:Notch").
         assert_eq!(offline_uuid("Notch"), "b50ad385829d3141a2167e7d7539ba7f");
-        assert!(Account::offline("ab").is_err());
+        assert!(Account::offline("ab").is_ok());
+        assert!(Account::offline("hi").is_ok());
+        assert!(Account::offline("").is_err());
         assert!(Account::offline("bad name").is_err());
         assert!(Account::offline("ok_name123").is_ok());
+        assert!(!valid_username("hi"));
+        assert!(valid_username("hi_3"));
     }
 }

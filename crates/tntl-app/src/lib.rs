@@ -12,11 +12,13 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
+use tntl_auth::Account;
 pub use tntl_auth::{AccountKind, DeviceCode, MsaProfile, SkinModel, StoredAccount};
 use tntl_auth::{AccountStore, MsaSession, cape_path, read_skin, skin_path};
 use tntl_curseforge::{ContentSources, CurseForge, SourceEntry};
 use tntl_instance::Instance;
 pub use tntl_instance::datapacks::DatapackInfo;
+use tntl_instance::mods::ModLoader;
 use tntl_instance::worlds::WorldInfo;
 use tntl_java::JavaInstall;
 use tntl_model::{Environment, MavenName, VersionJson};
@@ -24,7 +26,9 @@ pub use tntl_modpack::{ExportReport, PackEvent, PackReport};
 use tntl_modpack::{Modpack, PackIndex};
 use tntl_modrinth::{Filter, LocalMod, Modrinth, SearchHit};
 pub use tntl_modrinth::{InstallEvent as ModInstallEvent, InstalledMod, ModUpdate, ProjectKind, SearchIndex};
-use tntl_resolve::{InstanceOptions, LaunchPlan, ResolveInput, VerifyMode, plan as build_plan};
+use tntl_resolve::{
+    InstanceOptions, LaunchPlan, MissingKind, MissingObject, ResolveInput, VerifyMode, plan as build_plan,
+};
 pub use tntl_runtime::{InstalledRuntime, RuntimeEvent, RuntimeOffer};
 use tntl_source::endpoints;
 use tntl_source::{DownloadRequest, InstallEvent, InstallOptions, InstallReport, Installer, LoaderKind, LoaderVersion};
@@ -70,6 +74,11 @@ pub const PACK_SOURCE_FILE: &str = "modpack.source.json";
 
 /// FTB pack an instance was installed from, with the file list of that build.
 pub const FTB_FILE: &str = "ftb.json";
+
+/// `<instance>/modrinth.content.json`: the Modrinth project each resource pack
+/// or shader came from. Modrinth files are otherwise recognised by sha1, but
+/// search results carry no hashes, so the browser needs this to mark them.
+pub const MODRINTH_CONTENT_FILE: &str = "modrinth.content.json";
 
 /// Launcher-wide settings kept next to `instances/`.
 pub const SETTINGS_FILE: &str = "launcher.json";
@@ -311,6 +320,21 @@ pub struct RepairReport {
     pub bytes: u64,
     /// Pack name when the instance came from a modpack.
     pub pack: Option<String>,
+}
+
+/// Result of the offline instance check.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DiagnosticReport {
+    /// Seconds since the Unix epoch.
+    pub checked_at: u64,
+    pub game_version: String,
+    pub loader: Option<String>,
+    pub loader_version: Option<String>,
+    pub mods: usize,
+    pub enabled_mods: usize,
+    pub memory_mb: u32,
+    pub java_major: Option<u32>,
+    pub findings: Vec<tntl_doctor::Finding>,
 }
 
 /// Instance view for user interfaces.
@@ -1896,6 +1920,20 @@ impl Launcher {
     }
 
     pub fn plan_instance(&self, instance: &Instance, java: Option<&Path>, verify: VerifyMode) -> Result<LaunchPlan> {
+        let account = self.effective_account(instance)?;
+        self.plan_instance_with_account(instance, java, verify, account)
+    }
+
+    /// Same plan, with the account supplied by the caller. The doctor uses an
+    /// offline account so checking an instance never refreshes a token or
+    /// touches the network.
+    fn plan_instance_with_account(
+        &self,
+        instance: &Instance,
+        java: Option<&Path>,
+        verify: VerifyMode,
+        account: Account,
+    ) -> Result<LaunchPlan> {
         let instance_dir = self.instance_dir(&instance.name)?;
         let layout = instance.layout(&self.root);
         let chain = self.load_chain(&layout, &instance.version_id)?;
@@ -1915,7 +1953,6 @@ impl Launcher {
                 );
             }
         }
-        let account = self.effective_account(instance)?;
         let mut options = InstanceOptions::new(instance.game_dir(&instance_dir), instance.natives_dir(&instance_dir));
         options.java = java_path;
         options.min_memory_mb = instance.min_memory_mb;
@@ -2810,36 +2847,166 @@ impl Launcher {
     pub fn mods(&self, name: &str) -> Result<Vec<tntl_instance::mods::ModInfo>> {
         let instance = self.load_instance(name)?;
         let dir = tntl_instance::mods::mods_dir(&instance.game_dir(&self.instance_dir(name)?));
-        Ok(tntl_instance::mods::scan(&dir)?)
+        let environment = self.environment(name).ok();
+        let loader = environment
+            .as_ref()
+            .and_then(|environment| environment.loader.as_deref().map(loader_from_key));
+        let game_version = environment
+            .as_ref()
+            .map(|environment| environment.game_version.as_str())
+            .unwrap_or_default();
+        Ok(tntl_instance::mods::scan_for(&dir, loader, game_version)?)
     }
 
-    /// Enable or disable one mod file and return the refreshed list.
-    pub fn set_mod_enabled(&self, name: &str, file: &str, enabled: bool) -> Result<Vec<tntl_instance::mods::ModInfo>> {
+    /// Check an instance without starting it and without touching the network.
+    pub fn diagnose_instance(&self, name: &str, total_memory_mb: Option<u64>) -> Result<DiagnosticReport> {
+        let instance = self.load_instance(name)?;
+        let instance_dir = self.instance_dir(name)?;
+        let game_dir = instance.game_dir(&instance_dir);
+        let layout = instance.layout(&self.root);
+        let mut findings: Vec<tntl_doctor::Finding> = Vec::new();
+        let mut game_version = instance.version_id.clone();
+        let mut loader = None;
+        let mut loader_version = None;
+        let mut java_major = None;
+
+        match self.load_chain(&layout, &instance.version_id) {
+            Ok(chain) => {
+                let environment = environment_from_chain(&instance.version_id, &chain);
+                game_version = environment.game_version.clone();
+                if let Some((kind, version)) = installed_loader(&chain, &environment.game_version) {
+                    loader = Some(kind.key().to_string());
+                    loader_version = Some(version);
+                }
+                let required_java = self.required_java(&chain);
+
+                let (java_path, install) = self.resolve_java(&chain, instance.java.as_deref());
+                match install.or_else(|| tntl_java::probe(&java_path)) {
+                    Some(install) => {
+                        java_major = Some(install.major);
+                        if install.major < required_java {
+                            findings.push(
+                                tntl_doctor::Finding::new(tntl_doctor::Severity::Error, "java_requirement")
+                                    .param("required", required_java.to_string())
+                                    .param("actual", install.major.to_string()),
+                            );
+                        }
+                    }
+                    None => findings.push(
+                        tntl_doctor::Finding::new(tntl_doctor::Severity::Error, "java_missing")
+                            .subject(java_path.display().to_string()),
+                    ),
+                }
+
+                // File check with a throwaway offline account: the doctor must
+                // stay offline even when the stored Microsoft token is stale.
+                let account = Account::offline(&instance.username)
+                    .or_else(|_| Account::offline("Player"))
+                    .expect("offline name is valid");
+                let mut probe = instance.clone();
+                probe.java = None;
+                match self.plan_instance_with_account(&probe, None, VerifyMode::Exists, account) {
+                    Ok(plan) => {
+                        let missing: Vec<&MissingObject> = plan
+                            .missing
+                            .iter()
+                            .filter(|object| object.kind != MissingKind::Java)
+                            .collect();
+                        if !missing.is_empty() {
+                            findings.push(
+                                tntl_doctor::Finding::new(tntl_doctor::Severity::Error, "files_missing")
+                                    .param("files", summarize_missing(&missing, &layout.root))
+                                    .evidence(format!("{} file(s) missing or unusable", missing.len())),
+                            );
+                        }
+                    }
+                    Err(error) => findings.push(
+                        tntl_doctor::Finding::new(tntl_doctor::Severity::Error, "files_missing")
+                            .evidence(format!("{error:#}")),
+                    ),
+                }
+            }
+            Err(error) => findings.push(
+                tntl_doctor::Finding::new(tntl_doctor::Severity::Error, "files_missing")
+                    .param("files", instance.version_id.clone())
+                    .evidence(format!("{error:#}")),
+            ),
+        }
+
+        let mut accounts = AccountStore::load(&self.root).ok();
+        if accounts.as_mut().and_then(|store| store.current()).is_none() {
+            findings.push(tntl_doctor::Finding::new(tntl_doctor::Severity::Error, "no_account"));
+        }
+
+        let mods = tntl_instance::mods::scan_for(
+            &tntl_instance::mods::mods_dir(&game_dir),
+            loader.as_deref().map(loader_from_key),
+            &game_version,
+        )?;
+        let enabled_mods = mods.iter().filter(|module| module.enabled).count();
+        let context = tntl_doctor::mods::ModContext {
+            loader: loader.as_deref().map(loader_from_key),
+            game_version: &game_version,
+            loader_version: loader_version.as_deref(),
+            java_major,
+            memory_mb: instance.max_memory_mb,
+            total_memory_mb,
+        };
+        findings.extend(tntl_doctor::mods::check(&mods, &context));
+
+        Ok(DiagnosticReport {
+            checked_at: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|elapsed| elapsed.as_secs())
+                .unwrap_or_default(),
+            game_version,
+            loader,
+            loader_version,
+            mods: mods.len(),
+            enabled_mods,
+            memory_mb: instance.max_memory_mb,
+            java_major,
+            findings: tntl_doctor::tidy(findings),
+        })
+    }
+
+    /// Resolve an on-disk mod name. Enabling needs the `.disabled` suffix;
+    /// accepting the plain name too saves a confusing failure.
+    fn mod_path(&self, name: &str, file: &str) -> Result<PathBuf> {
         let instance = self.load_instance(name)?;
         let dir = tntl_instance::mods::mods_dir(&instance.game_dir(&self.instance_dir(name)?));
         if file.contains('/') || file.contains('\\') || file == ".." {
             bail!("invalid mod file name: {file}");
         }
-        // Enabling needs the on-disk name (`foo.jar.disabled`); accepting the
-        // plain file name too saves a confusing failure.
-        let path = {
-            let direct = dir.join(file);
-            if direct.is_file() {
-                direct
-            } else {
-                let alternate = match file.strip_suffix(".disabled") {
-                    Some(stem) => dir.join(stem),
-                    None => dir.join(format!("{file}.disabled")),
-                };
-                if alternate.is_file() {
-                    alternate
-                } else {
-                    bail!("mod {file} is not installed in {}", dir.display());
-                }
-            }
+        let direct = dir.join(file);
+        if direct.is_file() {
+            return Ok(direct);
+        }
+        let alternate = match file.strip_suffix(".disabled") {
+            Some(stem) => dir.join(stem),
+            None => dir.join(format!("{file}.disabled")),
         };
+        if alternate.is_file() {
+            Ok(alternate)
+        } else {
+            bail!("mod {file} is not installed in {}", dir.display())
+        }
+    }
+
+    /// Enable or disable one mod file and return the refreshed list.
+    pub fn set_mod_enabled(&self, name: &str, file: &str, enabled: bool) -> Result<Vec<tntl_instance::mods::ModInfo>> {
+        self.ensure_not_running(name)?;
+        let path = self.mod_path(name, file)?;
         tntl_instance::mods::set_enabled(&path, enabled)?;
-        Ok(tntl_instance::mods::scan(&dir)?)
+        self.mods(name)
+    }
+
+    /// Delete one mod file and return the refreshed list.
+    pub fn remove_mod(&self, name: &str, file: &str) -> Result<Vec<tntl_instance::mods::ModInfo>> {
+        self.ensure_not_running(name)?;
+        let path = self.mod_path(name, file)?;
+        fs::remove_file(&path).with_context(|| format!("failed to delete {}", path.display()))?;
+        self.mods(name)
     }
 
     /// Game version and mod loader of an instance, derived from its version chain.
@@ -2909,7 +3076,7 @@ impl Launcher {
         let filter = if loader.is_empty() {
             Filter::any_loader(&game_version)
         } else {
-            Filter::new(&game_version, &loader)
+            mod_filter(&game_version, &loader)
         };
         let http = Http::new()?;
         let mut page = match source {
@@ -2965,7 +3132,7 @@ impl Launcher {
         let filter = if loader.is_empty() {
             Filter::any_loader(game_version)
         } else {
-            Filter::new(game_version, loader)
+            mod_filter(game_version, loader)
         };
         let http = Http::new()?;
         let page = match source {
@@ -2993,15 +3160,29 @@ impl Launcher {
         let game_dir = instance.game_dir(&self.instance_dir(name)?);
         if kind == ProjectKind::Mod {
             let dir = tntl_instance::mods::mods_dir(&game_dir);
-            return Ok(tntl_instance::mods::scan(&dir)?
+            let environment = self.environment(name).ok();
+            let loader = environment
+                .as_ref()
+                .and_then(|environment| environment.loader.as_deref().map(loader_from_key));
+            let game_version = environment
+                .as_ref()
+                .map(|environment| environment.game_version.as_str())
+                .unwrap_or_default();
+            // A switched-off jar still occupies its mod id: offering the same
+            // project again would put two jars with one id in `mods/`.
+            return Ok(tntl_instance::mods::scan_for(&dir, loader, game_version)?
                 .into_iter()
                 .map(|module| module.id)
                 .collect());
         }
-        Ok(content_files(&game_dir.join(kind.dir()))
+        let mut installed: Vec<String> = content_files(&game_dir.join(kind.dir()))
             .iter()
             .map(|file| file_stem(file))
-            .collect())
+            .collect();
+        // Search results have no hashes, so packs and shaders installed from
+        // Modrinth are recognised through the sidecar written at install time.
+        installed.extend(ModrinthContent::load(&self.modrinth_content_path(name)?).projects(kind));
+        Ok(installed)
     }
 
     /// Install projects (and, for mods, their required dependencies) into the
@@ -3031,26 +3212,40 @@ impl Launcher {
             ProjectKind::Mod => tntl_instance::mods::mods_dir(&game_dir),
             _ => game_dir.join(kind.dir()),
         };
-        let game_version = game_version
-            .map(str::trim)
-            .map(str::to_string)
-            .unwrap_or(environment.game_version);
+        // A mod jar is tied to one game version; resource packs and shaders
+        // are not, so only mods ignore the caller's version override.
+        let game_version = match kind {
+            ProjectKind::Mod => environment.game_version.clone(),
+            ProjectKind::ResourcePack | ProjectKind::Shader => game_version
+                .map(str::trim)
+                .map(str::to_string)
+                .unwrap_or(environment.game_version),
+        };
         let filter = if loader.is_empty() {
             Filter::any_loader(&game_version)
         } else {
-            Filter::new(&game_version, &loader)
+            mod_filter(&game_version, &loader)
         };
         let http = Http::new()?;
         if source == ContentSource::Modrinth {
             let installed = self.installed_ids(name, kind)?;
-            return Ok(Modrinth::new(&http).install(
-                &target_dir,
-                projects,
-                &installed,
-                &filter,
-                kind,
-                &mut |event| progress(event),
-            )?);
+            let entries =
+                Modrinth::new(&http).install(&target_dir, projects, &installed, &filter, kind, &mut |event| {
+                    progress(event)
+                })?;
+            if kind == ProjectKind::Mod {
+                let files: Vec<String> = entries.iter().map(|entry| entry.file.clone()).collect();
+                self.reject_unsatisfied_mods(name, &files)?;
+            } else {
+                // Remember where the packs came from so the browser can mark
+                // them installed instead of offering a second copy.
+                let mut record = ModrinthContent::load(&self.modrinth_content_path(name)?);
+                for entry in &entries {
+                    record.record(kind, &entry.file, &entry.project_id);
+                }
+                record.save(&self.modrinth_content_path(name)?)?;
+            }
+            return Ok(entries);
         }
 
         let mut sources = self.content_sources(name)?;
@@ -3070,7 +3265,214 @@ impl Launcher {
         if !entries.is_empty() {
             sources.save(&self.content_sources_path(name)?)?;
         }
-        Ok(entries.iter().map(tntl_curseforge::installed_mod).collect())
+        let installed: Vec<InstalledMod> = entries.iter().map(tntl_curseforge::installed_mod).collect();
+        if kind == ProjectKind::Mod {
+            let files: Vec<String> = installed.iter().map(|entry| entry.file.clone()).collect();
+            self.reject_unsatisfied_mods(name, &files)?;
+        }
+        Ok(installed)
+    }
+
+    /// Builds of one project the instance can run, newest first.
+    pub fn project_versions(
+        &self,
+        name: &str,
+        kind: ProjectKind,
+        project: &str,
+    ) -> Result<Vec<tntl_modrinth::VersionChoice>> {
+        let environment = self.environment(name)?;
+        let loader = match kind {
+            ProjectKind::Mod => environment
+                .loader
+                .clone()
+                .with_context(|| format!("instance {name} has no mod loader; install Fabric or Quilt first"))?,
+            ProjectKind::ResourcePack | ProjectKind::Shader => String::new(),
+        };
+        let filter = if loader.is_empty() {
+            Filter::any_loader(&environment.game_version)
+        } else {
+            mod_filter(&environment.game_version, &loader)
+        };
+        let http = Http::new()?;
+        let versions = Modrinth::new(&http).project_versions(project)?;
+        Ok(versions
+            .iter()
+            .filter(|version| filter.accepts(version))
+            .filter_map(tntl_modrinth::VersionChoice::from_version)
+            .collect())
+    }
+
+    /// Install one chosen build of a project and drop the copy it replaces, so
+    /// `mods/` never holds two jars with the same mod id. Only Modrinth exposes
+    /// a build list, so CurseForge projects cannot be pinned this way.
+    pub fn install_project_version(
+        &self,
+        name: &str,
+        kind: ProjectKind,
+        project: &str,
+        version_id: &str,
+        source: ContentSource,
+        progress: &(dyn Fn(tntl_modrinth::InstallEvent) + Send + Sync),
+    ) -> Result<Vec<InstalledMod>> {
+        if source != ContentSource::Modrinth {
+            bail!("choosing a build is only available for Modrinth projects");
+        }
+        let instance = self.load_instance(name)?;
+        let environment = self.environment(name)?;
+        let loader = match kind {
+            ProjectKind::Mod => environment
+                .loader
+                .clone()
+                .with_context(|| format!("instance {name} has no mod loader; install Fabric or Quilt first"))?,
+            ProjectKind::ResourcePack | ProjectKind::Shader => String::new(),
+        };
+        let game_dir = instance.game_dir(&self.instance_dir(name)?);
+        let target_dir = match kind {
+            ProjectKind::Mod => tntl_instance::mods::mods_dir(&game_dir),
+            _ => game_dir.join(kind.dir()),
+        };
+        let filter = if loader.is_empty() {
+            Filter::any_loader(&environment.game_version)
+        } else {
+            mod_filter(&environment.game_version, &loader)
+        };
+        let installed = self.installed_ids(name, kind)?;
+        let http = Http::new()?;
+        let entries = Modrinth::new(&http).install_version(
+            &target_dir,
+            project,
+            version_id,
+            &installed,
+            &filter,
+            kind,
+            &mut |event| progress(event),
+        )?;
+        if kind == ProjectKind::Mod {
+            let files: Vec<String> = entries.iter().map(|entry| entry.file.clone()).collect();
+            self.reject_unsatisfied_mods(name, &files)?;
+            self.drop_superseded_mods(name, &entries)?;
+        } else {
+            self.record_installed_content(name, kind, &entries)?;
+        }
+        Ok(entries)
+    }
+
+    /// Remove the jars a chosen build replaces. A downgrade otherwise leaves
+    /// the old jar next to the new one, and two jars with one mod id stop the
+    /// loader from starting.
+    fn drop_superseded_mods(&self, name: &str, entries: &[InstalledMod]) -> Result<()> {
+        let keep: std::collections::HashSet<&str> = entries.iter().map(|entry| entry.file.as_str()).collect();
+        let ids: std::collections::HashSet<String> = entries
+            .iter()
+            .flat_map(|entry| {
+                [
+                    tntl_modrinth::normalize(&entry.slug),
+                    tntl_modrinth::normalize(&entry.project_id),
+                ]
+            })
+            .filter(|id| !id.is_empty())
+            .collect();
+        let dir = tntl_instance::mods::mods_dir(&self.load_instance(name)?.game_dir(&self.instance_dir(name)?));
+        for module in self.mods(name)? {
+            if keep.contains(module.file.as_str()) || !ids.contains(&tntl_modrinth::normalize(&module.id)) {
+                continue;
+            }
+            let path = dir.join(&module.file);
+            fs::remove_file(&path).with_context(|| format!("failed to delete {}", path.display()))?;
+        }
+        Ok(())
+    }
+
+    /// Record packs and shaders installed from Modrinth and delete the file of
+    /// the same project they replace; a different build has a different name,
+    /// so both copies would otherwise sit in the folder.
+    fn record_installed_content(&self, name: &str, kind: ProjectKind, entries: &[InstalledMod]) -> Result<()> {
+        let mut record = ModrinthContent::load(&self.modrinth_content_path(name)?);
+        let dir = self
+            .load_instance(name)?
+            .game_dir(&self.instance_dir(name)?)
+            .join(kind.dir());
+        for entry in entries {
+            let prefix = format!("{}/", kind.dir());
+            let stale: Vec<String> = record
+                .files
+                .iter()
+                .filter(|(key, project)| key.starts_with(&prefix) && *project == &entry.project_id)
+                .filter_map(|(key, _)| key.rsplit_once('/').map(|(_, file)| file.to_string()))
+                .filter(|file| file != &entry.file)
+                .collect();
+            for file in stale {
+                let _ = self.set_content_enabled(name, kind, &file, false);
+                let _ = tntl_instance::content::remove(&dir, &file);
+                record.remove(kind, &file);
+            }
+            record.record(kind, &entry.file, &entry.project_id);
+        }
+        record.save(&self.modrinth_content_path(name)?)
+    }
+
+    /// Forge-family mods declare the loader's own build number (`[47.4.0,)`),
+    /// so a jar published for 1.20.1 can still refuse NeoForge 1.20.1, which
+    /// stops at 47.1.106. Such a file stops the game at load time: keep the
+    /// download but switch it off, and say which one it was.
+    fn reject_unsatisfied_mods(&self, name: &str, installed: &[String]) -> Result<()> {
+        if installed.is_empty() {
+            return Ok(());
+        }
+        let status = self.loader_status(name)?;
+        let kind = status.kind.as_deref().unwrap_or_default();
+        let label = match kind {
+            "forge" => "Forge",
+            "neoforge" => "NeoForge",
+            "fabric" => "Fabric",
+            "quilt" => "Quilt",
+            _ => "",
+        };
+        // Forge-family mods declare the loader's own build number; other
+        // loaders only ever need the game version.
+        let forge_family = matches!(kind, "forge" | "neoforge");
+        let actual =
+            tntl_doctor::mods::loader_build_number(status.version.as_deref().unwrap_or_default(), &status.game_version)
+                .to_string();
+        let files: std::collections::BTreeSet<&str> = installed.iter().map(String::as_str).collect();
+        let mut rejected: Vec<(tntl_instance::mods::ModInfo, String)> = Vec::new();
+        for module in self
+            .mods(name)?
+            .into_iter()
+            .filter(|module| files.contains(module.file.as_str()))
+        {
+            if forge_family && tntl_doctor::version::any_matches(&actual, &module.loader_versions) == Some(false) {
+                rejected.push((
+                    module.clone(),
+                    format!("needs {label} {}", module.loader_versions.join(" / ")),
+                ));
+            } else if tntl_doctor::version::any_matches(&status.game_version, &module.game_versions) == Some(false) {
+                rejected.push((
+                    module.clone(),
+                    format!("needs Minecraft {}", module.game_versions.join(" / ")),
+                ));
+            }
+        }
+        if rejected.is_empty() {
+            return Ok(());
+        }
+        let dir = tntl_instance::mods::mods_dir(&self.load_instance(name)?.game_dir(&self.instance_dir(name)?));
+        for (module, _) in &rejected {
+            tntl_instance::mods::set_enabled(&dir.join(&module.file), false)?;
+        }
+        let detail = rejected
+            .iter()
+            .map(|(module, reason)| format!("{} {} {reason}", module.name, module.version))
+            .collect::<Vec<_>>()
+            .join("; ");
+        let runs = if forge_family && !label.is_empty() {
+            format!("{label} {actual}")
+        } else {
+            format!("Minecraft {}", status.game_version)
+        };
+        bail!(
+            "{detail}, but this instance runs {runs}. The files are switched off in mods/; install a build that matches."
+        )
     }
 
     /// Path of the CurseForge source sidecar inside the instance directory.
@@ -3082,6 +3484,10 @@ impl Launcher {
     /// by hash, so only CurseForge needs this record.
     pub fn content_sources(&self, name: &str) -> Result<ContentSources> {
         Ok(ContentSources::load(&self.content_sources_path(name)?))
+    }
+
+    fn modrinth_content_path(&self, name: &str) -> Result<PathBuf> {
+        Ok(self.instance_dir(name)?.join(MODRINTH_CONTENT_FILE))
     }
 
     /// CurseForge client with the key from the settings or the environment.
@@ -3120,37 +3526,78 @@ impl Launcher {
             .loader
             .clone()
             .with_context(|| format!("instance {name} has no mod loader"))?;
-        let filter = Filter::new(environment.game_version, loader);
+        let filter = mod_filter(&environment.game_version, &loader);
         let http = Http::new()?;
         let modrinth = Modrinth::new(&http);
+        let game_dir = self.load_instance(name)?.game_dir(&self.instance_dir(name)?);
+        let target_dir = tntl_instance::mods::mods_dir(&game_dir);
+        let mut installed_ids = self.installed_ids(name, ProjectKind::Mod)?;
         let mut projects = Vec::new();
         let mut unresolved = Vec::new();
         for id in missing {
+            // Mod ids are usually Modrinth slugs, but the search index is
+            // filtered by loader and omits projects whose files for this game
+            // version are tagged for another loader. Resolve the slug first.
             let found = modrinth
-                .search(&id, &filter, ProjectKind::Mod, SearchIndex::Relevance, 5, 0)
+                .project(&id)
                 .ok()
-                .and_then(|page| {
-                    page.hits
-                        .into_iter()
-                        .find(|hit| hit.slug.eq_ignore_ascii_case(&id) || hit.project_id.eq_ignore_ascii_case(&id))
+                .filter(|project| project.project_type == "mod")
+                .map(|project| project.id)
+                .or_else(|| {
+                    modrinth
+                        .search(&id, &filter, ProjectKind::Mod, SearchIndex::Relevance, 5, 0)
+                        .ok()
+                        .and_then(|page| {
+                            page.hits
+                                .into_iter()
+                                .find(|hit| {
+                                    hit.slug.eq_ignore_ascii_case(&id) || hit.project_id.eq_ignore_ascii_case(&id)
+                                })
+                                .map(|hit| hit.project_id)
+                        })
+                })
+                .or_else(|| {
+                    modrinth
+                        .search(
+                            &id,
+                            &Filter::any_loader(&environment.game_version),
+                            ProjectKind::Mod,
+                            SearchIndex::Relevance,
+                            5,
+                            0,
+                        )
+                        .ok()
+                        .and_then(|page| {
+                            page.hits
+                                .into_iter()
+                                .find(|hit| hit.slug.eq_ignore_ascii_case(&id))
+                                .map(|hit| hit.project_id)
+                        })
                 });
             match found {
-                Some(hit) => projects.push(hit.project_id),
+                Some(project) => projects.push((id, project)),
                 None => unresolved.push(id),
             }
         }
-        let installed = if projects.is_empty() {
-            Vec::new()
-        } else {
-            self.install_projects(
-                name,
+        // Install each project on its own so one unavailable dependency does
+        // not block the rest.
+        let mut installed = Vec::new();
+        for (id, project) in projects {
+            match modrinth.install(
+                &target_dir,
+                &[project],
+                &installed_ids,
+                &filter,
                 ProjectKind::Mod,
-                &projects,
-                ContentSource::Modrinth,
-                None,
-                progress,
-            )?
-        };
+                &mut |event| progress(event),
+            ) {
+                Ok(entries) => {
+                    installed_ids.extend(entries.iter().map(|entry| entry.project_id.clone()));
+                    installed.extend(entries);
+                }
+                Err(_) => unresolved.push(id),
+            }
+        }
         Ok(MissingDepsReport { installed, unresolved })
     }
 
@@ -3221,7 +3668,7 @@ impl Launcher {
             }
         }
         let filter = match kind {
-            ProjectKind::Mod => Filter::new(environment.game_version, loader),
+            ProjectKind::Mod => mod_filter(&environment.game_version, &loader),
             _ => Filter::any_loader(environment.game_version),
         };
         Ok((dir, locals, filter))
@@ -3329,6 +3776,7 @@ impl Launcher {
         files: &[String],
         progress: &(dyn Fn(tntl_modrinth::InstallEvent) + Send + Sync),
     ) -> Result<Vec<InstalledMod>> {
+        self.ensure_not_running(name)?;
         let (dir, _, _) = self.local_content(name, kind)?;
         let updates = self.check_updates(name, kind)?;
         if !files.is_empty() {
@@ -3355,19 +3803,49 @@ impl Launcher {
         let modrinth = Modrinth::new(&http);
         let curseforge = self.curseforge_updates(name, kind).unwrap_or_default();
         let mut sources = self.content_sources(name)?;
+        let mut modrinth_record = ModrinthContent::load(&self.modrinth_content_path(name)?);
+        let mut record_touched = false;
+        // Resource packs and shaders are switched on by name: replacing the
+        // file with a newer build under a new name would silently switch the
+        // pack off, so remember what was on and carry it over.
+        let switched_on: std::collections::HashSet<String> = if kind == ProjectKind::Mod {
+            std::collections::HashSet::new()
+        } else {
+            self.content(name, kind)?
+                .files
+                .into_iter()
+                .filter(|entry| entry.enabled)
+                .map(|entry| entry.file)
+                .collect()
+        };
         let mut touched = false;
         let mut applied = Vec::new();
         for update in &selected {
+            let keep_on = switched_on.contains(&update.file);
+            if keep_on {
+                // Clear the old name before the file disappears.
+                self.set_content_enabled(name, kind, &update.file, false)?;
+            }
             let installed = modrinth.apply_update(&dir, update, &mut |event| progress(event))?;
+            if keep_on {
+                self.set_content_enabled(name, kind, &installed.file, true)?;
+            }
             if let Some((_, entry)) = curseforge.iter().find(|(candidate, _)| candidate.file == update.file) {
                 sources.remove(kind, &update.file);
                 sources.record(kind, &installed.file, entry.clone());
                 touched = true;
             }
+            if kind != ProjectKind::Mod {
+                modrinth_record.rename(kind, &update.file, &installed.file);
+                record_touched = true;
+            }
             applied.push(installed);
         }
         if touched {
             sources.save(&self.content_sources_path(name)?)?;
+        }
+        if record_touched {
+            modrinth_record.save(&self.modrinth_content_path(name)?)?;
         }
         Ok(applied)
     }
@@ -3405,10 +3883,18 @@ impl Launcher {
                 true,
             ),
         };
+        let expected_format = if kind == ProjectKind::ResourcePack {
+            self.environment(name)
+                .ok()
+                .and_then(|environment| tntl_instance::content::expected_pack_format(&environment.game_version))
+        } else {
+            None
+        };
         let files = content_files(&dir)
             .into_iter()
             .map(|file| {
-                let meta = fs::metadata(dir.join(&file)).ok();
+                let path = dir.join(&file);
+                let meta = fs::metadata(&path).ok();
                 let bytes = meta.as_ref().map(|meta| meta.len()).unwrap_or(0);
                 let modified = meta
                     .as_ref()
@@ -3416,17 +3902,28 @@ impl Launcher {
                     .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
                     .map(|elapsed| elapsed.as_secs())
                     .unwrap_or_default();
+                // Shader packs have no pack.mcmeta, so only resource packs are read.
+                let pack = if kind == ProjectKind::ResourcePack {
+                    tntl_instance::content::pack_meta(&path)
+                } else {
+                    tntl_instance::content::PackMeta::default()
+                };
                 ContentFile {
                     enabled: enabled.iter().any(|entry| entry == &file),
                     file,
                     bytes,
                     modified,
+                    description: pack.description,
+                    format: pack.format,
+                    min_format: pack.min_format,
+                    max_format: pack.max_format,
                 }
             })
             .collect();
         Ok(ContentListing {
             files,
             toggle_supported,
+            expected_format,
         })
     }
 
@@ -3445,6 +3942,7 @@ impl Launcher {
         if file.is_empty() || file.contains('/') || file.contains('\\') || file == ".." {
             bail!("invalid content file name: {file}");
         }
+        self.ensure_not_running(name)?;
         let instance = self.load_instance(name)?;
         let game_dir = instance.game_dir(&self.instance_dir(name)?);
         if !game_dir.join(kind.dir()).join(file).exists() {
@@ -3454,6 +3952,54 @@ impl Launcher {
             ProjectKind::ResourcePack => tntl_instance::content::set_resource_pack(&game_dir, file, enabled)?,
             ProjectKind::Shader => tntl_instance::content::set_shader(&game_dir, file, enabled)?,
             ProjectKind::Mod => unreachable!(),
+        }
+        self.content(name, kind)
+    }
+
+    /// Move an enabled resource pack up or down in the stacking order; the last
+    /// pack in `options.txt` wins.
+    pub fn move_resource_pack(&self, name: &str, file: &str, up: bool) -> Result<ContentListing> {
+        self.ensure_not_running(name)?;
+        let instance = self.load_instance(name)?;
+        let game_dir = instance.game_dir(&self.instance_dir(name)?);
+        tntl_instance::content::move_resource_pack(&game_dir, file, up)?;
+        self.content(name, ProjectKind::ResourcePack)
+    }
+
+    /// `pack.png` of one resource pack, for the icon next to its name.
+    pub fn content_icon(&self, name: &str, kind: ProjectKind, file: &str) -> Result<Vec<u8>> {
+        if file.is_empty() || file.contains('/') || file.contains('\\') || file == ".." {
+            bail!("invalid content file name: {file}");
+        }
+        let instance = self.load_instance(name)?;
+        let game_dir = instance.game_dir(&self.instance_dir(name)?);
+        let path = game_dir.join(kind.dir()).join(file);
+        tntl_instance::content::pack_icon(&path).with_context(|| format!("{file} has no pack.png"))
+    }
+
+    /// Delete one resource pack or shader pack. A pack that is switched on is
+    /// switched off first, so `options.txt` and the shader mod's config do not
+    /// keep pointing at a file that no longer exists.
+    pub fn remove_content(&self, name: &str, kind: ProjectKind, file: &str) -> Result<ContentListing> {
+        if kind == ProjectKind::Mod {
+            bail!("use remove_mod for mods");
+        }
+        self.ensure_not_running(name)?;
+        let listing = self.content(name, kind)?;
+        if listing.files.iter().any(|entry| entry.file == file && entry.enabled) {
+            self.set_content_enabled(name, kind, file, false)?;
+        }
+        let instance = self.load_instance(name)?;
+        let game_dir = instance.game_dir(&self.instance_dir(name)?);
+        tntl_instance::content::remove(&game_dir.join(kind.dir()), file)?;
+        let mut sources = self.content_sources(name)?;
+        if sources.entries(kind).iter().any(|(entry, _)| entry == file) {
+            sources.remove(kind, file);
+            sources.save(&self.content_sources_path(name)?)?;
+        }
+        let mut record = ModrinthContent::load(&self.modrinth_content_path(name)?);
+        if record.remove(kind, file) {
+            record.save(&self.modrinth_content_path(name)?)?;
         }
         self.content(name, kind)
     }
@@ -3570,9 +4116,15 @@ impl Launcher {
 
     /// Copy a jar into `mods/` and return the new list.
     pub fn add_local_mod(&self, name: &str, path: &Path) -> Result<Vec<tntl_instance::mods::ModInfo>> {
+        self.ensure_not_running(name)?;
         let instance = self.load_instance(name)?;
         let game_dir = instance.game_dir(&self.instance_dir(name)?);
         copy_content(&game_dir, ProjectKind::Mod, path)?;
+        let file = path
+            .file_name()
+            .map(|name| name.to_string_lossy().to_string())
+            .unwrap_or_default();
+        self.reject_unsatisfied_mods(name, &[file])?;
         self.mods(name)
     }
 
@@ -3581,6 +4133,7 @@ impl Launcher {
         if kind == ProjectKind::Mod {
             bail!("use add_local_mod for mods");
         }
+        self.ensure_not_running(name)?;
         let instance = self.load_instance(name)?;
         let game_dir = instance.game_dir(&self.instance_dir(name)?);
         copy_content(&game_dir, kind, path)?;
@@ -3663,6 +4216,69 @@ pub struct ContentFile {
     pub modified: u64,
     /// Whether the game currently has it switched on.
     pub enabled: bool,
+    /// `pack.description` from `pack.mcmeta`, if the pack has one.
+    #[serde(default)]
+    pub description: Option<String>,
+    /// `pack.pack_format`.
+    #[serde(default)]
+    pub format: Option<u32>,
+    /// `supported_formats` bounds, from packs built for 1.20.2 and newer.
+    #[serde(default)]
+    pub min_format: Option<u32>,
+    #[serde(default)]
+    pub max_format: Option<u32>,
+}
+
+/// Sidecar of [`MODRINTH_CONTENT_FILE`]: `resourcepacks/x.zip` -> project id.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ModrinthContent {
+    #[serde(default)]
+    pub files: std::collections::BTreeMap<String, String>,
+}
+
+impl ModrinthContent {
+    fn load(path: &Path) -> Self {
+        fs::read(path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default()
+    }
+
+    fn save(&self, path: &Path) -> Result<()> {
+        tntl_store::atomic_write_json(path, self)?;
+        Ok(())
+    }
+
+    fn key(kind: ProjectKind, file: &str) -> String {
+        format!("{}/{}", kind.dir(), file)
+    }
+
+    fn record(&mut self, kind: ProjectKind, file: &str, project: &str) {
+        if !project.is_empty() {
+            self.files.insert(Self::key(kind, file), project.to_string());
+        }
+    }
+
+    /// Forget one file; returns whether anything was recorded for it.
+    fn remove(&mut self, kind: ProjectKind, file: &str) -> bool {
+        self.files.remove(&Self::key(kind, file)).is_some()
+    }
+
+    fn rename(&mut self, kind: ProjectKind, from: &str, to: &str) {
+        if let Some(project) = self.files.remove(&Self::key(kind, from)) {
+            self.files.insert(Self::key(kind, to), project);
+        }
+    }
+
+    /// Project ids of one kind, for the "installed" marks in the browser.
+    fn projects(&self, kind: ProjectKind) -> Vec<String> {
+        let prefix = format!("{}/", kind.dir());
+        self.files
+            .iter()
+            .filter(|(key, _)| key.starts_with(&prefix))
+            .map(|(_, project)| project.clone())
+            .collect()
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -3670,6 +4286,10 @@ pub struct ContentListing {
     pub files: Vec<ContentFile>,
     /// Shaders can only be switched when Iris or OptiFine is installed.
     pub toggle_supported: bool,
+    /// Pack format the instance's game version expects, for flagging packs
+    /// built for another release.
+    #[serde(default)]
+    pub expected_format: Option<u32>,
 }
 
 /// Copy the fields a fresh profile brings into a stored account.
@@ -3767,6 +4387,18 @@ fn ftb_pack_view(pack: tntl_ftb::Pack) -> FtbPackView {
 fn parse_index(sort: &str) -> Result<SearchIndex> {
     SearchIndex::from_key(sort)
         .with_context(|| format!("unknown sort order {sort}; use relevance, downloads, follows, newest or updated"))
+}
+
+/// Instance loader as catalogue filter. NeoForge 1.20.1 is a Forge fork and
+/// runs Forge mods, which Modrinth tags `forge` only; without the fallback the
+/// newest compatible build would be an old one tagged `neoforge`.
+fn mod_filter(game_version: &str, loader: &str) -> Filter {
+    let filter = Filter::new(game_version, loader);
+    if filter.loader == "neoforge" && filter.game_version.trim() == "1.20.1" {
+        filter.accepting("forge")
+    } else {
+        filter
+    }
 }
 
 fn read_pack_index(instance_dir: &Path) -> Result<PackIndex> {
@@ -4142,6 +4774,30 @@ fn loader_from_chain(chain: &[VersionJson], game_version: &str) -> Option<(tntl_
     Some((loader, version))
 }
 
+fn loader_from_key(key: &str) -> ModLoader {
+    match key {
+        "fabric" | "legacyfabric" => ModLoader::Fabric,
+        "quilt" => ModLoader::Quilt,
+        "forge" => ModLoader::Forge,
+        "neoforge" => ModLoader::NeoForge,
+        _ => ModLoader::Unknown,
+    }
+}
+
+/// A short list of missing paths for the diagnostic report.
+fn summarize_missing(missing: &[&MissingObject], root: &Path) -> String {
+    let mut paths = Vec::new();
+    for object in missing.iter().take(4) {
+        let relative = object.path.strip_prefix(root).unwrap_or(&object.path);
+        paths.push(relative.display().to_string());
+    }
+    let mut text = paths.join(", ");
+    if missing.len() > paths.len() {
+        text.push_str(&format!(" (+{})", missing.len() - paths.len()));
+    }
+    text
+}
+
 /// Derive the game version and loader from a resolved version chain (child
 /// first, vanilla last).
 pub fn environment_from_chain(version_id: &str, chain: &[VersionJson]) -> VersionEnvironment {
@@ -4191,6 +4847,8 @@ fn content_files(dir: &Path) -> Vec<String> {
             path.is_file() || path.is_dir()
         })
         .map(|entry| entry.file_name().to_string_lossy().to_string())
+        // `.DS_Store`, `.index` and other hidden bookkeeping files are not packs.
+        .filter(|name| !name.starts_with('.'))
         .collect();
     files.sort();
     files

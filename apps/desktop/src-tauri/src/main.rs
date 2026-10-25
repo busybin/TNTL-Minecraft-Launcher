@@ -15,7 +15,8 @@ use serde::Serialize;
 use tauri::{Emitter, Manager, State};
 
 struct AppState {
-    launcher: Launcher,
+    /// The launcher data directory; the header lets the user switch it.
+    root: Mutex<PathBuf>,
     game: Mutex<Option<RunningGame>>,
     /// One launch at a time: two Play clicks used to spawn two games.
     launching: std::sync::atomic::AtomicBool,
@@ -36,6 +37,12 @@ struct Bootstrap {
     installed_versions: Vec<String>,
     java: Vec<JavaView>,
     accounts: tntl_app::AccountsResponse,
+}
+
+#[derive(Serialize)]
+struct RootsResponse {
+    current: String,
+    roots: Vec<String>,
 }
 
 #[derive(Clone, Serialize)]
@@ -64,7 +71,12 @@ struct CrashInfo {
 }
 
 fn state_launcher(state: &State<'_, AppState>) -> Launcher {
-    Launcher::from_root(Some(state.launcher.root.clone()))
+    let root = state
+        .root
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .clone();
+    Launcher::from_root(Some(root))
 }
 
 /// The game rewrites instance files on exit, so edits wait until it is gone.
@@ -88,6 +100,103 @@ fn ensure_stopped(state: &State<'_, AppState>, name: &str) -> Result<(), String>
         ));
     }
     Ok(())
+}
+
+#[tauri::command]
+fn roots(state: State<'_, AppState>) -> RootsResponse {
+    let current = state
+        .root
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .display()
+        .to_string();
+    let mut config = load_root_config();
+    if !config.roots.contains(&current) {
+        config.roots.push(current.clone());
+    }
+    RootsResponse {
+        roots: config.roots,
+        current,
+    }
+}
+
+#[tauri::command]
+fn set_root(state: State<'_, AppState>, path: String) -> Result<RootsResponse, String> {
+    if state
+        .game
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .is_some()
+    {
+        return Err("close the running game before switching directories".to_string());
+    }
+    let path = PathBuf::from(path);
+    if !path.is_dir() {
+        return Err(format!("{} is not a directory", path.display()));
+    }
+    let path = std::fs::canonicalize(&path).unwrap_or(path);
+    let current = path.display().to_string();
+    let previous = state
+        .root
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .display()
+        .to_string();
+    let mut config = load_root_config();
+    // Keep the directory we came from; otherwise the default root would
+    // vanish as soon as the first new directory is added.
+    if !config.roots.contains(&previous) {
+        config.roots.push(previous);
+    }
+    if !config.roots.contains(&current) {
+        config.roots.push(current.clone());
+    }
+    *state
+        .root
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner()) = path;
+    config.current = Some(current.clone());
+    save_root_config(&config);
+    Ok(RootsResponse {
+        roots: config.roots,
+        current,
+    })
+}
+
+#[tauri::command]
+fn forget_root(state: State<'_, AppState>, path: String) -> RootsResponse {
+    let target = std::fs::canonicalize(&path).unwrap_or_else(|_| PathBuf::from(&path));
+    let target_text = target.display().to_string();
+    let mut config = load_root_config();
+    config
+        .roots
+        .retain(|entry| entry != &path && entry != &target_text);
+    let mut current = state
+        .root
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .clone();
+    if current == target {
+        current = config
+            .roots
+            .first()
+            .map(PathBuf::from)
+            .unwrap_or_else(|| Launcher::from_root(None).root);
+        let text = current.display().to_string();
+        if !config.roots.contains(&text) {
+            config.roots.push(text.clone());
+        }
+        config.current = Some(text);
+        *state
+            .root
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner()) = current.clone();
+    }
+    save_root_config(&config);
+    RootsResponse {
+        current: current.display().to_string(),
+        roots: config.roots,
+    }
 }
 
 #[tauri::command]
@@ -443,6 +552,25 @@ fn rename_instance(state: State<'_, AppState>, name: String, new_name: String) -
 }
 
 #[tauri::command]
+async fn diagnose_instance(
+    state: State<'_, AppState>,
+    name: String,
+) -> Result<tntl_app::DiagnosticReport, String> {
+    let launcher = state_launcher(&state);
+    let total = total_memory_mb();
+    tauri::async_runtime::spawn_blocking(move || launcher.diagnose_instance(&name, total).map_err(message))
+        .await
+        .map_err(message)?
+}
+
+#[tauri::command]
+async fn analyze_log(text: String) -> Result<tntl_doctor::log::LogAnalysis, String> {
+    tauri::async_runtime::spawn_blocking(move || tntl_doctor::log::analyze(&text))
+        .await
+        .map_err(message)
+}
+
+#[tauri::command]
 async fn list_mods(state: State<'_, AppState>, name: String) -> Result<Vec<tntl_instance::mods::ModInfo>, String> {
     let launcher = state_launcher(&state);
     tauri::async_runtime::spawn_blocking(move || launcher.mods(&name).map_err(message))
@@ -461,6 +589,16 @@ fn set_mod_enabled(
     state_launcher(&state)
         .set_mod_enabled(&name, &file, enabled)
         .map_err(message)
+}
+
+#[tauri::command]
+fn remove_mod(
+    state: State<'_, AppState>,
+    name: String,
+    file: String,
+) -> Result<Vec<tntl_instance::mods::ModInfo>, String> {
+    ensure_stopped(&state, &name)?;
+    state_launcher(&state).remove_mod(&name, &file).map_err(message)
 }
 
 #[tauri::command]
@@ -582,6 +720,50 @@ fn set_content_enabled(
 }
 
 #[tauri::command]
+fn move_resource_pack(
+    state: State<'_, AppState>,
+    name: String,
+    file: String,
+    up: bool,
+) -> Result<tntl_app::ContentListing, String> {
+    ensure_stopped(&state, &name)?;
+    state_launcher(&state)
+        .move_resource_pack(&name, &file, up)
+        .map_err(message)
+}
+
+#[tauri::command]
+fn remove_content(
+    state: State<'_, AppState>,
+    name: String,
+    kind: String,
+    file: String,
+) -> Result<tntl_app::ContentListing, String> {
+    ensure_stopped(&state, &name)?;
+    let kind = tntl_app::ProjectKind::from_key(&kind).ok_or_else(|| format!("unknown project kind {kind}"))?;
+    state_launcher(&state)
+        .remove_content(&name, kind, &file)
+        .map_err(message)
+}
+
+#[tauri::command]
+async fn content_icon(
+    state: State<'_, AppState>,
+    name: String,
+    kind: String,
+    file: String,
+) -> Result<tauri::ipc::Response, String> {
+    let kind = tntl_app::ProjectKind::from_key(&kind).ok_or_else(|| format!("unknown project kind {kind}"))?;
+    let launcher = state_launcher(&state);
+    tauri::async_runtime::spawn_blocking(move || {
+        let bytes = launcher.content_icon(&name, kind, &file).map_err(message)?;
+        Ok(tauri::ipc::Response::new(bytes))
+    })
+    .await
+    .map_err(message)?
+}
+
+#[tauri::command]
 async fn search_projects(
     state: State<'_, AppState>,
     instance: String,
@@ -639,6 +821,45 @@ async fn install_projects(
     tauri::async_runtime::spawn_blocking(move || {
         launcher
             .install_projects(&instance, kind, &projects, source, game_version.as_deref(), &|event| {
+                let _ = app.emit("mod-progress", event);
+            })
+            .map_err(message)
+    })
+    .await
+    .map_err(message)?
+}
+
+#[tauri::command]
+async fn project_versions(
+    state: State<'_, AppState>,
+    instance: String,
+    kind: String,
+    project: String,
+) -> Result<Vec<tntl_modrinth::VersionChoice>, String> {
+    let kind = tntl_app::ProjectKind::from_key(&kind).ok_or_else(|| format!("unknown project kind {kind}"))?;
+    let launcher = state_launcher(&state);
+    tauri::async_runtime::spawn_blocking(move || launcher.project_versions(&instance, kind, &project).map_err(message))
+        .await
+        .map_err(message)?
+}
+
+#[tauri::command]
+async fn install_project_version(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    instance: String,
+    kind: String,
+    project: String,
+    version_id: String,
+    source: String,
+) -> Result<Vec<InstalledMod>, String> {
+    ensure_stopped(&state, &instance)?;
+    let kind = tntl_app::ProjectKind::from_key(&kind).ok_or_else(|| format!("unknown project kind {kind}"))?;
+    let source = tntl_app::ContentSource::from_key(&source).ok_or_else(|| format!("unknown source {source}"))?;
+    let launcher = state_launcher(&state);
+    tauri::async_runtime::spawn_blocking(move || {
+        launcher
+            .install_project_version(&instance, kind, &project, &version_id, source, &|event| {
                 let _ = app.emit("mod-progress", event);
             })
             .map_err(message)
@@ -872,7 +1093,7 @@ async fn launch_instance(app: tauri::AppHandle, state: State<'_, AppState>, name
             },
         };
         if let Some(state) = exit_app.try_state::<AppState>() {
-            let launcher = Launcher::from_root(Some(state.launcher.root.clone()));
+            let launcher = state_launcher(&state);
             launcher.clear_running(&name);
             let _ = launcher.record_playtime(&name, exit.duration_ms);
             let mut running = state.game.lock().unwrap_or_else(|poison| poison.into_inner());
@@ -1755,22 +1976,69 @@ fn configure_webview() {
     }
 }
 
+#[derive(Default, Serialize, serde::Deserialize)]
+struct RootConfig {
+    #[serde(default)]
+    roots: Vec<String>,
+    #[serde(default)]
+    current: Option<String>,
+}
+
+fn root_config_path() -> Option<PathBuf> {
+    dirs::config_dir().map(|dir| dir.join("tntl").join("roots.json"))
+}
+
+fn load_root_config() -> RootConfig {
+    let Some(path) = root_config_path() else {
+        return RootConfig::default();
+    };
+    let Ok(bytes) = std::fs::read(path) else {
+        return RootConfig::default();
+    };
+    serde_json::from_slice(&bytes).unwrap_or_default()
+}
+
+fn save_root_config(config: &RootConfig) {
+    let Some(path) = root_config_path() else {
+        return;
+    };
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Ok(body) = serde_json::to_vec_pretty(config) {
+        let _ = std::fs::write(path, body);
+    }
+}
+
+fn initial_root() -> PathBuf {
+    if let Some(explicit) = std::env::var_os("TNTL_ROOT")
+        .map(PathBuf::from)
+        .or_else(|| std::env::args().nth(1).map(PathBuf::from))
+    {
+        return explicit;
+    }
+    let config = load_root_config();
+    if let Some(current) = config.current.filter(|path| PathBuf::from(path).is_dir()) {
+        return PathBuf::from(current);
+    }
+    Launcher::from_root(None).root
+}
+
 fn main() {
     #[cfg(target_os = "linux")]
     configure_webview();
 
-    let launcher = Launcher::from_root(
-        std::env::var_os("TNTL_ROOT")
-            .map(PathBuf::from)
-            .or_else(|| std::env::args().nth(1).map(PathBuf::from)),
-    );
+    let root = initial_root();
     tauri::Builder::default()
         .manage(AppState {
-            launcher,
+            root: Mutex::new(root),
             game: Mutex::new(None),
             launching: std::sync::atomic::AtomicBool::new(false),
         })
         .invoke_handler(tauri::generate_handler![
+            roots,
+            set_root,
+            forget_root,
             bootstrap,
             list_instances,
             list_versions,
@@ -1796,15 +2064,23 @@ fn main() {
             rename_instance,
             import_instance,
             list_mods,
+            diagnose_instance,
+            analyze_log,
             set_mod_enabled,
+            remove_mod,
             search_mods,
             install_mods,
             install_missing_deps,
             search_projects,
             mod_game_versions,
             install_projects,
+            project_versions,
+            install_project_version,
             list_content,
             set_content_enabled,
+            move_resource_pack,
+            remove_content,
+            content_icon,
             check_updates,
             check_dependency_updates,
             memory_advice,

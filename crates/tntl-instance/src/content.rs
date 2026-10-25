@@ -2,19 +2,22 @@
 //! switched on.
 //!
 //! Resource packs live in `options.txt` (`resourcePacks`, a JSON array of
-//! `file/<name>` entries). Shaders are owned by the shader mod: Iris keeps the
-//! active pack in `config/iris.properties` (`shaderPack`, `enableShaders`),
+//! `file/<name>` entries, last entry wins). Shaders are owned by the shader
+//! mod: Iris keeps the active pack in `config/iris.properties` and its Forge
+//! fork Oculus in `config/oculus.properties` (`shaderPack`, `enableShaders`),
 //! OptiFine in `optionsshaders.txt` (`shaderPack`, `OFF` when disabled).
 
 use std::fs;
-use std::io;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
+use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use tntl_store::{StoreError, atomic_write};
 
 pub const OPTIONS_FILE: &str = "options.txt";
 pub const IRIS_CONFIG: &str = "config/iris.properties";
+pub const OCULUS_CONFIG: &str = "config/oculus.properties";
 pub const OPTIFINE_CONFIG: &str = "optionsshaders.txt";
 
 #[derive(Debug, Error)]
@@ -31,6 +34,10 @@ pub enum ContentError {
     Zip(String),
     #[error("shaders cannot be switched: neither Iris nor OptiFine is installed in this instance")]
     NoShaderLoader,
+    #[error("{0} is not enabled")]
+    NotEnabled(String),
+    #[error("invalid content file name: {0}")]
+    InvalidName(String),
 }
 
 fn io_error(path: &Path, source: io::Error) -> ContentError {
@@ -75,14 +82,50 @@ pub fn set_resource_pack(game_dir: &Path, file: &str, enabled: bool) -> Result<(
     let path = game_dir.join(OPTIONS_FILE);
     let mut options = Options::load(&path)?;
     let mut packs = pack_entries(&options);
-    packs.retain(|entry| entry.strip_prefix("file/").unwrap_or(entry) != file);
+    let wanted = format!("file/{file}");
+    let present = packs.iter().any(|entry| entry == &wanted);
+    if present == enabled {
+        // Already in the requested state: keep its place in the stacking order.
+        return Ok(());
+    }
+    packs.retain(|entry| entry != &wanted);
     if enabled {
         // Vanilla is the base layer; keep the game from ending up with no pack.
         if !packs.iter().any(|entry| entry == "vanilla") {
             packs.insert(0, "vanilla".to_string());
         }
-        packs.push(format!("file/{file}"));
+        packs.push(wanted);
     }
+    let value = serde_json::to_string(&packs).unwrap_or_else(|_| "[]".to_string());
+    options.set("resourcePacks", &value);
+    options.save(&path)
+}
+
+/// Move an enabled resource pack one slot up (towards the top of the list, so
+/// it overrides more packs) or down. Vanilla stays at the bottom.
+pub fn move_resource_pack(game_dir: &Path, file: &str, up: bool) -> Result<(), ContentError> {
+    let path = game_dir.join(OPTIONS_FILE);
+    let mut options = Options::load(&path)?;
+    let mut packs = pack_entries(&options);
+    let wanted = format!("file/{file}");
+    let Some(index) = packs.iter().position(|entry| entry == &wanted) else {
+        return Err(ContentError::NotEnabled(file.to_string()));
+    };
+    // `vanilla` is the base layer and must stay first.
+    let first = if packs.first().is_some_and(|entry| entry == "vanilla") {
+        1
+    } else {
+        0
+    };
+    let target = if up {
+        index.checked_sub(1).filter(|target| *target >= first)
+    } else {
+        (index + 1 < packs.len()).then_some(index + 1)
+    };
+    let Some(target) = target else {
+        return Ok(());
+    };
+    packs.swap(index, target);
     let value = serde_json::to_string(&packs).unwrap_or_else(|_| "[]".to_string());
     options.set("resourcePacks", &value);
     options.save(&path)
@@ -90,13 +133,64 @@ pub fn set_resource_pack(game_dir: &Path, file: &str, enabled: bool) -> Result<(
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ShaderBackend {
-    Iris,
+    /// Iris and its Forge/NeoForge forks. `config` is the properties file the
+    /// installed fork reads: Iris uses `config/iris.properties`, Oculus keeps
+    /// `config/oculus.properties`.
+    Iris {
+        config: &'static str,
+    },
     OptiFine,
 }
 
-fn mod_named(game_dir: &Path, needle: &str) -> bool {
-    let mods = game_dir.join("mods");
-    let Ok(entries) = fs::read_dir(mods) else {
+/// Mod ids the jars in `mods/` declare, including the aliases they provide.
+fn installed_mod_ids(game_dir: &Path) -> Vec<String> {
+    crate::mods::scan(&game_dir.join("mods"))
+        .map(|mods| {
+            mods.into_iter()
+                .flat_map(|module| std::iter::once(module.id).chain(module.provides))
+                .map(|id| id.to_ascii_lowercase())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Which shader mod owns the shader settings. Iris wins when several are
+/// present; Oculus (Iris for Forge) is recognised by its mod id and file.
+fn shader_backend(game_dir: &Path) -> Option<ShaderBackend> {
+    let ids = installed_mod_ids(game_dir);
+    let has = |needles: &[&str]| ids.iter().any(|id| needles.contains(&id.as_str())) || jar_named(game_dir, needles);
+    if has(&["iris"]) {
+        return Some(ShaderBackend::Iris { config: IRIS_CONFIG });
+    }
+    if has(&["oculus", "oculus-unofficial", "neoculus", "forgeoculus"]) {
+        // Oculus writes its own file; an existing Iris file is kept when the
+        // instance was set up with Iris before.
+        let config = if game_dir.join(OCULUS_CONFIG).is_file() {
+            OCULUS_CONFIG
+        } else if game_dir.join(IRIS_CONFIG).is_file() {
+            IRIS_CONFIG
+        } else {
+            OCULUS_CONFIG
+        };
+        return Some(ShaderBackend::Iris { config });
+    }
+    // A jar renamed past recognition still leaves its config behind.
+    if game_dir.join(IRIS_CONFIG).is_file() {
+        return Some(ShaderBackend::Iris { config: IRIS_CONFIG });
+    }
+    if game_dir.join(OCULUS_CONFIG).is_file() {
+        return Some(ShaderBackend::Iris { config: OCULUS_CONFIG });
+    }
+    if game_dir.join(OPTIFINE_CONFIG).is_file() || has(&["optifine"]) {
+        return Some(ShaderBackend::OptiFine);
+    }
+    None
+}
+
+/// Fallback for jars whose metadata cannot be read (OptiFine ships no
+/// `mods.toml`): the first token of the file name.
+fn jar_named(game_dir: &Path, needles: &[&str]) -> bool {
+    let Ok(entries) = fs::read_dir(game_dir.join("mods")) else {
         return false;
     };
     entries.flatten().any(|entry| {
@@ -108,19 +202,8 @@ fn mod_named(game_dir: &Path, needle: &str) -> bool {
         name.trim_end_matches(".jar")
             .split(['-', '_', '.'])
             .next()
-            .is_some_and(|token| token == needle)
+            .is_some_and(|token| needles.contains(&token))
     })
-}
-
-/// Which shader mod owns the shader settings. Iris wins when both are present.
-fn shader_backend(game_dir: &Path) -> Option<ShaderBackend> {
-    if game_dir.join(IRIS_CONFIG).is_file() || mod_named(game_dir, "iris") {
-        return Some(ShaderBackend::Iris);
-    }
-    if game_dir.join(OPTIFINE_CONFIG).is_file() || mod_named(game_dir, "optifine") {
-        return Some(ShaderBackend::OptiFine);
-    }
-    None
 }
 
 /// Shader packs the game can switch without help: Iris or OptiFine has to be
@@ -132,8 +215,8 @@ pub fn shaders_supported(game_dir: &Path) -> bool {
 /// Shader pack the shader mod has active, if any.
 pub fn active_shader(game_dir: &Path) -> Result<Option<String>, ContentError> {
     match shader_backend(game_dir) {
-        Some(ShaderBackend::Iris) => {
-            let path = game_dir.join(IRIS_CONFIG);
+        Some(ShaderBackend::Iris { config }) => {
+            let path = game_dir.join(config);
             if !path.is_file() {
                 return Ok(None);
             }
@@ -166,14 +249,17 @@ pub fn active_shader(game_dir: &Path) -> Result<Option<String>, ContentError> {
 /// Switch one shader pack on, or turn shaders off.
 pub fn set_shader(game_dir: &Path, file: &str, enabled: bool) -> Result<(), ContentError> {
     match shader_backend(game_dir) {
-        Some(ShaderBackend::Iris) => {
-            let path = game_dir.join(IRIS_CONFIG);
+        Some(ShaderBackend::Iris { config }) => {
+            let path = game_dir.join(config);
             let mut properties = Properties::load(&path)?;
             if enabled {
                 properties.set("shaderPack", file);
                 properties.set("enableShaders", "true");
             } else {
-                properties.set("shaderPack", "");
+                // `(internal)` is what Iris and Oculus write when no pack is
+                // selected; an empty value makes them try to load a pack called
+                // "" and log a failure.
+                properties.set("shaderPack", "(internal)");
                 properties.set("enableShaders", "false");
             }
             properties.save(&path)
@@ -190,6 +276,158 @@ pub fn set_shader(game_dir: &Path, file: &str, enabled: bool) -> Result<(), Cont
 
 /// Name of the generated pack that paints an offline skin over the default one.
 pub const SKIN_PACK: &str = "tntl-skin.zip";
+
+/// What a resource pack declares about itself in `pack.mcmeta`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PackMeta {
+    /// `pack.description`, flattened to text when it is a JSON chat component.
+    pub description: Option<String>,
+    /// `pack.pack_format`.
+    pub format: Option<u32>,
+    /// Lowest format from `supported_formats`, 1.20.2 and newer only.
+    pub min_format: Option<u32>,
+    /// Highest format from `supported_formats`.
+    pub max_format: Option<u32>,
+}
+
+const META_LIMIT: u64 = 1024 * 1024;
+const ICON_LIMIT: u64 = 4 * 1024 * 1024;
+
+/// Read `pack.mcmeta` from a pack zip or an unzipped pack folder. A missing or
+/// broken file yields an empty record: it must not make the listing fail.
+pub fn pack_meta(path: &Path) -> PackMeta {
+    let Some(bytes) = read_pack_entry(path, "pack.mcmeta", META_LIMIT) else {
+        return PackMeta::default();
+    };
+    parse_pack_meta(&bytes)
+}
+
+/// `pack.png` of a pack zip or folder, if it has one.
+pub fn pack_icon(path: &Path) -> Option<Vec<u8>> {
+    read_pack_entry(path, "pack.png", ICON_LIMIT)
+}
+
+fn read_pack_entry(path: &Path, name: &str, limit: u64) -> Option<Vec<u8>> {
+    if path.is_dir() {
+        let entry = path.join(name);
+        let meta = fs::metadata(&entry).ok()?;
+        if !meta.is_file() || meta.len() > limit {
+            return None;
+        }
+        return fs::read(&entry).ok();
+    }
+    let file = fs::File::open(path).ok()?;
+    let mut archive = zip::ZipArchive::new(file).ok()?;
+    let entry = archive.by_name(name).ok()?;
+    if entry.size() > limit {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    entry.take(limit).read_to_end(&mut bytes).ok()?;
+    Some(bytes)
+}
+
+fn parse_pack_meta(bytes: &[u8]) -> PackMeta {
+    let Ok(value) = serde_json::from_slice::<serde_json::Value>(bytes) else {
+        return PackMeta::default();
+    };
+    let pack = value.get("pack").unwrap_or(&value);
+    let number = |value: Option<&serde_json::Value>| value.and_then(|value| value.as_u64()).map(|value| value as u32);
+    let (min_format, max_format) = match pack.get("supported_formats") {
+        // 1.20.2 and newer: an array `[min, max]` or an object with both bounds.
+        Some(serde_json::Value::Array(bounds)) => {
+            let mut bounds = bounds.iter().filter_map(|value| value.as_u64());
+            (
+                bounds.next().map(|value| value as u32),
+                bounds.next().map(|value| value as u32),
+            )
+        }
+        Some(serde_json::Value::Object(bounds)) => {
+            (number(bounds.get("min_inclusive")), number(bounds.get("max_inclusive")))
+        }
+        _ => (None, None),
+    };
+    PackMeta {
+        description: pack.get("description").and_then(description_text),
+        format: number(pack.get("pack_format")),
+        min_format,
+        max_format,
+    }
+}
+
+/// A description is a plain string or a chat component tree.
+fn description_text(value: &serde_json::Value) -> Option<String> {
+    let mut text = String::new();
+    collect_text(value, &mut text);
+    let text = text.trim();
+    if text.is_empty() {
+        return None;
+    }
+    // Formatting codes are common in pack descriptions and are not readable.
+    let cleaned: String = text
+        .chars()
+        .filter(|ch| *ch != '\u{a7}')
+        // Minecraft's font puts icons in the private-use areas; they render as
+        // empty boxes outside the game.
+        .filter(|ch| !is_private_use(*ch))
+        .collect();
+    let cleaned = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
+    Some(cleaned.chars().take(240).collect())
+}
+
+fn is_private_use(ch: char) -> bool {
+    matches!(ch as u32, 0xE000..=0xF8FF | 0xF0000..=0xFFFFD | 0x100000..=0x10FFFD)
+}
+
+fn collect_text(value: &serde_json::Value, out: &mut String) {
+    match value {
+        serde_json::Value::String(text) => out.push_str(text),
+        serde_json::Value::Array(items) => {
+            for item in items {
+                collect_text(item, out);
+            }
+        }
+        serde_json::Value::Object(fields) => {
+            if let Some(text) = fields.get("text").and_then(|value| value.as_str()) {
+                out.push_str(text);
+            }
+            if let Some(extra) = fields.get("extra") {
+                collect_text(extra, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Format the running game expects for resource packs, used to flag packs
+/// built for another version.
+pub fn expected_pack_format(game_version: &str) -> Option<u32> {
+    (!game_version.trim().is_empty()).then(|| pack_format(game_version))
+}
+
+/// Delete one file or unzipped pack folder from a content directory.
+pub fn remove(dir: &Path, file: &str) -> Result<(), ContentError> {
+    if file.is_empty()
+        || file == "."
+        || file == ".."
+        || file.contains('/')
+        || file.contains('\\')
+        || file.starts_with('.')
+    {
+        return Err(ContentError::InvalidName(file.to_string()));
+    }
+    let path = dir.join(file);
+    if path.is_dir() {
+        fs::remove_dir_all(&path).map_err(|error| io_error(&path, error))
+    } else if path.is_file() {
+        fs::remove_file(&path).map_err(|error| io_error(&path, error))
+    } else {
+        Err(ContentError::Io {
+            path,
+            source: io::Error::new(io::ErrorKind::NotFound, "no such file"),
+        })
+    }
+}
 
 /// Write `png` over the default player skin through a resource pack and switch
 /// it on. Offline accounts have no Mojang-signed skin, so this is the only way
@@ -390,6 +628,25 @@ mod tests {
         dir
     }
 
+    fn write_zip(path: &Path, entries: &[(&str, &str)]) {
+        use std::io::Write;
+        let file = fs::File::create(path).unwrap();
+        let mut zip = zip::ZipWriter::new(file);
+        let options = zip::write::SimpleFileOptions::default();
+        for (name, body) in entries {
+            zip.start_file(*name, options).unwrap();
+            zip.write_all(body.as_bytes()).unwrap();
+        }
+        zip.finish().unwrap();
+    }
+
+    fn write_mod_jar(path: &Path, id: &str) {
+        write_zip(
+            path,
+            &[("fabric.mod.json", &format!(r#"{{"id":"{id}","version":"1"}}"#))],
+        );
+    }
+
     #[test]
     fn toggles_resource_packs_and_keeps_other_options() {
         let dir = temp_dir("packs");
@@ -492,6 +749,152 @@ mod tests {
                 .contains("shaderPack=BSL v8.zip")
         );
         assert!(!dir.join(OPTIFINE_CONFIG).exists());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn oculus_keeps_its_own_config_file() {
+        // Oculus is Iris for Forge/NeoForge and reads `config/oculus.properties`;
+        // writing iris.properties there would look like the toggle did nothing.
+        let dir = temp_dir("oculus");
+        fs::create_dir_all(dir.join("mods")).unwrap();
+        write_mod_jar(&dir.join("mods/oculus-mc1.20.1-1.8.0.jar"), "oculus");
+        assert!(shaders_supported(&dir));
+
+        set_shader(&dir, "ComplementaryReimagined_r5.2.zip", true).unwrap();
+        assert!(!dir.join(IRIS_CONFIG).exists());
+        let properties = fs::read_to_string(dir.join(OCULUS_CONFIG)).unwrap();
+        assert!(properties.contains("shaderPack=ComplementaryReimagined_r5.2.zip"));
+        assert!(properties.contains("enableShaders=true"));
+        assert_eq!(
+            active_shader(&dir).unwrap().as_deref(),
+            Some("ComplementaryReimagined_r5.2.zip")
+        );
+
+        set_shader(&dir, "ComplementaryReimagined_r5.2.zip", false).unwrap();
+        let properties = fs::read_to_string(dir.join(OCULUS_CONFIG)).unwrap();
+        assert!(properties.contains("shaderPack=(internal)"));
+        assert!(properties.contains("enableShaders=false"));
+        assert_eq!(active_shader(&dir).unwrap(), None);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn disabled_iris_shaders_use_the_internal_pack() {
+        let dir = temp_dir("iris-off");
+        fs::create_dir_all(dir.join("config")).unwrap();
+        fs::write(dir.join(IRIS_CONFIG), "shaderPack=BSL v8.zip\nenableShaders=true\n").unwrap();
+        set_shader(&dir, "BSL v8.zip", false).unwrap();
+        let properties = fs::read_to_string(dir.join(IRIS_CONFIG)).unwrap();
+        assert!(properties.contains("shaderPack=(internal)"));
+        assert!(properties.contains("enableShaders=false"));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn resource_pack_order_can_be_changed() {
+        let dir = temp_dir("pack-order");
+        fs::write(
+            dir.join(OPTIONS_FILE),
+            "resourcePacks:[\"vanilla\",\"file/a.zip\",\"file/b.zip\",\"file/c.zip\"]\n",
+        )
+        .unwrap();
+
+        move_resource_pack(&dir, "c.zip", true).unwrap();
+        assert_eq!(
+            enabled_resource_packs(&dir).unwrap(),
+            ["vanilla", "a.zip", "c.zip", "b.zip"]
+        );
+        move_resource_pack(&dir, "c.zip", true).unwrap();
+        assert_eq!(
+            enabled_resource_packs(&dir).unwrap(),
+            ["vanilla", "c.zip", "a.zip", "b.zip"]
+        );
+        // Vanilla is the base layer: nothing moves above it.
+        move_resource_pack(&dir, "c.zip", true).unwrap();
+        assert_eq!(
+            enabled_resource_packs(&dir).unwrap(),
+            ["vanilla", "c.zip", "a.zip", "b.zip"]
+        );
+        move_resource_pack(&dir, "c.zip", false).unwrap();
+        assert_eq!(
+            enabled_resource_packs(&dir).unwrap(),
+            ["vanilla", "a.zip", "c.zip", "b.zip"]
+        );
+
+        assert!(move_resource_pack(&dir, "missing.zip", true).is_err());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn enabling_an_enabled_pack_keeps_its_priority() {
+        let dir = temp_dir("pack-idempotent");
+        fs::write(
+            dir.join(OPTIONS_FILE),
+            "resourcePacks:[\"vanilla\",\"file/a.zip\",\"file/b.zip\"]\n",
+        )
+        .unwrap();
+        set_resource_pack(&dir, "a.zip", true).unwrap();
+        assert_eq!(enabled_resource_packs(&dir).unwrap(), ["vanilla", "a.zip", "b.zip"]);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn reads_pack_metadata_and_icon() {
+        let dir = temp_dir("pack-meta");
+        let path = dir.join("pack.zip");
+        write_zip(
+            &path,
+            &[
+                (
+                    "pack.mcmeta",
+                    r#"{"pack":{"pack_format":15,"supported_formats":[12,20],"description":{"text":"Nice ","extra":[{"text":"\u00a7aGrass"}]}}}"#,
+                ),
+                ("pack.png", "png"),
+            ],
+        );
+        let meta = pack_meta(&path);
+        assert_eq!(meta.description.as_deref(), Some("Nice aGrass"));
+        assert_eq!(meta.format, Some(15));
+        assert_eq!(meta.min_format, Some(12));
+        assert_eq!(meta.max_format, Some(20));
+        assert_eq!(pack_icon(&path).as_deref(), Some(b"png".as_slice()));
+
+        // Unzipped packs are folders.
+        let folder = dir.join("unpacked");
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(
+            folder.join("pack.mcmeta"),
+            r#"{"pack":{"pack_format":34,"description":"Folder pack"}}"#,
+        )
+        .unwrap();
+        fs::write(folder.join("pack.png"), b"icon").unwrap();
+        let meta = pack_meta(&folder);
+        assert_eq!(meta.description.as_deref(), Some("Folder pack"));
+        assert_eq!(meta.format, Some(34));
+        assert_eq!(meta.min_format, None);
+        assert_eq!(pack_icon(&folder).as_deref(), Some(b"icon".as_slice()));
+
+        // A broken mcmeta must not break the listing.
+        let broken = dir.join("broken.zip");
+        write_zip(&broken, &[("pack.mcmeta", "not json")]);
+        assert_eq!(pack_meta(&broken), PackMeta::default());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn removes_files_and_folders_but_stays_inside_the_directory() {
+        let dir = temp_dir("remove");
+        fs::write(dir.join("a.zip"), b"zip").unwrap();
+        fs::create_dir_all(dir.join("folder/pack")).unwrap();
+        fs::write(dir.join("folder/pack.mcmeta"), b"{}").unwrap();
+        remove(&dir, "a.zip").unwrap();
+        assert!(!dir.join("a.zip").exists());
+        remove(&dir, "folder").unwrap();
+        assert!(!dir.join("folder").exists());
+        assert!(remove(&dir, "../outside.zip").is_err());
+        assert!(remove(&dir, "a/b.zip").is_err());
+        assert!(remove(&dir, "").is_err());
         fs::remove_dir_all(dir).unwrap();
     }
 

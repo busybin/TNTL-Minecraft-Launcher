@@ -9,6 +9,7 @@ import {
   type InstanceView,
   imageUrl,
   type LauncherSettings,
+  type RootsState,
   type UnlistenFn,
 } from "./api";
 import Icon from "./components/Icon.vue";
@@ -123,6 +124,8 @@ const heading = computed<{ title: string; subtitle: string }>(() => {
   }
 });
 const root = computed(() => bootstrap.value?.root ?? "…");
+const rootMenuOpen = ref(false);
+const rootsState = ref<RootsState | null>(null);
 const shortRoot = computed(() => {
   const value = root.value;
   return value.length > 34 ? `…${value.slice(-33)}` : value;
@@ -310,6 +313,49 @@ function onModpackInstalled(name: string) {
   modpackOpen.value = false;
   notify(t("app.modpackInstalled", { name }));
   refresh();
+}
+
+async function openRootMenu() {
+  if (running.value) return;
+  rootMenuOpen.value = !rootMenuOpen.value;
+  if (!rootMenuOpen.value) return;
+  try {
+    rootsState.value = await api.roots();
+  } catch (cause) {
+    error.value = String(cause);
+  }
+}
+
+async function applyRoot(path: string) {
+  rootMenuOpen.value = false;
+  if (path === root.value) return;
+  try {
+    rootsState.value = await api.setRoot(path);
+    detailInstance.value = null;
+    await refresh();
+  } catch (cause) {
+    error.value = String(cause);
+  }
+}
+
+async function forgetRoot(path: string) {
+  try {
+    rootsState.value = await api.forgetRoot(path);
+    if (rootsState.value.current !== root.value) {
+      detailInstance.value = null;
+      await refresh();
+    }
+  } catch (cause) {
+    error.value = String(cause);
+  }
+}
+
+async function chooseRoot() {
+  rootMenuOpen.value = false;
+  const path = await api.pickFolder(t("app.chooseRoot"));
+  if (!path) return;
+  await applyRoot(path);
+  rootMenuOpen.value = true;
 }
 
 async function pickArchive() {
@@ -566,7 +612,46 @@ onUnmounted(() => {
             <p class="sub">{{ heading.subtitle }}</p>
           </div>
           <div class="top-actions">
-            <span class="root mono" :title="root"><Icon name="folder" :size="13" />{{ shortRoot }}</span>
+            <div class="root-wrap">
+              <button
+                class="root mono"
+                type="button"
+                :title="t('app.rootHint')"
+                :disabled="!!running"
+                @click="openRootMenu"
+              >
+                <Icon name="folder" :size="13" />{{ shortRoot }}
+                <Icon name="chevron" :size="11" />
+              </button>
+              <div v-if="rootMenuOpen" class="menu-scrim" @click="rootMenuOpen = false" />
+              <div v-if="rootMenuOpen" class="root-menu">
+                <div
+                  v-for="path in rootsState?.roots ?? []"
+                  :key="path"
+                  class="root-row"
+                >
+                  <button
+                    type="button"
+                    :class="{ active: path === root }"
+                    :title="path"
+                    @click="applyRoot(path)"
+                  >
+                    {{ path }}
+                  </button>
+                  <button
+                    class="forget-root"
+                    type="button"
+                    :title="t('app.forgetRoot')"
+                    @click.stop="forgetRoot(path)"
+                  >
+                    <Icon name="close" :size="11" />
+                  </button>
+                </div>
+                <button class="add-root" type="button" @click="chooseRoot">
+                  <Icon name="folder" :size="13" />{{ t("app.addRoot") }}
+                </button>
+              </div>
+            </div>
             <button v-if="running" class="running-pill" @click="consoleOpen = true">
               <i class="dot" />
               {{ running }}
@@ -867,7 +952,13 @@ h1 {
   padding-top: 4px;
 }
 
+.root-wrap {
+  position: relative;
+}
+
 .root {
+  cursor: pointer;
+  font-family: inherit;
   display: inline-flex;
   align-items: center;
   gap: 7px;
@@ -885,6 +976,94 @@ h1 {
 .root svg {
   flex: none;
   color: var(--muted);
+}
+
+.root:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+
+.menu-scrim {
+  position: fixed;
+  inset: 0;
+  z-index: 29;
+}
+
+.root-menu {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 6px);
+  z-index: 30;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 280px;
+  max-width: 440px;
+  padding: 6px;
+  border: 1px solid var(--border-strong);
+  border-radius: 12px;
+  background: linear-gradient(180deg, var(--dialog-a), var(--dialog-b));
+  box-shadow: var(--shadow);
+}
+
+.root-menu button {
+  overflow: hidden;
+  padding: 7px 9px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 11px;
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.root-menu button:hover {
+  background: var(--surface-3);
+  color: var(--text);
+}
+
+.root-menu button.active {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.root-row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.root-row > button:first-child {
+  flex: 1;
+  min-width: 0;
+}
+
+.root-menu .forget-root {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 24px;
+  padding: 0;
+  color: var(--muted-2);
+}
+
+.root-menu .forget-root:hover {
+  color: var(--danger);
+  background: var(--danger-soft);
+}
+
+.root-menu .add-root {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 2px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+  border-radius: 0 0 7px 7px;
 }
 
 .running-pill {

@@ -19,6 +19,8 @@ const icons: Record<string, string> = {
   user: '<circle cx="12" cy="8.5" r="3.6"/><path d="M4.8 20c1-3.6 3.8-5.4 7.2-5.4s6.2 1.8 7.2 5.4"/>',
   cpu: '<rect x="7" y="7" width="10" height="10" rx="2.5"/><path d="M10 3v3"/><path d="M14 3v3"/><path d="M10 18v3"/><path d="M14 18v3"/><path d="M3 10h3"/><path d="M3 14h3"/><path d="M18 10h3"/><path d="M18 14h3"/>',
   chevron: '<path d="M9.5 6.5L15 12l-5.5 5.5"/>',
+  "chevron-up": '<path d="M6.5 14.5L12 9l5.5 5.5"/>',
+  "chevron-down": '<path d="M6.5 9.5L12 15l5.5-5.5"/>',
   check: '<path d="M5 12.5l4.5 4.5L19 6.5"/>',
   alert: '<path d="M12 4.5l8.5 15h-17z"/><path d="M12 10v4"/><path d="M12 17h.01"/>',
   cube: '<path d="M12 3.2l8 4.4v9L12 21l-8-4.4v-9z"/><path d="M4.2 7.7l7.8 4.3 7.8-4.3"/><path d="M12 12v9"/>',
@@ -33,6 +35,8 @@ const icons: Record<string, string> = {
   server:
     '<rect x="3.5" y="4.5" width="17" height="6" rx="2"/><rect x="3.5" y="13.5" width="17" height="6" rx="2"/><path d="M7 7.5h.01"/><path d="M7 16.5h.01"/>',
   clock: '<circle cx="12" cy="12" r="8.2"/><path d="M12 7.5V12l3 2"/>',
+  diagnosis: '<path d="M3 12h3.5l2-5 3 10 2.5-6 1.5 3H21"/>',
+  external: '<path d="M14 4h6v6"/><path d="M20 4l-9 9"/><path d="M19 14v4.5A1.5 1.5 0 0 1 17.5 20h-12A1.5 1.5 0 0 1 4 18.5v-12A1.5 1.5 0 0 1 5.5 5H10"/>',
 };
 
 const body = computed(() => icons[props.name] ?? icons.cube);

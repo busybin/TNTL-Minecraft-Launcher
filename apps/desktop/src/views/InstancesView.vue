@@ -159,6 +159,9 @@ const rest = computed(() => visible.value.filter((instance) => instance !== feat
             {{ group }}
           </button>
         </div>
+        <button class="ghost small" @click="$emit('importMc')">
+          <Icon name="folder" :size="13" /> {{ t("instances.import") }}
+        </button>
         <button class="ghost small" @click="$emit('importArchive')">
           <Icon name="package" :size="13" /> {{ t("instances.importArchive") }}
         </button>
@@ -212,9 +215,6 @@ const rest = computed(() => visible.value.filter((instance) => instance !== feat
             </button>
             <button class="ghost" @click="$emit('modpack')">
               <Icon name="package" :size="15" />{{ t("instances.modpack") }}
-            </button>
-            <button class="ghost" @click="$emit('importMc')">
-              <Icon name="folder" :size="15" />{{ t("instances.import") }}
             </button>
             <button class="icon" :title="t('instances.openTitle')" @click="$emit('open', featured.name)">
               <Icon name="edit" />

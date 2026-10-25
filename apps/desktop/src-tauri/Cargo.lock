@@ -3813,6 +3813,7 @@ dependencies = [
  "tempfile",
  "tntl-auth",
  "tntl-curseforge",
+ "tntl-doctor",
  "tntl-forge",
  "tntl-ftb",
  "tntl-instance",
@@ -3860,6 +3861,7 @@ name = "tntl-desktop"
 version = "3.0.0"
 dependencies = [
  "anyhow",
+ "dirs 6.0.0",
  "rfd",
  "serde",
  "serde_json",
@@ -3867,11 +3869,22 @@ dependencies = [
  "tauri",
  "tauri-build",
  "tntl-app",
+ "tntl-doctor",
  "tntl-instance",
  "tntl-launch",
+ "tntl-modrinth",
  "tntl-resolve",
  "tntl-source",
  "tntl-status",
+]
+
+[[package]]
+name = "tntl-doctor"
+version = "3.0.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tntl-instance",
 ]
 
 [[package]]

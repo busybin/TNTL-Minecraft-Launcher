@@ -11,6 +11,7 @@ path = "src/main.rs"
 
 [dependencies]
 tntl-app = { path = "../tntl-app" }
+tntl-doctor = { path = "../tntl-doctor" }
 tntl-auth = { path = "../tntl-auth" }
 tntl-instance = { path = "../tntl-instance" }
 tntl-java = { path = "../tntl-java" }

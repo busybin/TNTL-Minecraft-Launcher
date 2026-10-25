@@ -92,9 +92,51 @@ export interface ModInfo {
   /** Seconds since the Unix epoch, 0 when unknown. */
   modified: number;
   missing_dependencies: string[];
+  /** Required ids only switched-off jars provide. */
+  disabled_dependencies: string[];
   /** Every mod id this jar requires, satisfied or not. */
   dependency: string[];
   duplicate: boolean;
+}
+
+export type FindingSeverity = "error" | "warning" | "info";
+
+/** Mirrors `tntl_doctor::Finding`; the UI localizes the text by `code`. */
+export interface Finding {
+  severity: FindingSeverity;
+  code: string;
+  subject: string | null;
+  params: Record<string, string>;
+  evidence: string | null;
+  line: number | null;
+}
+
+export type LogLevel = "debug" | "info" | "warn" | "error" | "context";
+
+export interface LogAnalysis {
+  counts: {
+    total: number;
+    debug: number;
+    info: number;
+    warn: number;
+    error: number;
+    context: number;
+  };
+  /** One entry per analyzed line. */
+  levels: LogLevel[];
+  findings: Finding[];
+}
+
+export interface DiagnosticReport {
+  checked_at: number;
+  game_version: string;
+  loader: string | null;
+  loader_version: string | null;
+  mods: number;
+  enabled_mods: number;
+  memory_mb: number;
+  java_major: number | null;
+  findings: Finding[];
 }
 
 export interface Bootstrap {
@@ -103,6 +145,11 @@ export interface Bootstrap {
   installed_versions: string[];
   java: JavaView[];
   accounts: AccountsResponse;
+}
+
+export interface RootsState {
+  current: string;
+  roots: string[];
 }
 
 export interface InstalledVersion {
@@ -259,12 +306,33 @@ export interface ContentFile {
   /** Seconds since the Unix epoch, 0 when unknown. */
   modified: number;
   enabled: boolean;
+  /** `pack.description` from pack.mcmeta. */
+  description?: string | null;
+  /** `pack.pack_format`. */
+  format?: number | null;
+  /** `supported_formats` bounds, from packs built for 1.20.2 and newer. */
+  min_format?: number | null;
+  max_format?: number | null;
 }
 
 export interface ContentListing {
   files: ContentFile[];
   /** Shaders can only be switched when Iris or OptiFine is installed. */
   toggle_supported: boolean;
+  /** Pack format the instance's game version expects. */
+  expected_format?: number | null;
+}
+
+/** One build of a project, as offered by the version picker. */
+export interface VersionChoice {
+  id: string;
+  version_number: string;
+  version_type: string;
+  game_versions: string[];
+  loaders: string[];
+  date_published: string;
+  file: string;
+  size: number;
 }
 
 export interface PackTarget {
@@ -569,6 +637,9 @@ export interface GameExit {
 
 export const api = {
   bootstrap: () => invoke<Bootstrap>("bootstrap"),
+  roots: () => invoke<RootsState>("roots"),
+  setRoot: (path: string) => invoke<RootsState>("set_root", { path }),
+  forgetRoot: (path: string) => invoke<RootsState>("forget_root", { path }),
   listInstances: () => invoke<InstanceView[]>("list_instances"),
   listVersions: (channel: "release" | "snapshot" | "all") =>
     invoke<VersionView[]>("list_versions", { channel }),
@@ -656,8 +727,11 @@ export const api = {
   importInstance: (path: string, name: string | null, version: string | null) =>
     invoke<string>("import_instance", { path, name, version }),
   listMods: (name: string) => invoke<ModInfo[]>("list_mods", { name }),
+  diagnoseInstance: (name: string) => invoke<DiagnosticReport>("diagnose_instance", { name }),
+  analyzeLog: (text: string) => invoke<LogAnalysis>("analyze_log", { text }),
   setModEnabled: (name: string, file: string, enabled: boolean) =>
     invoke<ModInfo[]>("set_mod_enabled", { name, file, enabled }),
+  removeMod: (name: string, file: string) => invoke<ModInfo[]>("remove_mod", { name, file }),
   searchMods: (instance: string, query: string, sort: SearchIndex, limit: number, offset: number) =>
     invoke<ModSearchPage>("search_mods", { instance, query, sort, limit, offset }),
   searchProjects: (
@@ -692,10 +766,26 @@ export const api = {
     invoke<ContentListing>("list_content", { name, kind }),
   setContentEnabled: (name: string, kind: ProjectKind, file: string, enabled: boolean) =>
     invoke<ContentListing>("set_content_enabled", { name, kind, file, enabled }),
+  moveResourcePack: (name: string, file: string, up: boolean) =>
+    invoke<ContentListing>("move_resource_pack", { name, file, up }),
+  removeContent: (name: string, kind: ProjectKind, file: string) =>
+    invoke<ContentListing>("remove_content", { name, kind, file }),
+  contentIcon: (name: string, kind: ProjectKind, file: string) =>
+    invoke<ArrayBuffer>("content_icon", { name, kind, file }),
   installMods: (instance: string, projects: string[]) =>
     invoke<InstalledMod[]>("install_mods", { instance, projects }),
   installMissingDeps: (instance: string) =>
     invoke<{ installed: InstalledMod[]; unresolved: string[] }>("install_missing_deps", { instance }),
+  projectVersions: (instance: string, kind: ProjectKind, project: string) =>
+    invoke<VersionChoice[]>("project_versions", { instance, kind, project }),
+  installProjectVersion: (
+    instance: string,
+    kind: ProjectKind,
+    project: string,
+    versionId: string,
+    source: ContentSource,
+  ) =>
+    invoke<InstalledMod[]>("install_project_version", { instance, kind, project, versionId, source }),
   memoryAdvice: () => invoke<MemoryAdvice>("memory_advice"),
   checkUpdates: (instance: string, kind: ProjectKind) =>
     invoke<ModUpdate[]>("check_updates", { instance, kind }),

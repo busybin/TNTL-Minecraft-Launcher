@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Account, AuthError, now_secs, offline_uuid, valid_username};
+use crate::{Account, AuthError, now_secs, offline_uuid, valid_offline_name};
 
 pub const ACCOUNTS_FILE: &str = "accounts.json";
 
@@ -107,7 +107,7 @@ impl Default for StoredAccount {
 
 impl StoredAccount {
     pub fn offline(name: &str) -> Result<Self, AuthError> {
-        if !valid_username(name) {
+        if !valid_offline_name(name) {
             return Err(AuthError::InvalidName(name.to_string()));
         }
         let uuid = offline_uuid(name);

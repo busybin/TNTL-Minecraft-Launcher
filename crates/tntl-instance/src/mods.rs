@@ -3,6 +3,7 @@
 //! Disabling a mod is the launcher convention of renaming `foo.jar` to
 //! `foo.jar.disabled`; the loaders ignore anything that is not a `.jar`.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
@@ -18,6 +19,8 @@ pub enum ModLoader {
     Quilt,
     Forge,
     NeoForge,
+    /// A jar that ships both Fabric and Forge/NeoForge metadata.
+    Universal,
     #[default]
     Unknown,
 }
@@ -38,6 +41,10 @@ pub struct ModInfo {
     /// Required mod ids that no installed jar provides.
     #[serde(default)]
     pub missing_dependencies: Vec<String>,
+    /// Required mod ids that only switched-off jars provide: the loader will
+    /// still refuse to start until they are enabled again.
+    #[serde(default)]
+    pub disabled_dependencies: Vec<String>,
     /// Every mod id this jar requires, satisfied or not. The union across
     /// enabled jars is the instance's dependency set.
     #[serde(default)]
@@ -45,6 +52,39 @@ pub struct ModInfo {
     /// Another installed jar declares the same mod id.
     #[serde(default)]
     pub duplicate: bool,
+    /// The jar carries metadata for a loader. False means the file is not a
+    /// mod, or the metadata is unreadable.
+    #[serde(default)]
+    pub recognized: bool,
+    /// Extra ids this jar satisfies, such as `cloth-config2` from Cloth Config.
+    #[serde(default)]
+    pub provides: Vec<String>,
+    /// Mod ids of libraries bundled inside this jar (`META-INF/jars/` or
+    /// `META-INF/jarjar/`). The loader supplies its own copy, so these ids are
+    /// satisfied but their version is not this jar's version.
+    #[serde(default)]
+    pub nested: Vec<String>,
+    /// Declared Minecraft version predicates, e.g. `>=1.20.1 <1.21`.
+    #[serde(default)]
+    pub game_versions: Vec<String>,
+    /// Declared loader version predicates.
+    #[serde(default)]
+    pub loader_versions: Vec<String>,
+    /// Declared Java version predicates.
+    #[serde(default)]
+    pub java_versions: Vec<String>,
+    /// Mod ids this jar declares incompatible.
+    #[serde(default)]
+    pub breaks: Vec<String>,
+    /// Version predicates per required dependency id.
+    #[serde(default)]
+    pub dependency_ranges: BTreeMap<String, Vec<String>>,
+    /// Dependencies declared by the Fabric metadata of a universal jar.
+    #[serde(default)]
+    pub fabric_dependency: Vec<String>,
+    /// Version predicates for [`Self::fabric_dependency`].
+    #[serde(default)]
+    pub fabric_dependency_ranges: BTreeMap<String, Vec<String>>,
 }
 
 pub fn mods_dir(game_dir: &Path) -> PathBuf {
@@ -61,6 +101,20 @@ fn modified_secs(meta: &fs::Metadata) -> Option<u64> {
 
 /// Every jar in `dir` that looks like a mod. A missing directory is empty.
 pub fn scan(dir: &Path) -> io::Result<Vec<ModInfo>> {
+    scan_for(dir, None, "")
+}
+
+/// Scan with the instance's loader so universal jars use the matching
+/// dependency set (Fabric API on Fabric, `mods.toml` elsewhere).
+pub fn scan_for_loader(dir: &Path, loader: Option<ModLoader>) -> io::Result<Vec<ModInfo>> {
+    scan_for(dir, loader, "")
+}
+
+/// Scan with the instance's loader and game version: a jar that ships both
+/// `mods.toml` and `neoforge.mods.toml` declares different dependencies in
+/// each, and only the one the game reads may be trusted.
+pub fn scan_for(dir: &Path, loader: Option<ModLoader>, game_version: &str) -> io::Result<Vec<ModInfo>> {
+    let neoforge_style = loader == Some(ModLoader::NeoForge) && neoforge_metadata(game_version);
     let entries = match fs::read_dir(dir) {
         Ok(entries) => entries,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -79,39 +133,49 @@ pub fn scan(dir: &Path) -> io::Result<Vec<ModInfo>> {
         let meta = entry.metadata().ok();
         let size = meta.as_ref().map(|meta| meta.len()).unwrap_or_default();
         let modified = meta.as_ref().and_then(modified_secs).unwrap_or_default();
-        let (metadata, nested) = read_jar(&entry.path());
-        let Metadata {
-            id,
-            name,
-            version,
-            loader,
-            depends,
-            mut provides,
-        } = metadata;
-        provides.extend(nested);
+        let (metadata, nested) = read_jar(&entry.path(), neoforge_style);
+        let mut nested = nested;
+        nested.sort();
+        nested.dedup();
+        nested.retain(|id| metadata.id.as_deref() != Some(id.as_str()) && !metadata.provides.contains(id));
+        let mut provides = metadata.provides.clone();
+        provides.extend(nested.iter().cloned());
+        let fabric_depends = metadata.fabric_depends.clone();
+        let fabric_ranges = metadata.fabric_dependency_ranges.clone();
         let fallback = stem.trim_end_matches(".jar").to_string();
         let info = ModInfo {
-            id: id.unwrap_or_else(|| fallback.clone()),
-            name: name.unwrap_or_else(|| fallback.clone()),
-            version: version.unwrap_or_else(|| fallback.clone()),
-            loader,
+            id: metadata.id.clone().unwrap_or_else(|| fallback.clone()),
+            name: metadata.name.clone().unwrap_or_else(|| fallback.clone()),
+            version: metadata.version.clone().unwrap_or_else(|| fallback.clone()),
+            loader: metadata.loader,
             enabled,
             size,
             modified,
             file,
             missing_dependencies: Vec::new(),
+            disabled_dependencies: Vec::new(),
             dependency: Vec::new(),
             duplicate: false,
+            recognized: metadata.recognized,
+            provides: provides.clone(),
+            nested: nested.clone(),
+            game_versions: metadata.game_versions,
+            loader_versions: metadata.loader_versions,
+            java_versions: metadata.java_versions,
+            breaks: metadata.breaks,
+            dependency_ranges: metadata.dependency_ranges,
+            fabric_dependency: fabric_depends.clone(),
+            fabric_dependency_ranges: fabric_ranges.clone(),
         };
-        mods.push((info, depends, provides));
+        mods.push((info, metadata.depends.clone(), fabric_depends, fabric_ranges, provides));
     }
     let mut counts = std::collections::BTreeMap::new();
-    for (info, _, _) in &mods {
+    for (info, ..) in &mods {
         if info.enabled {
             *counts.entry(info.id.clone()).or_insert(0usize) += 1;
         }
     }
-    for (info, _, _) in &mut mods {
+    for (info, ..) in &mut mods {
         info.duplicate = info.enabled && counts.get(&info.id).copied().unwrap_or(0) > 1;
     }
     // Disabled jars count as installed: proposing to download a second copy of
@@ -119,14 +183,26 @@ pub fn scan(dir: &Path) -> io::Result<Vec<ModInfo>> {
     // which the loader refuses to start with.
     let installed: Vec<String> = mods
         .iter()
-        .flat_map(|(info, _, provides)| std::iter::once(info.id.clone()).chain(provides.iter().cloned()))
+        .flat_map(|(info, ..)| std::iter::once(info.id.clone()).chain(info.provides.iter().cloned()))
+        .collect();
+    // Ids the loader will actually see at start-up.
+    let switched_on: Vec<String> = mods
+        .iter()
+        .filter(|(info, ..)| info.enabled)
+        .flat_map(|(info, ..)| std::iter::once(info.id.clone()).chain(info.provides.iter().cloned()))
         .collect();
     let fabric_api = installed.iter().any(|id| id == "fabric-api");
-    for (info, depends, _) in &mut mods {
+    for (info, forge_depends, fabric_depends, fabric_ranges, _) in &mut mods {
         // Everything this mod requires that the loader itself does not
         // provide: the frontend unions it into "this instance's
         // dependencies", while `missing_dependencies` drives the download hint.
-        info.dependency = depends
+        let use_fabric = matches!(loader, Some(ModLoader::Fabric | ModLoader::Quilt))
+            && info.loader == ModLoader::Universal
+            && !fabric_depends.is_empty();
+        if use_fabric {
+            info.dependency_ranges = fabric_ranges.clone();
+        }
+        info.dependency = if use_fabric { fabric_depends } else { forge_depends }
             .iter()
             .filter(|dependency| sane_id(dependency))
             .cloned()
@@ -140,8 +216,20 @@ pub fn scan(dir: &Path) -> io::Result<Vec<ModInfo>> {
             .filter(|dependency| !(fabric_api && dependency.starts_with("fabric-")))
             .cloned()
             .collect();
+        // A dependency whose jar is present but switched off stops the game
+        // just as hard as a missing one; the fix is enabling it, not downloading.
+        info.disabled_dependencies = if info.enabled {
+            info.dependency
+                .iter()
+                .filter(|dependency| installed.iter().any(|id| id == *dependency))
+                .filter(|dependency| !switched_on.iter().any(|id| id == *dependency))
+                .cloned()
+                .collect()
+        } else {
+            Vec::new()
+        };
     }
-    let mut mods: Vec<ModInfo> = mods.into_iter().map(|(info, _, _)| info).collect();
+    let mut mods: Vec<ModInfo> = mods.into_iter().map(|(info, ..)| info).collect();
     mods.sort_by_key(|entry| entry.name.to_lowercase());
     Ok(mods)
 }
@@ -188,6 +276,15 @@ struct Metadata {
     depends: Vec<String>,
     /// Extra ids the jar satisfies, such as `cloth-config2` from Cloth Config.
     provides: Vec<String>,
+    /// The jar carries readable metadata for its loader.
+    recognized: bool,
+    game_versions: Vec<String>,
+    loader_versions: Vec<String>,
+    java_versions: Vec<String>,
+    breaks: Vec<String>,
+    dependency_ranges: BTreeMap<String, Vec<String>>,
+    fabric_depends: Vec<String>,
+    fabric_dependency_ranges: BTreeMap<String, Vec<String>>,
 }
 
 /// Mod ids the loader itself provides.
@@ -206,43 +303,115 @@ const BUILTIN_MODS: &[&str] = &[
 
 /// Metadata and bundled module ids of one jar. Both live in the same archive,
 /// so it is opened once.
-fn read_jar(path: &Path) -> (Metadata, Vec<String>) {
+fn read_jar(path: &Path, neoforge_style: bool) -> (Metadata, Vec<String>) {
     let Ok(file) = fs::File::open(path) else {
         return (Metadata::default(), Vec::new());
     };
     let Ok(mut archive) = zip::ZipArchive::new(file) else {
         return (Metadata::default(), Vec::new());
     };
-    let metadata = read_metadata(&mut archive).unwrap_or_default();
+    let metadata = read_metadata(&mut archive, neoforge_style).unwrap_or_default();
     let nested = read_nested_ids(&mut archive);
     (metadata, nested)
 }
 
-fn read_metadata(archive: &mut zip::ZipArchive<fs::File>) -> io::Result<Metadata> {
-    if let Some(bytes) = read_entry(archive, "fabric.mod.json")? {
-        return Ok(parse_json(&bytes, ModLoader::Fabric, &["id", "name", "version"]));
+/// NeoForge reads `META-INF/neoforge.mods.toml` from 1.20.2 on; 1.20.1 still
+/// reads the Forge `mods.toml`, and jars supporting both ship both files with
+/// different dependency lists.
+fn neoforge_metadata(game_version: &str) -> bool {
+    let version = game_version.trim();
+    if version.is_empty() {
+        return true;
     }
-    if let Some(bytes) = read_entry(archive, "quilt.mod.json")? {
-        return Ok(parse_quilt(&bytes));
+    let mut parts = version.split(['.', '-', '+']);
+    let major = parts.next().and_then(|part| part.parse::<u32>().ok());
+    let minor = parts.next().and_then(|part| part.parse::<u32>().ok());
+    let patch = parts.next().and_then(|part| part.parse::<u32>().ok());
+    match (major, minor, patch) {
+        // Snapshots are named `24w14a`; assume a modern build there.
+        (Some(major), Some(minor), Some(patch)) => (major, minor, patch) >= (1, 20, 2),
+        _ => true,
     }
-    for (name, loader) in [
-        ("META-INF/neoforge.mods.toml", ModLoader::NeoForge),
-        ("META-INF/mods.toml", ModLoader::Forge),
-    ] {
-        if let Some(bytes) = read_entry(archive, name)? {
-            return Ok(parse_mods_toml(&bytes, loader));
-        }
-    }
-    Ok(Metadata::default())
 }
 
-/// Ids shipped inside `META-INF/jars/`, so bundled dependencies do not show up
-/// as missing.
+fn read_metadata(archive: &mut zip::ZipArchive<fs::File>, neoforge_style: bool) -> io::Result<Metadata> {
+    let fabric = read_entry(archive, "fabric.mod.json")?
+        .map(|bytes| parse_json(&bytes, ModLoader::Fabric, &["id", "name", "version"]));
+    let quilt = if fabric.is_none() {
+        read_entry(archive, "quilt.mod.json")?.map(|bytes| parse_quilt(&bytes))
+    } else {
+        None
+    };
+    let mut forge = None;
+    let candidates = if neoforge_style {
+        [
+            ("META-INF/neoforge.mods.toml", ModLoader::NeoForge),
+            ("META-INF/mods.toml", ModLoader::Forge),
+        ]
+    } else {
+        [
+            ("META-INF/mods.toml", ModLoader::Forge),
+            ("META-INF/neoforge.mods.toml", ModLoader::NeoForge),
+        ]
+    };
+    for (name, loader) in candidates {
+        if let Some(bytes) = read_entry(archive, name)? {
+            forge = Some(parse_mods_toml(&bytes, loader));
+            break;
+        }
+    }
+    Ok(match (fabric.or(quilt), forge) {
+        (Some(fabric), Some(forge)) => combine(fabric, forge),
+        (Some(only), None) | (None, Some(only)) => only,
+        (None, None) => Metadata::default(),
+    })
+}
+
+/// A universal jar (for example Serilum's mods) carries both metadata files.
+/// Keep both dependency sets: the instance's loader decides which applies.
+fn combine(fabric: Metadata, forge: Metadata) -> Metadata {
+    let mut provides = forge.provides.clone();
+    provides.extend(fabric.provides.iter().cloned());
+    provides.sort();
+    provides.dedup();
+    let mut breaks = forge.breaks.clone();
+    breaks.extend(fabric.breaks.iter().cloned());
+    breaks.sort();
+    breaks.dedup();
+    Metadata {
+        id: forge.id.clone().or_else(|| fabric.id.clone()),
+        name: forge.name.clone().or_else(|| fabric.name.clone()),
+        version: forge.version.clone().or_else(|| fabric.version.clone()),
+        loader: ModLoader::Universal,
+        depends: forge.depends.clone(),
+        provides,
+        recognized: true,
+        game_versions: if forge.game_versions.is_empty() {
+            fabric.game_versions.clone()
+        } else {
+            forge.game_versions.clone()
+        },
+        loader_versions: forge.loader_versions.clone(),
+        java_versions: if forge.java_versions.is_empty() {
+            fabric.java_versions.clone()
+        } else {
+            forge.java_versions.clone()
+        },
+        breaks,
+        dependency_ranges: forge.dependency_ranges.clone(),
+        fabric_depends: fabric.depends,
+        fabric_dependency_ranges: fabric.dependency_ranges,
+    }
+}
+
+/// Ids shipped inside `META-INF/jars/` (Fabric) or `META-INF/jarjar/`
+/// (Forge/NeoForge), so bundled dependencies do not show up as missing.
 fn read_nested_ids(archive: &mut zip::ZipArchive<fs::File>) -> Vec<String> {
     const MAX_JAR: u64 = 16 * 1024 * 1024;
+    const NESTED_DIRS: [&str; 2] = ["META-INF/jars/", "META-INF/jarjar/"];
     let names: Vec<String> = (0..archive.len())
         .filter_map(|index| archive.by_index(index).ok().map(|entry| entry.name().to_string()))
-        .filter(|name| name.starts_with("META-INF/jars/") && name.ends_with(".jar"))
+        .filter(|name| name.ends_with(".jar") && NESTED_DIRS.iter().any(|dir| name.starts_with(dir)))
         .collect();
     let mut ids = Vec::new();
     for name in names.iter().take(256) {
@@ -259,7 +428,12 @@ fn read_nested_ids(archive: &mut zip::ZipArchive<fs::File>) -> Vec<String> {
         let Ok(mut nested) = zip::ZipArchive::new(io::Cursor::new(bytes)) else {
             continue;
         };
-        for candidate in ["fabric.mod.json", "quilt.mod.json", "META-INF/mods.toml"] {
+        for candidate in [
+            "fabric.mod.json",
+            "quilt.mod.json",
+            "META-INF/neoforge.mods.toml",
+            "META-INF/mods.toml",
+        ] {
             let Ok(entry) = nested.by_name(candidate) else {
                 continue;
             };
@@ -273,6 +447,7 @@ fn read_nested_ids(archive: &mut zip::ZipArchive<fs::File>) -> Vec<String> {
             let metadata = match candidate {
                 "fabric.mod.json" => parse_json(&body, ModLoader::Fabric, &["id", "name", "version"]),
                 "quilt.mod.json" => parse_quilt(&body),
+                "META-INF/neoforge.mods.toml" => parse_mods_toml(&body, ModLoader::NeoForge),
                 _ => parse_mods_toml(&body, ModLoader::Forge),
             };
             ids.extend(metadata.id);
@@ -314,23 +489,35 @@ fn parse_json(bytes: &[u8], loader: ModLoader, keys: &[&str]) -> Metadata {
             .filter(|text| !text.is_empty() && !text.contains("${file.jarVersion}"))
             .map(ToString::to_string)
     };
-    Metadata {
+    let mut metadata = Metadata {
         id: field(keys[0]),
         name: field(keys[1]),
         version: field(keys[2]),
         loader,
-        depends: value
-            .get("depends")
-            .and_then(|depends| depends.as_object())
-            .map(|depends| {
-                depends
-                    .keys()
-                    .filter(|id| !BUILTIN_MODS.contains(&id.as_str()))
-                    .cloned()
-                    .collect()
-            })
-            .unwrap_or_default(),
         provides: provides(value.get("provides")),
+        breaks: json_ids(value.get("breaks")),
+        recognized: true,
+        ..Metadata::default()
+    };
+    if let Some(depends) = value.get("depends").and_then(|depends| depends.as_object()) {
+        for (id, value) in depends {
+            let ranges = constraints(Some(value));
+            apply_dependency(&mut metadata, id, ranges);
+        }
+    }
+    metadata
+}
+
+/// A dependency value is a predicate string or an array of them.
+fn constraints(value: Option<&serde_json::Value>) -> Vec<String> {
+    match value {
+        Some(serde_json::Value::String(text)) => vec![text.clone()],
+        Some(serde_json::Value::Array(items)) => items
+            .iter()
+            .filter_map(|item| item.as_str())
+            .map(ToString::to_string)
+            .collect(),
+        _ => Vec::new(),
     }
 }
 
@@ -348,6 +535,40 @@ fn provides(value: Option<&serde_json::Value>) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// `breaks` is an object keyed by mod id (Fabric) or an array (Quilt).
+fn json_ids(value: Option<&serde_json::Value>) -> Vec<String> {
+    match value {
+        Some(serde_json::Value::Object(map)) => map.keys().cloned().collect(),
+        Some(serde_json::Value::Array(items)) => items
+            .iter()
+            .filter_map(|item| item.as_str().or_else(|| item.get("id").and_then(|id| id.as_str())))
+            .map(str::to_string)
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+fn apply_dependency(metadata: &mut Metadata, id: &str, ranges: Vec<String>) {
+    match id {
+        "minecraft" => metadata.game_versions.extend(ranges),
+        "java" => metadata.java_versions.extend(ranges),
+        "fabricloader" | "fabric-loader" | "quilt_loader" | "quilt-loader" | "forge" | "neoforge" | "javafml"
+        | "lowcodefml" => metadata.loader_versions.extend(ranges),
+        _ if BUILTIN_MODS.contains(&id) => {}
+        _ if sane_id(id) => {
+            metadata.depends.push(id.to_string());
+            if !ranges.is_empty() {
+                metadata
+                    .dependency_ranges
+                    .entry(id.to_string())
+                    .or_default()
+                    .extend(ranges);
+            }
+        }
+        _ => {}
+    }
+}
+
 /// `quilt.mod.json` nests the same information under `quilt_loader`.
 fn parse_quilt(bytes: &[u8]) -> Metadata {
     let Ok(value) = serde_json::from_slice::<serde_json::Value>(bytes) else {
@@ -363,25 +584,26 @@ fn parse_quilt(bytes: &[u8]) -> Metadata {
             .filter(|text| !text.is_empty() && !text.contains("${file.jarVersion}"))
             .map(ToString::to_string)
     };
-    Metadata {
+    let mut metadata = Metadata {
         id: text(&loader["id"]),
         name: text(&loader["metadata"]["name"]).or_else(|| text(&loader["id"])),
         version: text(&loader["version"]),
         loader: ModLoader::Quilt,
-        depends: loader["depends"]
-            .as_array()
-            .map(|depends| {
-                depends
-                    .iter()
-                    .filter_map(|entry| {
-                        let id = entry.as_str().or_else(|| entry.get("id").and_then(|id| id.as_str()))?;
-                        (!BUILTIN_MODS.contains(&id)).then(|| id.to_string())
-                    })
-                    .collect()
-            })
-            .unwrap_or_default(),
         provides: provides(loader.get("provides")),
+        breaks: json_ids(loader.get("breaks")),
+        recognized: true,
+        ..Metadata::default()
+    };
+    if let Some(depends) = loader["depends"].as_array() {
+        for entry in depends {
+            let Some(id) = entry.as_str().or_else(|| entry.get("id").and_then(|id| id.as_str())) else {
+                continue;
+            };
+            let ranges = constraints(entry.get("versions"));
+            apply_dependency(&mut metadata, id, ranges);
+        }
     }
+    metadata
 }
 
 /// Forge and NeoForge keep mod metadata in a TOML file. Only the first
@@ -393,6 +615,7 @@ fn parse_mods_toml(bytes: &[u8], loader: ModLoader) -> Metadata {
         ..Metadata::default()
     };
     let mut inside = false;
+    let mut saw_mods = false;
     let mut dependency: Option<Dependency> = None;
     for raw in text.lines() {
         let line = raw.trim();
@@ -400,14 +623,16 @@ fn parse_mods_toml(bytes: &[u8], loader: ModLoader) -> Metadata {
             continue;
         }
         if line.starts_with('[') {
+            let header = line.split('#').next().unwrap_or_default().trim();
             if let Some(dep) = dependency.take() {
-                dep.push_into(&mut metadata.depends);
+                dep.apply(&mut metadata);
             }
-            if line.starts_with("[[dependencies.") {
+            if header.starts_with("[[dependencies.") {
                 dependency = Some(Dependency::default());
                 inside = false;
             } else {
-                inside = line == "[[mods]]";
+                inside = header == "[[mods]]";
+                saw_mods |= inside;
             }
             continue;
         }
@@ -422,6 +647,7 @@ fn parse_mods_toml(bytes: &[u8], loader: ModLoader) -> Metadata {
                 "mandatory" => dep.mandatory = value.eq_ignore_ascii_case("true"),
                 "type" => dep.kind = Some(value),
                 "side" => dep.side = Some(value),
+                "versionRange" => dep.version_range = Some(value),
                 _ => {}
             }
             continue;
@@ -437,8 +663,9 @@ fn parse_mods_toml(bytes: &[u8], loader: ModLoader) -> Metadata {
         }
     }
     if let Some(dep) = dependency {
-        dep.push_into(&mut metadata.depends);
+        dep.apply(&mut metadata);
     }
+    metadata.recognized = saw_mods && metadata.id.is_some();
     metadata.depends.sort();
     metadata.depends.dedup();
     metadata
@@ -449,6 +676,7 @@ struct Dependency {
     mandatory: bool,
     kind: Option<String>,
     side: Option<String>,
+    version_range: Option<String>,
 }
 
 impl Default for Dependency {
@@ -458,22 +686,33 @@ impl Default for Dependency {
             mandatory: true,
             kind: None,
             side: None,
+            version_range: None,
         }
     }
 }
 
 impl Dependency {
-    /// Only client-side required dependencies are useful for the missing-mod
-    /// warning. Incompatible and server-only entries never need a download.
-    fn push_into(self, depends: &mut Vec<String>) {
-        let Some(id) = self.mod_id else {
+    fn apply(mut self, metadata: &mut Metadata) {
+        let Some(id) = self.mod_id.take() else {
             return;
         };
+        let ranges = self
+            .version_range
+            .take()
+            .filter(|range| !range.is_empty() && range != "*")
+            .map(|range| vec![range])
+            .unwrap_or_default();
         let incompatible = self.kind.as_deref() == Some("incompatible");
-        let server_only = self.side.as_deref() == Some("SERVER");
-        if self.mandatory && !incompatible && !server_only && !BUILTIN_MODS.contains(&id.as_str()) {
-            depends.push(id);
+        if incompatible {
+            metadata.breaks.push(id);
+            return;
         }
+        let optional = !self.mandatory || self.kind.as_deref() == Some("optional");
+        let server_only = self.side.as_deref() == Some("SERVER");
+        if optional || server_only {
+            return;
+        }
+        apply_dependency(metadata, &id, ranges);
     }
 }
 
@@ -545,6 +784,34 @@ mod tests {
         assert_eq!(mods[0].version, "1.2.3");
         assert_eq!(mods[0].loader, ModLoader::Fabric);
         assert!(mods[0].enabled);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn universal_jars_use_the_instance_dependency_set() {
+        let dir = temp_dir("universal");
+        write_zip(
+            &dir.join("mods/collective.jar"),
+            &[
+                (
+                    "fabric.mod.json",
+                    r#"{"id":"collective","name":"Collective","version":"8.65","depends":{"fabric":"*","minecraft":">=1.20","java":">=17"}}"#,
+                ),
+                (
+                    "META-INF/mods.toml",
+                    "modLoader=\"javafml\"\n[[mods]]\nmodId=\"collective\"\ndisplayName=\"Collective\"\nversion=\"8.65\"\n[[dependencies.collective]]\nmodId=\"minecraft\"\nmandatory=true\ntype=\"required\"\nversionRange=\"[1.20.1]\"\n",
+                ),
+            ],
+        );
+        let neoforge = scan_for_loader(&dir.join("mods"), Some(ModLoader::NeoForge)).unwrap();
+        assert_eq!(neoforge[0].loader, ModLoader::Universal);
+        assert!(neoforge[0].dependency.is_empty());
+        assert!(neoforge[0].missing_dependencies.is_empty());
+        assert_eq!(neoforge[0].fabric_dependency, vec!["fabric"]);
+
+        let fabric = scan_for_loader(&dir.join("mods"), Some(ModLoader::Fabric)).unwrap();
+        assert_eq!(fabric[0].dependency, vec!["fabric"]);
+        assert_eq!(fabric[0].missing_dependencies, vec!["fabric"]);
         fs::remove_dir_all(dir).unwrap();
     }
 
@@ -659,6 +926,31 @@ versionRange="[1.6,)"
     }
 
     #[test]
+    fn reports_dependencies_that_are_switched_off() {
+        // The jar is there but disabled: the game still fails to start, and
+        // the fix is enabling it, so it must not be offered as a download.
+        let dir = temp_dir("disabled-deps");
+        write_zip(
+            &dir.join("mods/lib.jar.disabled"),
+            &[("fabric.mod.json", r#"{"id":"lib","version":"1"}"#)],
+        );
+        write_zip(
+            &dir.join("mods/example.jar"),
+            &[(
+                "fabric.mod.json",
+                r#"{"id":"example","version":"1","depends":{"lib":">=1"}}"#,
+            )],
+        );
+        let mods = scan(&dir.join("mods")).unwrap();
+        let example = mods.iter().find(|entry| entry.id == "example").unwrap();
+        assert!(example.missing_dependencies.is_empty());
+        assert_eq!(example.disabled_dependencies, vec!["lib"]);
+        let lib = mods.iter().find(|entry| entry.id == "lib").unwrap();
+        assert!(lib.disabled_dependencies.is_empty());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn ignores_dependencies_bundled_inside_the_jar() {
         let dir = temp_dir("nested");
         let mut inner = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
@@ -679,6 +971,72 @@ versionRange="[1.6,)"
 
         let mods = scan(&dir.join("mods")).unwrap();
         assert!(mods[0].missing_dependencies.is_empty());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn ignores_forge_jarjar_dependencies() {
+        // Create 6 ships Flywheel and Ponder in META-INF/jarjar/ and marks
+        // them mandatory; not knowing that made the deps button look for
+        // unrelated projects with the same names.
+        let dir = temp_dir("jarjar");
+        let mut inner = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        let options = zip::write::SimpleFileOptions::default();
+        inner.start_file("META-INF/mods.toml", options).unwrap();
+        inner
+            .write_all(b"modLoader=\"javafml\"\n[[mods]]\nmodId=\"flywheel\"\nversion=\"1.0.5\"\n")
+            .unwrap();
+        let nested = inner.finish().unwrap().into_inner();
+
+        let path = dir.join("mods/create.jar");
+        let file = fs::File::create(&path).unwrap();
+        let mut zip = zip::ZipWriter::new(file);
+        zip.start_file("META-INF/mods.toml", options).unwrap();
+        zip.write_all(
+            b"modLoader=\"javafml\"\n[[mods]]\nmodId=\"create\"\nversion=\"6.0.8\"\n\
+[[dependencies.create]]\nmodId=\"flywheel\"\nmandatory=true\nversionRange=\"[1.0.0,2.0)\"\n",
+        )
+        .unwrap();
+        zip.start_file("META-INF/jarjar/flywheel.jar", options).unwrap();
+        zip.write_all(&nested).unwrap();
+        zip.finish().unwrap();
+
+        let mods = scan_for_loader(&dir.join("mods"), Some(ModLoader::NeoForge)).unwrap();
+        assert_eq!(mods[0].dependency, vec!["flywheel"]);
+        assert!(mods[0].missing_dependencies.is_empty());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn neoforge_1_20_1_reads_the_forge_metadata() {
+        // Sodium Options API ships both files; only the NeoForge one requires
+        // Reese's Sodium Options, and NeoForge 1.20.1 reads `mods.toml`.
+        let dir = temp_dir("neo-metadata");
+        write_zip(
+            &dir.join("mods/api.jar"),
+            &[
+                (
+                    "META-INF/mods.toml",
+                    "modLoader=\"javafml\"\n[[mods]]\nmodId=\"api\"\nversion=\"1\"\n\
+[[dependencies.api]]\nmodId=\"minecraft\"\nmandatory=true\nversionRange=\"[1.20.1]\"\n",
+                ),
+                (
+                    "META-INF/neoforge.mods.toml",
+                    "modLoader=\"javafml\"\n[[mods]]\nmodId=\"api\"\nversion=\"1\"\n\
+[[dependencies.api]]\nmodId=\"minecraft\"\nmandatory=true\nversionRange=\"[1.20.1]\"\n\
+[[dependencies.api]]\nmodId=\"reeses_sodium_options\"\nmandatory=true\nversionRange=\"*\"\n",
+                ),
+            ],
+        );
+        let old = scan_for(&dir.join("mods"), Some(ModLoader::NeoForge), "1.20.1").unwrap();
+        assert!(
+            old[0].missing_dependencies.is_empty(),
+            "{:?}",
+            old[0].missing_dependencies
+        );
+
+        let new = scan_for(&dir.join("mods"), Some(ModLoader::NeoForge), "1.21.1").unwrap();
+        assert_eq!(new[0].missing_dependencies, vec!["reeses_sodium_options"]);
         fs::remove_dir_all(dir).unwrap();
     }
 
@@ -710,6 +1068,27 @@ versionRange="[1.6,)"
         let mods = scan(&dir.join("mods")).unwrap();
         let example = mods.iter().find(|entry| entry.id == "example").unwrap();
         assert_eq!(example.missing_dependencies, vec!["absent"]);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn reads_version_ranges_and_breaks() {
+        let dir = temp_dir("ranges");
+        write_zip(
+            &dir.join("mods/example.jar"),
+            &[(
+                "fabric.mod.json",
+                r#"{"id":"example","version":"1","depends":{"minecraft":"1.20.x","java":">=17","lib":"[2,)"},"breaks":{"optifine":"*"}}"#,
+            )],
+        );
+        let mods = scan(&dir.join("mods")).unwrap();
+        assert_eq!(mods[0].game_versions, vec!["1.20.x"]);
+        assert_eq!(mods[0].java_versions, vec![">=17"]);
+        assert_eq!(mods[0].breaks, vec!["optifine"]);
+        assert_eq!(
+            mods[0].dependency_ranges.get("lib").cloned(),
+            Some(vec!["[2,)".to_string()])
+        );
         fs::remove_dir_all(dir).unwrap();
     }
 

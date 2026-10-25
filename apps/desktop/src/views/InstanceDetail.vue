@@ -10,6 +10,7 @@ import {
   type ContentFile,
   type CrashReport,
   type DatapackInfo,
+  type DiagnosticReport,
   type InstallEvent,
   type InstanceConfig,
   type JavaView,
@@ -17,6 +18,7 @@ import {
   type LoaderStatus,
   type LoaderUpdate,
   type LoaderView,
+  type LogAnalysis,
   type ModInfo,
   type ModProgress,
   type ModUpdate,
@@ -36,6 +38,9 @@ import Icon from "../components/Icon.vue";
 import TransferBar from "../components/TransferBar.vue";
 import UpdateList from "../components/UpdateList.vue";
 import ModrinthDialog from "./ModrinthDialog.vue";
+import DoctorDialog from "../components/DoctorDialog.vue";
+import FindingCard from "../components/FindingCard.vue";
+import { findingsReport } from "../findings";
 import MemorySlider from "../components/MemorySlider.vue";
 import { t } from "../i18n";
 import { maybePromptJava } from "../javaPrompt";
@@ -139,6 +144,11 @@ const modSort = ref<SortKey>("name");
 const resourcePacks = ref<ContentFile[]>([]);
 const packFilter = ref("");
 const packSort = ref<SortKey>("name");
+/** Pack format the instance's game version expects, for the mismatch hint. */
+const packExpectedFormat = ref<number | null>(null);
+/** pack.png of each resource pack, as a blob URL. */
+const packIcons = ref<Record<string, string>>({});
+let packIconUrls: string[] = [];
 const shaders = ref<ContentFile[]>([]);
 const shaderFilter = ref("");
 const shaderSort = ref<SortKey>("name");
@@ -160,6 +170,7 @@ const exporting = ref(false);
 const exportStatus = ref<string | null>(null);
 const browseKind = ref<ProjectKind>("mod");
 const toggling = ref<string | null>(null);
+const removing = ref<string | null>(null);
 const togglingContent = ref<string | null>(null);
 const browsing = ref(false);
 const modUpdates = ref<ModUpdate[]>([]);
@@ -218,6 +229,7 @@ const pings = ref<Record<string, PingState>>({});
 const crashes = ref<CrashReport[]>([]);
 const crashFile = ref<string | null>(null);
 const crashText = ref<string | null>(null);
+const crashAnalysis = ref<LogAnalysis | null>(null);
 const shots = ref<Screenshot[]>([]);
 const shotPreview = ref<{ file: string; url: string } | null>(null);
 const archiveStatus = ref<string | null>(null);
@@ -445,6 +457,7 @@ onBeforeUnmount(() => {
   unlisten.forEach((off) => off());
   revokeIcon();
   revokeShot();
+  clearPackIcons();
 });
 
 async function loadIcon() {
@@ -566,11 +579,18 @@ async function reloadMedia() {
 
 async function showCrash(report: CrashReport) {
   try {
-    crashText.value = await api.readCrashReport(config.value?.name ?? props.name, report.file);
+    const text = await api.readCrashReport(config.value?.name ?? props.name, report.file);
+    crashText.value = text;
     crashFile.value = report.file;
+    crashAnalysis.value = null;
+    crashAnalysis.value = await api.analyzeLog(text);
   } catch (cause) {
     error.value = String(cause);
   }
+}
+
+async function copyCrashReport() {
+  if (crashAnalysis.value) await navigator.clipboard.writeText(findingsReport(crashAnalysis.value.findings));
 }
 
 async function deleteCrash(report: CrashReport) {
@@ -580,6 +600,7 @@ async function deleteCrash(report: CrashReport) {
     if (crashFile.value === report.file) {
       crashFile.value = null;
       crashText.value = null;
+      crashAnalysis.value = null;
     }
     await reloadMedia();
   } catch (cause) {
@@ -700,11 +721,37 @@ async function reloadMods() {
   }
 }
 
+function clearPackIcons() {
+  for (const url of packIconUrls) URL.revokeObjectURL(url);
+  packIconUrls = [];
+  packIcons.value = {};
+}
+
+async function loadPackIcons(instance: string, files: ContentFile[]) {
+  clearPackIcons();
+  const icons: Record<string, string> = {};
+  for (const file of files) {
+    try {
+      const bytes = await api.contentIcon(instance, "resourcepack", file.file);
+      if (bytes.byteLength) {
+        const url = imageUrl(bytes, "png");
+        packIconUrls.push(url);
+        icons[file.file] = url;
+      }
+    } catch {
+      // A pack without pack.png simply has no icon.
+    }
+  }
+  packIcons.value = icons;
+}
+
 async function reloadContent() {
   const instance = config.value?.name ?? props.name;
   try {
     const packs = await api.listContent(instance, "resourcepack");
     resourcePacks.value = packs.files;
+    packExpectedFormat.value = packs.expected_format ?? null;
+    void loadPackIcons(instance, packs.files);
     const shaderListing = await api.listContent(instance, "shader");
     shaders.value = shaderListing.files;
     shaderToggle.value = shaderListing.toggle_supported;
@@ -1044,6 +1091,20 @@ async function toggleMod(mod: ModInfo) {
   }
 }
 
+async function removeMod(mod: ModInfo) {
+  if (props.running || removing.value) return;
+  if (!window.confirm(t("editor.confirmRemoveMod", { name: mod.name }))) return;
+  removing.value = mod.file;
+  error.value = null;
+  try {
+    mods.value = await api.removeMod(props.name, mod.file);
+  } catch (cause) {
+    error.value = String(cause);
+  } finally {
+    removing.value = null;
+  }
+}
+
 const depsBusy = ref(false);
 const depsStatus = ref<string | null>(null);
 
@@ -1084,6 +1145,48 @@ async function repairInstance() {
     error.value = String(cause);
   } finally {
     repairBusy.value = false;
+  }
+}
+
+const doctorOpen = ref(false);
+const doctorBusy = ref(false);
+const doctorReport = ref<DiagnosticReport | null>(null);
+const doctorError = ref<string | null>(null);
+const doctorAction = ref<string | null>(null);
+
+async function runDoctor() {
+  doctorBusy.value = true;
+  doctorError.value = null;
+  try {
+    doctorReport.value = await api.diagnoseInstance(props.name);
+  } catch (cause) {
+    doctorError.value = String(cause);
+  } finally {
+    doctorBusy.value = false;
+  }
+}
+
+function openDoctor() {
+  doctorOpen.value = true;
+  void runDoctor();
+}
+
+async function onDoctorAction(kind: "deps" | "repair" | "mods" | "log") {
+  if (kind === "mods") {
+    openInGameDir("mods");
+    return;
+  }
+  if (kind === "log") {
+    emit("log", props.name);
+    return;
+  }
+  doctorAction.value = kind;
+  try {
+    if (kind === "deps") await installMissingDeps();
+    else await repairInstance();
+    await runDoctor();
+  } finally {
+    doctorAction.value = null;
   }
 }
 
@@ -1183,7 +1286,9 @@ async function installMissingDeps() {
     mods.value = await api.listMods(props.name);
     depsStatus.value = report.unresolved.length
       ? t("editor.depsUnresolved", { list: report.unresolved.join(", ") })
-      : t("editor.depsInstalled", { count: report.installed.length });
+      : report.installed.length
+        ? t("editor.depsInstalled", { count: report.installed.length })
+        : t("editor.depsNone");
   } catch (cause) {
     error.value = String(cause);
   } finally {
@@ -1205,6 +1310,60 @@ async function toggleContent(kind: "resourcepack" | "shader", file: ContentFile)
     togglingContent.value = null;
   }
 }
+
+async function movePack(pack: ContentFile, up: boolean) {
+  if (props.running || togglingContent.value) return;
+  togglingContent.value = pack.file;
+  error.value = null;
+  try {
+    resourcePacks.value = (await api.moveResourcePack(props.name, pack.file, up)).files;
+  } catch (cause) {
+    error.value = String(cause);
+  } finally {
+    togglingContent.value = null;
+  }
+}
+
+async function removeContent(kind: "resourcepack" | "shader", file: ContentFile) {
+  if (props.running) return;
+  if (!window.confirm(t("editor.confirmRemoveContent", { file: file.file }))) return;
+  togglingContent.value = file.file;
+  error.value = null;
+  try {
+    const listing = await api.removeContent(props.name, kind, file.file);
+    if (kind === "resourcepack") {
+      resourcePacks.value = listing.files;
+      void loadPackIcons(props.name, listing.files);
+    } else {
+      shaders.value = listing.files;
+    }
+  } catch (cause) {
+    error.value = String(cause);
+  } finally {
+    togglingContent.value = null;
+  }
+}
+
+/** Packs built for another game version still load, but after a warning. */
+function packMismatch(pack: ContentFile): boolean {
+  const expected = packExpectedFormat.value;
+  const format = pack.format ?? null;
+  if (!expected || format === null) return false;
+  if (format === expected) return false;
+  const min = pack.min_format ?? null;
+  const max = pack.max_format ?? null;
+  if (min !== null && max !== null && expected >= min && expected <= max) return false;
+  return true;
+}
+
+function packMismatchText(pack: ContentFile): string {
+  return t("editor.packVersionMismatch", {
+    format: pack.format ?? "?",
+    expected: packExpectedFormat.value ?? "?",
+  });
+}
+
+const enabledPacks = computed(() => resourcePacks.value.filter((pack) => pack.enabled).length);
 
 async function checkPackUpdate() {
   checkingPack.value = true;
@@ -1324,6 +1483,18 @@ async function save() {
       <div class="head-actions">
         <button class="ghost" @click="$emit('log', props.name)">
           <Icon name="terminal" :size="15" />{{ t("detail.logs") }}
+        </button>
+        <button
+          v-if="missingDeps.length"
+          class="ghost fix-deps"
+          :disabled="depsBusy || running"
+          @click="installMissingDeps"
+        >
+          <Icon name="download" :size="15" />
+          {{ depsBusy ? t("editor.working") : t("editor.fillDeps", { count: missingDeps.length }) }}
+        </button>
+        <button class="ghost" :disabled="doctorBusy" @click="openDoctor">
+          <Icon name="diagnosis" :size="15" />{{ doctorBusy ? t("doctor.checking") : t("doctor.check") }}
         </button>
         <button v-if="running" class="danger" @click="$emit('stop')">
           <Icon name="stop" :size="14" />{{ t("detail.stop") }}
@@ -1811,6 +1982,29 @@ async function save() {
               </button>
             </li>
           </ul>
+          <div v-if="crashFile" class="crash-diagnosis">
+            <div class="group-head">
+              <h3>{{ t("log.diagnosis") }}</h3>
+              <button
+                v-if="crashAnalysis?.findings.length"
+                class="ghost small"
+                type="button"
+                @click="copyCrashReport"
+              >
+                <Icon name="copy" :size="13" />{{ t("log.copyReport") }}
+              </button>
+            </div>
+            <p v-if="!crashAnalysis" class="hint">{{ t("log.analyzing") }}</p>
+            <p v-else-if="!crashAnalysis.findings.length" class="hint">{{ t("log.noFindings") }}</p>
+            <div v-else class="crash-findings">
+              <FindingCard
+                v-for="(finding, index) in crashAnalysis.findings"
+                :key="index"
+                :finding="finding"
+                @fix="installMissingDeps"
+              />
+            </div>
+          </div>
           <pre v-if="crashText" class="crash-text scroll">{{ crashText }}</pre>
 
           <div class="group-head">
@@ -1878,15 +2072,25 @@ async function save() {
               <Icon name="folder" :size="13" /> {{ t("editor.openFolder") }}
             </button>
             <button
-              v-if="missingDeps.length"
-              class="ghost small"
+              v-if="mods.length"
+              class="ghost small fix-deps"
               :disabled="depsBusy || running"
               @click="installMissingDeps"
             >
               <Icon name="download" :size="13" />
-              {{ depsBusy ? t("editor.working") : t("editor.fillDeps", { count: missingDeps.length }) }}
+              {{
+                depsBusy
+                  ? t("editor.working")
+                  : missingDeps.length
+                    ? t("editor.fillDeps", { count: missingDeps.length })
+                    : t("editor.fixDeps")
+              }}
             </button>
           </div>
+          <p v-if="missingDeps.length" class="warn-note fix-banner">
+            <Icon name="alert" :size="15" />
+            {{ t("editor.missingDepsBanner", { list: missingDeps.join(", ") }) }}
+          </p>
           <p v-if="depsStatus" class="hint">{{ depsStatus }}</p>
           <UpdateList
             :updates="modUpdates"
@@ -1934,15 +2138,27 @@ async function save() {
                 <small v-if="mod.missing_dependencies.length" class="missing-deps">
                   {{ t("editor.missingDeps", { list: mod.missing_dependencies.join(", ") }) }}
                 </small>
+                <small v-if="mod.disabled_dependencies?.length" class="missing-deps">
+                  {{ t("editor.disabledDeps", { list: mod.disabled_dependencies.join(", ") }) }}
+                </small>
                 <small v-if="mod.duplicate" class="missing-deps">{{ t("editor.duplicateMod") }}</small>
               </div>
               <button
                 class="toggle"
                 :class="{ on: mod.enabled }"
-                :disabled="toggling === mod.file"
+                :disabled="toggling === mod.file || removing === mod.file"
                 @click="toggleMod(mod)"
               >
                 {{ mod.enabled ? t("editor.enabled") : t("editor.disabled") }}
+              </button>
+              <button
+                class="remove-mod"
+                type="button"
+                :title="t('editor.removeMod')"
+                :disabled="toggling === mod.file || removing === mod.file || running"
+                @click="removeMod(mod)"
+              >
+                <Icon name="trash" :size="14" />
               </button>
             </li>
           </ul>
@@ -1992,10 +2208,33 @@ async function save() {
           <p v-else-if="!filteredPacks.length" class="mods-empty">{{ t("editor.noFilesMatch") }}</p>
           <ul v-else class="mods">
             <li v-for="pack in filteredPacks" :key="pack.file" :class="{ off: !pack.enabled }">
+              <img v-if="packIcons[pack.file]" class="pack-icon" :src="packIcons[pack.file]" alt="" />
               <div class="mod-text">
                 <strong>{{ pack.file }}</strong>
+                <small v-if="pack.description">{{ pack.description }}</small>
                 <small class="mono">{{ formatBytes(pack.bytes) }}</small>
+                <small v-if="packMismatch(pack)" class="missing-deps">{{ packMismatchText(pack) }}</small>
               </div>
+              <template v-if="pack.enabled && enabledPacks > 1">
+                <button
+                  class="icon-button"
+                  type="button"
+                  :title="t('editor.moveUp')"
+                  :disabled="props.running || togglingContent === pack.file"
+                  @click="movePack(pack, true)"
+                >
+                  <Icon name="chevron-up" :size="14" />
+                </button>
+                <button
+                  class="icon-button"
+                  type="button"
+                  :title="t('editor.moveDown')"
+                  :disabled="props.running || togglingContent === pack.file"
+                  @click="movePack(pack, false)"
+                >
+                  <Icon name="chevron-down" :size="14" />
+                </button>
+              </template>
               <button
                 class="toggle"
                 :class="{ on: pack.enabled }"
@@ -2003,6 +2242,15 @@ async function save() {
                 @click="toggleContent('resourcepack', pack)"
               >
                 {{ pack.enabled ? t("editor.enabled") : t("editor.disabled") }}
+              </button>
+              <button
+                class="remove-mod"
+                type="button"
+                :title="t('editor.removeMod')"
+                :disabled="props.running || togglingContent === pack.file"
+                @click="removeContent('resourcepack', pack)"
+              >
+                <Icon name="trash" :size="14" />
               </button>
             </li>
           </ul>
@@ -2061,6 +2309,15 @@ async function save() {
               >
                 {{ shader.enabled ? t("editor.enabled") : t("editor.disabled") }}
               </button>
+              <button
+                class="remove-mod"
+                type="button"
+                :title="t('editor.removeMod')"
+                :disabled="props.running || togglingContent === shader.file"
+                @click="removeContent('shader', shader)"
+              >
+                <Icon name="trash" :size="14" />
+              </button>
             </li>
           </ul>
           <p v-if="shaders.length && !shaderToggle" class="hint">{{ t("editor.shadersNeedMod") }}</p>
@@ -2069,6 +2326,9 @@ async function save() {
         <div v-if="tab === 'integrity'" class="group">
           <div class="group-head">
             <h3>{{ t("editor.integrity") }}</h3>
+            <button class="ghost small" :disabled="doctorBusy" @click="openDoctor">
+              <Icon name="diagnosis" :size="13" />{{ t("doctor.check") }}
+            </button>
             <button
               class="ghost small"
               :disabled="busy || props.running"
@@ -2130,6 +2390,18 @@ async function save() {
         </div>
       </div>
     </div>
+
+    <DoctorDialog
+      v-if="doctorOpen"
+      :name="props.name"
+      :report="doctorReport"
+      :busy="doctorBusy"
+      :error="doctorError"
+      :action-busy="doctorAction"
+      @close="doctorOpen = false"
+      @rerun="runDoctor"
+      @action="onDoctorAction"
+    />
 
     <ModrinthDialog
       v-if="browsing"
@@ -2408,6 +2680,17 @@ textarea {
   resize: vertical;
 }
 
+.fix-deps {
+  color: var(--accent);
+  border-color: rgba(92, 224, 140, 0.35);
+  background: rgba(92, 224, 140, 0.08);
+}
+
+.fix-banner {
+  align-items: flex-start;
+  margin-bottom: 10px;
+}
+
 .warn-note {
   display: flex;
   align-items: center;
@@ -2597,6 +2880,53 @@ textarea {
   background: rgba(92, 224, 140, 0.12);
 }
 
+.remove-mod {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 27px;
+  height: 27px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--muted);
+}
+
+.remove-mod:hover:not(:disabled) {
+  color: var(--danger);
+  border-color: rgba(255, 111, 111, 0.35);
+  background: var(--danger-soft);
+}
+
+.pack-icon {
+  flex: none;
+  width: 34px;
+  height: 34px;
+  border-radius: 7px;
+  object-fit: cover;
+  image-rendering: pixelated;
+  border: 1px solid var(--border);
+  background: var(--surface-3);
+}
+
+.icon-button {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: transparent;
+  color: var(--muted);
+}
+
+.icon-button:hover:not(:disabled) {
+  color: var(--text);
+  background: var(--surface-3);
+}
+
 .field-row {
   display: flex;
   gap: 6px;
@@ -2701,6 +3031,16 @@ textarea {
 .server-fields input {
   flex: 1;
   min-width: 0;
+}
+
+.crash-diagnosis {
+  margin-top: 10px;
+}
+
+.crash-findings {
+  display: grid;
+  gap: 8px;
+  margin-bottom: 10px;
 }
 
 .crash-text {

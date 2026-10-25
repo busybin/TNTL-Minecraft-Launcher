@@ -256,6 +256,9 @@ enum Command {
         /// Enable this mod.
         #[arg(long)]
         enable: Option<String>,
+        /// Delete this mod file.
+        #[arg(long)]
+        remove: Option<String>,
         #[arg(long)]
         json: bool,
     },
@@ -367,6 +370,9 @@ enum Command {
         /// Catalogue: `modrinth` or `curseforge`.
         #[arg(long, default_value = "modrinth", value_name = "SOURCE")]
         source: String,
+        /// Install this exact build instead of the newest release (Modrinth).
+        #[arg(long = "build", value_name = "VERSION_ID")]
+        version: Option<String>,
         #[arg(long)]
         json: bool,
     },
@@ -397,6 +403,15 @@ enum Command {
         /// Switch this file off.
         #[arg(long)]
         disable: Option<String>,
+        /// Delete this file from the instance.
+        #[arg(long, value_name = "FILE")]
+        delete: Option<String>,
+        /// Move this resource pack one slot up, so it overrides more packs.
+        #[arg(long, value_name = "FILE")]
+        up: Option<String>,
+        /// Move this resource pack one slot down.
+        #[arg(long, value_name = "FILE")]
+        down: Option<String>,
         #[arg(long)]
         json: bool,
     },
@@ -493,6 +508,18 @@ enum Command {
     },
     /// Show environment and installation information.
     Doctor,
+    /// Check an instance's mods, Java and files without launching it.
+    Check {
+        instance: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Analyze a Minecraft log or crash report.
+    Analyze {
+        path: PathBuf,
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -622,8 +649,9 @@ fn run(cli: Cli) -> Result<i32> {
             instance,
             disable,
             enable,
+            remove,
             json,
-        } => cmd_mods(&launcher, &instance, disable, enable, json),
+        } => cmd_mods(&launcher, &instance, disable, enable, remove, json),
         Command::Worlds {
             instance,
             backup,
@@ -685,8 +713,9 @@ fn run(cli: Cli) -> Result<i32> {
             instance,
             kind,
             source,
+            version,
             json,
-        } => cmd_add(&launcher, &project, &instance, &kind, &source, json),
+        } => cmd_add(&launcher, &project, &instance, &kind, &source, version.as_deref(), json),
         Command::Updates {
             instance,
             kind,
@@ -699,8 +728,11 @@ fn run(cli: Cli) -> Result<i32> {
             kind,
             enable,
             disable,
+            delete,
+            up,
+            down,
             json,
-        } => cmd_content(&launcher, &instance, &kind, enable, disable, json),
+        } => cmd_content(&launcher, &instance, &kind, enable, disable, delete, up, down, json),
         Command::Pack {
             instance,
             apply,
@@ -733,6 +765,98 @@ fn run(cli: Cli) -> Result<i32> {
             clear_icon,
         } => cmd_meta(&launcher, &instance, group, notes, icon, clear_icon),
         Command::Doctor => cmd_doctor(&launcher),
+        Command::Check { instance, json } => cmd_check(&launcher, &instance, json),
+        Command::Analyze { path, json } => cmd_analyze(&path, json),
+    }
+}
+
+fn cmd_check(launcher: &Launcher, instance: &str, json: bool) -> Result<i32> {
+    let report = launcher.diagnose_instance(instance, tntl_app::system_memory_mb())?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&report)?);
+        return Ok(exit_for(&report.findings));
+    }
+    let loader = report
+        .loader
+        .as_deref()
+        .map(|kind| format!("{kind} {}", report.loader_version.as_deref().unwrap_or("")))
+        .unwrap_or_else(|| "vanilla".to_string());
+    println!(
+        "{instance}: {} · {} · {} mod(s), {} MB, Java {}",
+        report.game_version,
+        loader.trim_end(),
+        report.enabled_mods,
+        report.memory_mb,
+        report
+            .java_major
+            .map(|major| major.to_string())
+            .unwrap_or_else(|| "?".to_string()),
+    );
+    if report.findings.is_empty() {
+        println!("no problems found");
+        return Ok(0);
+    }
+    for finding in &report.findings {
+        print_finding(finding);
+    }
+    Ok(exit_for(&report.findings))
+}
+
+fn cmd_analyze(path: &Path, json: bool) -> Result<i32> {
+    if !path.is_file() {
+        bail!("{} is not a file", path.display());
+    }
+    let text = tntl_launch::read_tail(path, 8 * 1024 * 1024);
+    let analysis = tntl_doctor::log::analyze(&text);
+    if json {
+        println!("{}", serde_json::to_string_pretty(&analysis)?);
+        return Ok(exit_for(&analysis.findings));
+    }
+    println!(
+        "{} line(s): {} info, {} warn, {} error, {} debug",
+        analysis.counts.total, analysis.counts.info, analysis.counts.warn, analysis.counts.error, analysis.counts.debug,
+    );
+    if analysis.findings.is_empty() {
+        println!("no known problems found");
+        return Ok(0);
+    }
+    for finding in &analysis.findings {
+        print_finding(finding);
+    }
+    Ok(exit_for(&analysis.findings))
+}
+
+fn print_finding(finding: &tntl_doctor::Finding) {
+    let severity = match finding.severity {
+        tntl_doctor::Severity::Error => "error",
+        tntl_doctor::Severity::Warning => "warning",
+        tntl_doctor::Severity::Info => "info",
+    };
+    let mut line = format!("[{severity}] {}", finding.code);
+    if let Some(subject) = &finding.subject {
+        line.push_str(": ");
+        line.push_str(subject);
+    }
+    if let Some(index) = finding.line {
+        line.push_str(&format!(" (line {})", index + 1));
+    }
+    println!("{line}");
+    for (key, value) in &finding.params {
+        println!("  {key}: {value}");
+    }
+    if let Some(evidence) = &finding.evidence {
+        println!("  > {evidence}");
+    }
+}
+
+fn exit_for(findings: &[tntl_doctor::Finding]) -> i32 {
+    if findings
+        .iter()
+        .any(|finding| finding.severity == tntl_doctor::Severity::Error)
+    {
+        1
+    } else {
+        0
     }
 }
 
@@ -1530,13 +1654,19 @@ fn cmd_mods(
     instance: &str,
     disable: Option<String>,
     enable: Option<String>,
+    remove: Option<String>,
     json: bool,
 ) -> Result<i32> {
-    let mods = match (enable, disable) {
-        (Some(file), None) => launcher.set_mod_enabled(instance, &file, true)?,
-        (None, Some(file)) => launcher.set_mod_enabled(instance, &file, false)?,
-        (Some(_), Some(_)) => bail!("pick either --enable or --disable"),
-        (None, None) => launcher.mods(instance)?,
+    let actions = [enable.is_some(), disable.is_some(), remove.is_some()];
+    if actions.iter().filter(|action| **action).count() > 1 {
+        bail!("pick only one of --enable, --disable or --remove");
+    }
+    let mods = match (enable, disable, remove) {
+        (Some(file), None, None) => launcher.set_mod_enabled(instance, &file, true)?,
+        (None, Some(file), None) => launcher.set_mod_enabled(instance, &file, false)?,
+        (None, None, Some(file)) => launcher.remove_mod(instance, &file)?,
+        (None, None, None) => launcher.mods(instance)?,
+        _ => unreachable!("exclusive flags are checked above"),
     };
     if json {
         println!("{}", serde_json::to_string_pretty(&mods)?);
@@ -2051,13 +2181,37 @@ fn cmd_search(launcher: &Launcher, args: SearchArgs<'_>) -> Result<i32> {
     Ok(0)
 }
 
-fn cmd_add(launcher: &Launcher, project: &str, instance: &str, kind: &str, source: &str, json: bool) -> Result<i32> {
+fn cmd_add(
+    launcher: &Launcher,
+    project: &str,
+    instance: &str,
+    kind: &str,
+    source: &str,
+    version: Option<&str>,
+    json: bool,
+) -> Result<i32> {
     let kind = ProjectKind::from_key(kind)
         .with_context(|| format!("unknown project kind {kind}; expected mod, resourcepack or shader"))?;
     let source = ContentSource::from_key(source)
         .with_context(|| format!("unknown source {source}; expected modrinth or curseforge"))?;
-    let installed =
-        launcher.install_projects(
+    let installed = match version {
+        Some(version) => {
+            launcher.install_project_version(instance, kind, project, version, source, &|event| match event {
+                ModEvent::Resolving { project } => println!("resolving {project}"),
+                ModEvent::Installed {
+                    title,
+                    version,
+                    file,
+                    dependency,
+                    ..
+                } => println!("installed {title} {version} ({file}, {})", role(dependency, kind)),
+                ModEvent::Skipped { title, dependency, .. } => {
+                    println!("already installed {title} ({})", role(dependency, kind))
+                }
+                ModEvent::Downloading { .. } => {}
+            })?
+        }
+        None => launcher.install_projects(
             instance,
             kind,
             &[project.to_string()],
@@ -2077,7 +2231,8 @@ fn cmd_add(launcher: &Launcher, project: &str, instance: &str, kind: &str, sourc
                 }
                 ModEvent::Downloading { .. } => {}
             },
-        )?;
+        )?,
+    };
     if json {
         println!("{}", serde_json::to_string_pretty(&installed)?);
     }
@@ -2130,21 +2285,34 @@ fn cmd_updates(
     Ok(0)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn cmd_content(
     launcher: &Launcher,
     instance: &str,
     kind: &str,
     enable: Option<String>,
     disable: Option<String>,
+    delete: Option<String>,
+    up: Option<String>,
+    down: Option<String>,
     json: bool,
 ) -> Result<i32> {
     let kind = ProjectKind::from_key(kind)
         .with_context(|| format!("unknown project kind {kind}; expected resourcepack or shader"))?;
-    let listing = match (enable, disable) {
-        (Some(file), None) => launcher.set_content_enabled(instance, kind, &file, true)?,
-        (None, Some(file)) => launcher.set_content_enabled(instance, kind, &file, false)?,
-        (Some(_), Some(_)) => bail!("pick either --enable or --disable"),
-        (None, None) => launcher.content(instance, kind)?,
+    let actions = [&enable, &disable, &delete, &up, &down]
+        .iter()
+        .filter(|action| action.is_some())
+        .count();
+    if actions > 1 {
+        bail!("pick one of --enable, --disable, --delete, --up or --down");
+    }
+    let listing = match (enable, disable, delete, up, down) {
+        (Some(file), ..) => launcher.set_content_enabled(instance, kind, &file, true)?,
+        (_, Some(file), ..) => launcher.set_content_enabled(instance, kind, &file, false)?,
+        (_, _, Some(file), ..) => launcher.remove_content(instance, kind, &file)?,
+        (_, _, _, Some(file), _) => launcher.move_resource_pack(instance, &file, true)?,
+        (_, _, _, _, Some(file)) => launcher.move_resource_pack(instance, &file, false)?,
+        _ => launcher.content(instance, kind)?,
     };
     if json {
         println!("{}", serde_json::to_string_pretty(&listing)?);

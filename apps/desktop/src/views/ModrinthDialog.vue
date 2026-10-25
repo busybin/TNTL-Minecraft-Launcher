@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import {
   api,
   events,
@@ -10,6 +10,7 @@ import {
   type ProjectKind,
   type SearchIndex,
   type UnlistenFn,
+  type VersionChoice,
 } from "../api";
 import Icon from "../components/Icon.vue";
 import TransferBar from "../components/TransferBar.vue";
@@ -27,8 +28,9 @@ const hits = ref<ModSearchHit[]>([]);
 const total = ref(0);
 const game = ref("");
 const loader = ref("");
-/** Empty selects every game version; composite profiles have no real one. */
+/** Empty selects every game version; it starts at the instance's version. */
 const version = ref("");
+const versionChosen = ref(false);
 const loaded = ref(false);
 const gameVersions = ref<string[]>([]);
 const kind = ref<ProjectKind>(props.kind ?? "mod");
@@ -36,12 +38,21 @@ const source = ref<ContentSource>("modrinth");
 /** CurseForge needs the user's own key, so the source is gated on it. */
 const hasCurseforgeKey = ref(false);
 const sort = ref<SearchIndex>("relevance");
+const hideInstalled = ref(false);
+const visibleHits = computed(() =>
+  hideInstalled.value ? hits.value.filter((hit) => !hit.installed) : hits.value,
+);
 const SORTS: SearchIndex[] = ["relevance", "downloads", "follows", "newest", "updated"];
 const searching = ref(false);
 const loadingMore = ref(false);
 const installing = ref<string | null>(null);
 const activeTitle = ref("");
 const activeFile = ref("");
+/** Project whose build list is open, and that list. */
+const versionsFor = ref<string | null>(null);
+const versions = ref<VersionChoice[]>([]);
+const versionsBusy = ref(false);
+const versionsError = ref<string | null>(null);
 const status = ref<string | null>(null);
 const error = ref<string | null>(null);
 const {
@@ -85,7 +96,7 @@ async function search(more: boolean) {
       query.value.trim(),
       sort.value,
       source.value,
-      version.value || null,
+      versionChosen.value ? version.value : null,
       20,
       offset,
     );
@@ -94,6 +105,10 @@ async function search(more: boolean) {
     if (serial !== requestId) return;
     game.value = page.game_version;
     loader.value = page.loader;
+    if (!versionChosen.value) {
+      version.value = page.game_version;
+      versionChosen.value = true;
+    }
     total.value = page.total_hits;
     hits.value = more ? [...hits.value, ...page.hits] : page.hits;
     loaded.value = true;
@@ -125,6 +140,7 @@ function pickSource(next: ContentSource) {
 }
 
 function pickVersion(next: string) {
+  versionChosen.value = true;
   if (version.value === next || searching.value || loadingMore.value) return;
   version.value = next;
   hits.value = [];
@@ -168,6 +184,16 @@ function onProgress(event: ModProgress) {
   }
 }
 
+function openSite(hit: ModSearchHit) {
+  const slug = hit.slug || hit.project_id;
+  const page = kind.value === "mod" ? "mod" : kind.value === "resourcepack" ? "resourcepack" : "shader";
+  const url =
+    source.value === "curseforge"
+      ? `https://www.curseforge.com/minecraft/${page === "mod" ? "mc-mods" : page === "resourcepack" ? "texture-packs" : "shaders"}/${slug}`
+      : `https://modrinth.com/${page}/${slug}`;
+  void api.openUrl(url);
+}
+
 async function install(hit: ModSearchHit) {
   installing.value = hit.slug;
   error.value = null;
@@ -187,8 +213,59 @@ async function install(hit: ModSearchHit) {
     status.value = fresh
       ? t("modrinth.installedCount", { count: fresh, name: hit.title })
       : t("modrinth.alreadyInstalled", { name: hit.title });
-    const entry = hits.value.find((item) => item.project_id === hit.project_id);
-    if (entry) entry.installed = true;
+    // The install also pulls required dependencies; mark every returned
+    // project so the list does not keep offering them as downloads.
+    for (const mod of mods) {
+      const entry = hits.value.find((item) => item.project_id === mod.project_id);
+      if (entry) entry.installed = true;
+    }
+    emit("installed");
+  } catch (cause) {
+    error.value = String(cause);
+  } finally {
+    installing.value = null;
+  }
+}
+
+async function toggleVersions(hit: ModSearchHit) {
+  if (versionsFor.value === hit.project_id) {
+    versionsFor.value = null;
+    return;
+  }
+  versionsFor.value = hit.project_id;
+  versions.value = [];
+  versionsError.value = null;
+  versionsBusy.value = true;
+  try {
+    versions.value = await api.projectVersions(props.instance, kind.value, hit.project_id);
+  } catch (cause) {
+    versionsError.value = String(cause);
+  } finally {
+    versionsBusy.value = false;
+  }
+}
+
+async function installVersion(hit: ModSearchHit, choice: VersionChoice) {
+  installing.value = hit.slug;
+  error.value = null;
+  activeTitle.value = hit.title;
+  activeFile.value = choice.file;
+  resetTransfer();
+  status.value = t("modrinth.preparing", { name: hit.title });
+  try {
+    const mods = await api.installProjectVersion(
+      props.instance,
+      kind.value,
+      hit.project_id,
+      choice.id,
+      source.value,
+    );
+    const fresh = mods.filter((mod) => !mod.skipped).length;
+    status.value = fresh
+      ? t("modrinth.installedVersion", { name: hit.title, version: choice.version_number })
+      : t("modrinth.alreadyInstalled", { name: hit.title });
+    hit.installed = true;
+    versionsFor.value = null;
     emit("installed");
   } catch (cause) {
     error.value = String(cause);
@@ -279,13 +356,19 @@ function formatDownloads(value: number): string {
         </button>
       </form>
 
+      <label class="hide-installed">
+        <input v-model="hideInstalled" type="checkbox" />
+        {{ t("modrinth.hideInstalled") }}
+      </label>
+
       <p v-if="error" class="error">{{ error }}</p>
 
       <div class="results scroll">
         <p v-if="searching && !hits.length" class="empty">{{ t("modrinth.searchingCatalogue") }}</p>
         <p v-else-if="!hits.length" class="empty">{{ t("modrinth.noResults") }}</p>
+        <p v-else-if="!visibleHits.length" class="empty">{{ t("modrinth.allInstalled") }}</p>
         <ul v-else>
-          <li v-for="hit in hits" :key="hit.project_id">
+          <li v-for="hit in visibleHits" :key="hit.project_id">
             <img v-if="hit.icon_url" :src="hit.icon_url" alt="" loading="lazy" />
             <span v-else class="fallback"><Icon name="cube" :size="18" /></span>
             <div class="text">
@@ -295,13 +378,44 @@ function formatDownloads(value: number): string {
               </div>
               <p>{{ hit.description }}</p>
             </div>
-            <button
-              class="primary small"
-              :disabled="installing !== null || hit.installed"
-              @click="install(hit)"
-            >
-              {{ hit.installed ? t("modrinth.installed") : installing === hit.slug ? t("modrinth.installing") : t("modrinth.install") }}
-            </button>
+            <div class="actions">
+              <button class="ghost small" type="button" @click="openSite(hit)">
+                <Icon name="external" :size="12" />{{ t("modrinth.openSite") }}
+              </button>
+              <button
+                v-if="source === 'modrinth'"
+                class="ghost small"
+                :disabled="installing !== null"
+                @click="toggleVersions(hit)"
+              >
+                {{ t("modrinth.versions") }}
+              </button>
+              <button
+                class="primary small"
+                :disabled="installing !== null || hit.installed"
+                @click="install(hit)"
+              >
+                {{ hit.installed ? t("modrinth.installed") : installing === hit.slug ? t("modrinth.installing") : t("modrinth.install") }}
+              </button>
+            </div>
+            <div v-if="versionsFor === hit.project_id" class="versions">
+              <p v-if="versionsBusy" class="empty">{{ t("modrinth.loading") }}</p>
+              <p v-else-if="versionsError" class="error">{{ versionsError }}</p>
+              <p v-else-if="!versions.length" class="empty">{{ t("modrinth.noVersions") }}</p>
+              <template v-else>
+                <div v-for="choice in versions" :key="choice.id" class="version-row">
+                  <div class="text">
+                    <strong>{{ choice.version_number }}</strong>
+                    <small class="mono">
+                      {{ choice.version_type }} · {{ choice.game_versions.join(", ") }} · {{ formatBytes(choice.size) }}
+                    </small>
+                  </div>
+                  <button class="ghost small" :disabled="installing !== null" @click="installVersion(hit, choice)">
+                    {{ t("modrinth.installThis") }}
+                  </button>
+                </div>
+              </template>
+            </div>
           </li>
         </ul>
         <button
@@ -493,14 +607,66 @@ header .icon {
   gap: 6px;
 }
 
+.hide-installed {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  color: var(--muted);
+  cursor: pointer;
+}
+
 .results li {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 12px;
   padding: 10px;
   border: 1px solid var(--border);
   border-radius: 12px;
   background: var(--row-bg);
+}
+
+.actions {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  flex: none;
+}
+
+.versions {
+  flex-basis: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 6px;
+  border-top: 1px dashed var(--border);
+}
+
+.version-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.version-row .text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.version-row .text small {
+  font-size: 10.5px;
+  color: var(--muted-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.version-row button {
+  margin-inline-start: auto;
+  flex: none;
 }
 
 .results img,

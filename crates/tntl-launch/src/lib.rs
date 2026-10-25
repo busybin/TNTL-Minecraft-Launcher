@@ -220,6 +220,8 @@ pub fn launch(plan: &LaunchPlan, options: &LaunchOptions) -> Result<GameProcess,
         .current_dir(&plan.working_dir)
         .envs(&plan.env)
         .stdin(Stdio::null());
+    #[cfg(unix)]
+    apply_utf8_locale(&mut command, &plan.env);
     if options.detach_output {
         let out = file.try_clone().map_err(|source| LaunchError::Io {
             path: options.log_path.clone(),
@@ -260,6 +262,26 @@ pub fn launch(plan: &LaunchPlan, options: &LaunchOptions) -> Result<GameProcess,
         started: Instant::now(),
         pumps,
     })
+}
+
+/// Java decodes file names with the process locale. Under `LANG=POSIX` or no
+/// locale at all (ssh, cron) it falls back to ASCII and refuses packs such as
+/// `LowOnFire v26.2§8.zip` with `InvalidPathException`. Fill in a UTF-8 locale
+/// only when the caller did not pick one.
+#[cfg(unix)]
+fn apply_utf8_locale(command: &mut Command, env: &std::collections::BTreeMap<String, String>) {
+    if env.contains_key("LANG") || env.contains_key("LC_ALL") {
+        return;
+    }
+    let utf8 = ["LC_ALL", "LC_CTYPE", "LANG"].iter().any(|key| {
+        std::env::var(key).is_ok_and(|value| {
+            let value = value.to_ascii_lowercase();
+            value.contains("utf-8") || value.contains("utf8")
+        })
+    });
+    if !utf8 {
+        command.env("LANG", "C.UTF-8");
+    }
 }
 
 fn pump<R: Read + Send + 'static>(

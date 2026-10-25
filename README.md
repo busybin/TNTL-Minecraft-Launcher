@@ -17,7 +17,10 @@ legacy versions before 1.13. Mods and their required
 dependencies can be installed from Modrinth or CurseForge; modpacks, resource
 packs and shaders are supported too. The desktop shell also manages worlds, servers,
 crash reports, screenshots, instance archives and per-instance settings, with
-an account list that carries skins and capes and a 3D preview.
+an account list that carries skins and capes and a 3D preview. The log window
+filters by level, lists problems and explains common crashes; the instance page
+checks mods, loader and game versions, Java, memory and missing files without
+starting the game.
 Tested end to end on Linux with 1.20.1, through both the CLI and the desktop
 shell.
 
@@ -80,6 +83,8 @@ cargo run -p tntl-cli -- ftb --pack 103                   # versions of one FTB 
 cargo run -p tntl-cli -- ftb --install 103 --name skies   # newest build, or --version <id>
 cargo run -p tntl-cli -- servers 1.20.1-fabric            # --add "Name|host:port" / --remove INDEX
 cargo run -p tntl-cli -- crashes 1.20.1-fabric            # --show FILE / --delete FILE
+cargo run -p tntl-cli -- check 1.20.1-fabric              # offline instance health check
+cargo run -p tntl-cli -- analyze logs/latest.log          # log/crash report analysis
 cargo run -p tntl-cli -- screenshots 1.20.1-fabric        # --delete FILE
 cargo run -p tntl-cli -- disk 1.20.1-fabric               # sizes of the instance and shared files
 cargo run -p tntl-cli -- cleanup 1.20.1-fabric            # remove logs, crash reports and natives

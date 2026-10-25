@@ -1377,6 +1377,7 @@ dependencies = [
  "tempfile",
  "tntl-auth",
  "tntl-curseforge",
+ "tntl-doctor",
  "tntl-forge",
  "tntl-ftb",
  "tntl-instance",
@@ -1418,6 +1419,7 @@ dependencies = [
  "serde_json",
  "tntl-app",
  "tntl-auth",
+ "tntl-doctor",
  "tntl-instance",
  "tntl-java",
  "tntl-launch",
@@ -1439,6 +1441,15 @@ dependencies = [
  "tntl-modrinth",
  "tntl-source",
  "tntl-store",
+]
+
+[[package]]
+name = "tntl-doctor"
+version = "3.0.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tntl-instance",
 ]
 
 [[package]]

@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { nextTick, ref, watch } from "vue";
-import { api, formatDuration, type GameExit } from "../api";
+import { onBeforeUnmount, ref, watch } from "vue";
+import { api, formatDuration, type GameExit, type LogAnalysis } from "../api";
 import Icon from "../components/Icon.vue";
+import LogViewer from "../components/LogViewer.vue";
 import { t } from "../i18n";
 
 const props = defineProps<{
@@ -16,23 +17,35 @@ const props = defineProps<{
 
 defineEmits<{ close: []; stop: [] }>();
 
-const body = ref<HTMLElement | null>(null);
-const follow = ref(true);
+const analysis = ref<LogAnalysis | null>(null);
+let timer: number | undefined;
+let request = 0;
 
-watch(
-  () => props.lines.length,
-  async () => {
-    if (!follow.value) return;
-    await nextTick();
-    body.value?.scrollTo({ top: body.value.scrollHeight });
-  },
-);
-
-function onScroll() {
-  const element = body.value;
-  if (!element) return;
-  follow.value = element.scrollHeight - element.scrollTop - element.clientHeight < 40;
+async function analyze() {
+  const id = ++request;
+  try {
+    const result = await api.analyzeLog(props.lines.join("\n"));
+    if (id === request) analysis.value = result;
+  } catch {
+    // Keep the previous report; the raw log stays readable.
+  }
 }
+
+function schedule() {
+  if (timer) window.clearTimeout(timer);
+  timer = window.setTimeout(() => {
+    timer = undefined;
+    void analyze();
+  }, 700);
+}
+
+watch(() => props.lines, schedule);
+watch(() => props.lines.length, schedule);
+
+onBeforeUnmount(() => {
+  if (timer) window.clearTimeout(timer);
+  request += 1;
+});
 
 const status = ref<string | null>(null);
 
@@ -41,6 +54,26 @@ function flash(message: string) {
   window.setTimeout(() => {
     if (status.value === message) status.value = null;
   }, 2600);
+}
+
+const fixing = ref(false);
+
+async function fixDependencies() {
+  if (!props.instance || props.running || fixing.value) return;
+  fixing.value = true;
+  flash(t("doctor.working"));
+  try {
+    const report = await api.installMissingDeps(props.instance);
+    flash(
+      report.unresolved.length
+        ? t("editor.depsUnresolved", { list: report.unresolved.join(", ") })
+        : t("editor.depsInstalled", { count: report.installed.length }),
+    );
+  } catch (cause) {
+    flash(String(cause));
+  } finally {
+    fixing.value = false;
+  }
 }
 
 async function copyLog() {
@@ -64,12 +97,6 @@ async function saveLog() {
   }
 }
 
-function lineClass(line: string): string {
-  if (/fatal|exception|error|caused by|\bat .*\.java:\d+/i.test(line)) return "err";
-  if (/warn/i.test(line)) return "warn";
-  if (/Sound engine started|Setting user|LWJGL/i.test(line)) return "ok";
-  return "";
-}
 </script>
 
 <template>
@@ -98,19 +125,9 @@ function lineClass(line: string): string {
         </div>
       </header>
 
-      <div ref="body" class="body mono scroll" @scroll="onScroll">
-        <p v-if="loading" class="note">{{ t("console.loading") }}</p>
-        <template v-else>
-          <p v-for="(line, index) in lines" :key="index" class="line" :class="lineClass(line)">
-            {{ line || " " }}
-          </p>
-        </template>
-      </div>
+      <LogViewer :lines="lines" :analysis="analysis" :loading="loading" :running="running" @fix="fixDependencies" />
 
       <footer>
-        <span v-if="follow" class="follow"><i />{{ t("console.following") }}</span>
-        <span v-else class="follow paused">{{ t("console.paused") }}</span>
-
         <template v-if="exit">
           <span v-if="exit.crash" class="badge danger">{{ exit.crash.kind }}</span>
           <span v-else class="badge ok">{{ t("console.exit", { code: exit.exit_code ?? "?" }) }}</span>
