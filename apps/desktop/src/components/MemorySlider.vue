@@ -1,16 +1,20 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from "vue";
+import { computed, onMounted, ref, watch } from "vue";
 import { api, type MemoryAdvice } from "../api";
 import { t } from "../i18n";
 
 /**
- * Min/max memory allocation on one shared track. Bands come from the backend
- * advice: red before the green window, green through the recommended range,
- * yellow up to the OS headroom ceiling, red after it. Two stacked range inputs
- * give the plain HTML slider behaviour on both ends.
+ * One track, two handles. The backend advice turns the track into red/green/
+ * yellow bands; the bright overlay between the handles is the allocation the
+ * instance will actually ask the JVM for. The top of the track stops at
+ * installed RAM minus the OS reserve, so it can never promise the whole
+ * machine.
  */
 const props = defineProps<{ min: number; max: number }>();
 const emit = defineEmits<{ update: [min_mb: number, max_mb: number] }>();
+
+const STEP_MB = 256;
+const FLOOR_MB = 256;
 
 const advice = ref<MemoryAdvice | null>(null);
 onMounted(async () => {
@@ -27,84 +31,204 @@ const bands = computed<MemoryAdvice>(
       total_mb: null,
       green_min_mb: 2 * 1024,
       green_max_mb: 6 * 1024,
-      warn_max_mb: 16 * 1024,
-      limit_mb: 32 * 1024,
+      warn_max_mb: 12 * 1024,
+      limit_mb: 14 * 1024,
     },
 );
-const limit = computed(() => bands.value.limit_mb);
+const limit = computed(() => Math.max(2 * FLOOR_MB, bands.value.limit_mb));
+const limitGb = computed(() => Math.round(limit.value / 1024));
 
 const totalText = computed(() =>
   advice.value?.total_mb ? t("memory.total", { gb: Math.round(advice.value.total_mb / 1024) }) : t("memory.totalUnknown"),
 );
 
-function pct(value: number): number {
-  const clamped = Math.min(Math.max(value, 0), limit.value);
-  return (clamped / limit.value) * 100;
+function clampValue(value: number): number {
+  const snapped = Math.round(value / STEP_MB) * STEP_MB;
+  return Math.min(Math.max(snapped, FLOOR_MB), limit.value);
 }
 
-/** Each hand-picked stop maps a band edge onto the shared track. */
-const trackStyle = computed(() => {
-  const g0 = bands.value.green_min_mb;
-  const g1 = Math.max(bands.value.green_max_mb, g0);
-  const w = Math.max(bands.value.warn_max_mb, g1);
+/** Values from older configs may sit above the cap; show and report the capped one. */
+const valueMin = computed(() => Math.min(clampValue(props.min), clampValue(props.max)));
+const valueMax = computed(() => Math.max(clampValue(props.min), clampValue(props.max)));
+const pctMin = computed(() => (valueMin.value / limit.value) * 100);
+const pctMax = computed(() => (valueMax.value / limit.value) * 100);
+
+watch(
+  [() => props.min, () => props.max, limit],
+  () => {
+    // Before the real advice arrives the fallback cap is only a guess; do not
+    // shrink a saved value against it.
+    if (!advice.value) return;
+    if (props.min !== valueMin.value || props.max !== valueMax.value) {
+      emit("update", valueMin.value, valueMax.value);
+    }
+  },
+);
+
+const bandStyle = computed(() => {
+  const g0 = (bands.value.green_min_mb / limit.value) * 100;
+  const g1 = (bands.value.green_max_mb / limit.value) * 100;
+  const w = (bands.value.warn_max_mb / limit.value) * 100;
   return {
-    background: `linear-gradient(to right, var(--danger) ${pct(g0)}%, rgba(92,224,140,.75) ${pct(g0)}%, rgba(92,224,140,.75) ${pct(g1)}%, var(--warning) ${pct(g1)}%, var(--warning) ${pct(w)}%, var(--danger) ${pct(w)}%)`,
+    background: `linear-gradient(to right, var(--danger) 0%, var(--danger) ${g0}%, #5ce08c ${g0}%, #5ce08c ${g1}%, var(--warning) ${g1}%, var(--warning) ${w}%, var(--danger) ${w}%, var(--danger) 100%)`,
   };
 });
 
-function setMin(value: number): void {
-  emit("update", value, Math.max(props.max, value));
-}
+const selectionStyle = computed(() => ({
+  insetInlineStart: `${pctMin.value}%`,
+  width: `${Math.max(0, pctMax.value - pctMin.value)}%`,
+}));
 
-function setMax(value: number): void {
-  emit("update", Math.min(props.min, value), value);
-}
-
-/** Red when too small to run, green inside the advice, yellow on the headroom, red past it. */
+/** Red when too small to run, green inside the advice, yellow on the headroom. */
 const zone = computed(() => {
-  const b = bands.value;
-  if (props.max < b.green_min_mb) return "danger";
-  if (props.max > b.warn_max_mb) return "danger";
-  if (props.max > b.green_max_mb) return "warn";
+  if (valueMax.value < bands.value.green_min_mb) return "danger";
+  if (valueMax.value > bands.value.warn_max_mb) return "danger";
+  if (valueMax.value > bands.value.green_max_mb) return "warn";
   return "ok";
 });
+
+const track = ref<HTMLDivElement | null>(null);
+let dragging: "min" | "max" | null = null;
+
+function valueAt(clientX: number): number {
+  const element = track.value;
+  if (!element) return valueMin.value;
+  const rect = element.getBoundingClientRect();
+  if (rect.width <= 0) return valueMin.value;
+  const ratio = Math.min(1, Math.max(0, (clientX - rect.left) / rect.width));
+  return clampValue(ratio * limit.value);
+}
+
+function apply(which: "min" | "max", value: number): void {
+  if (which === "min") {
+    emit("update", Math.min(value, valueMax.value), valueMax.value);
+  } else {
+    emit("update", valueMin.value, Math.max(value, valueMin.value));
+  }
+}
+
+function startDrag(which: "min" | "max", event: PointerEvent): void {
+  dragging = which;
+  track.value?.setPointerCapture(event.pointerId);
+  apply(which, valueAt(event.clientX));
+}
+
+function onPointerDown(event: PointerEvent): void {
+  if (event.button !== 0) return;
+  const value = valueAt(event.clientX);
+  const which =
+    Math.abs(value - valueMin.value) <= Math.abs(value - valueMax.value) ? "min" : "max";
+  startDrag(which, event);
+  event.preventDefault();
+}
+
+function onPointerMove(event: PointerEvent): void {
+  if (!dragging) return;
+  apply(dragging, valueAt(event.clientX));
+}
+
+function endDrag(event: PointerEvent): void {
+  if (!dragging) return;
+  dragging = null;
+  if (track.value?.hasPointerCapture(event.pointerId)) {
+    track.value.releasePointerCapture(event.pointerId);
+  }
+}
+
+function onKey(which: "min" | "max", event: KeyboardEvent): void {
+  const current = which === "min" ? valueMin.value : valueMax.value;
+  let next: number | null = null;
+  switch (event.key) {
+    case "ArrowLeft":
+    case "ArrowDown":
+      next = current - STEP_MB;
+      break;
+    case "ArrowRight":
+    case "ArrowUp":
+      next = current + STEP_MB;
+      break;
+    case "PageDown":
+      next = current - 1024;
+      break;
+    case "PageUp":
+      next = current + 1024;
+      break;
+    case "Home":
+      next = FLOOR_MB;
+      break;
+    case "End":
+      next = limit.value;
+      break;
+    default:
+      return;
+  }
+  event.preventDefault();
+  if (next === null) return;
+  apply(which, clampValue(next));
+}
 </script>
 
 <template>
   <div class="memory" :class="`zone-${zone}`">
     <div class="memory-head">
       <span>{{ t("memory.title") }}</span>
-      <small class="mono">{{ totalText }}</small>
+      <small class="mono">
+        {{ totalText }}<template v-if="advice?.total_mb"> · {{ t("memory.limit", { gb: limitGb }) }}</template>
+      </small>
     </div>
-    <div class="track" :style="trackStyle">
-      <input
-        class="range min"
-        type="range"
-        :min="256"
-        :max="limit"
-        :step="256"
-        :value="min"
-        :aria-label="t('memory.min')"
-        @input="setMin(Number(($event.target as HTMLInputElement).value))"
-      />
-      <input
-        class="range max"
-        type="range"
-        :min="256"
-        :max="limit"
-        :step="256"
-        :value="max"
-        :aria-label="t('memory.max')"
-        @input="setMax(Number(($event.target as HTMLInputElement).value))"
-      />
+
+    <div class="track-wrap">
+      <div
+        ref="track"
+        class="track"
+        role="group"
+        :aria-label="t('memory.title')"
+        @pointerdown="onPointerDown"
+        @pointermove="onPointerMove"
+        @pointerup="endDrag"
+        @pointercancel="endDrag"
+      >
+        <div class="bands" :style="bandStyle" />
+        <div class="selection" :style="selectionStyle" />
+        <div
+          class="thumb min"
+          role="slider"
+          tabindex="0"
+          :aria-label="t('memory.min')"
+          :aria-valuemin="FLOOR_MB"
+          :aria-valuemax="limit"
+          :aria-valuenow="valueMin"
+          :style="{ insetInlineStart: `${pctMin}%` }"
+          @keydown="onKey('min', $event)"
+        />
+        <div
+          class="thumb max"
+          role="slider"
+          tabindex="0"
+          :aria-label="t('memory.max')"
+          :aria-valuemin="FLOOR_MB"
+          :aria-valuemax="limit"
+          :aria-valuenow="valueMax"
+          :style="{ insetInlineStart: `${pctMax}%` }"
+          @keydown="onKey('max', $event)"
+        />
+      </div>
     </div>
+
     <div class="memory-foot">
-      <span class="mono">{{ min }} MiB</span>
+      <span class="mono">
+        <span class="tag">{{ t("memory.min") }}</span>
+        {{ valueMin }} MiB
+      </span>
       <span v-if="zone === 'ok'" class="zone-text ok">{{ t("memory.zoneOk") }}</span>
       <span v-else-if="zone === 'warn'" class="zone-text warn">{{ t("memory.zoneWarn") }}</span>
       <span v-else class="zone-text danger">{{ t("memory.zoneDanger") }}</span>
-      <span class="mono">{{ max }} MiB</span>
+      <span class="mono">
+        <span class="tag">{{ t("memory.max") }}</span>
+        {{ valueMax }} MiB
+      </span>
     </div>
+
     <p class="memory-hint">{{ t("memory.advice", { min: bands.green_min_mb, max: bands.green_max_mb }) }}</p>
   </div>
 </template>
@@ -128,42 +252,70 @@ const zone = computed(() => {
   color: var(--muted-2);
 }
 
-.track {
-  position: relative;
-  block-size: 10px;
-  border-radius: 999px;
-  border: 1px solid var(--border);
+.track-wrap {
+  padding-inline: 10px;
 }
 
-.range {
+.track {
+  position: relative;
+  block-size: 14px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--field);
+  cursor: pointer;
+  touch-action: none;
+  direction: ltr;
+}
+
+.bands {
   position: absolute;
   inset: 0;
-  inline-size: 100%;
-  block-size: 100%;
-  margin: 0;
-  appearance: none;
-  background: transparent;
+  border-radius: inherit;
+  opacity: 0.55;
+}
+
+.selection {
+  position: absolute;
+  inset-block: 0;
+  border-radius: 999px;
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.32), rgba(255, 255, 255, 0.12));
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.22);
   pointer-events: none;
 }
 
-.range::-webkit-slider-thumb {
-  appearance: none;
-  inline-size: 16px;
-  block-size: 16px;
+.thumb {
+  position: absolute;
+  inset-block-start: 50%;
+  inline-size: 18px;
+  block-size: 18px;
   border-radius: 50%;
-  background: currentColor;
-  border: 2px solid var(--surface-1);
-  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.4);
-  cursor: grab;
-  pointer-events: auto;
+  background: var(--surface-1);
+  border: 2px solid var(--text);
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.45);
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+  outline: none;
 }
 
-.min {
+.thumb::after {
+  content: "";
+  position: absolute;
+  inset: 5px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.thumb.max {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.thumb.min {
   color: var(--text);
 }
 
-.max {
-  color: var(--accent);
+.thumb:focus-visible {
+  box-shadow: 0 0 0 3px rgba(92, 224, 140, 0.35);
 }
 
 .memory-foot {
@@ -172,6 +324,11 @@ const zone = computed(() => {
   align-items: center;
   gap: 8px;
   font-size: 11px;
+}
+
+.tag {
+  color: var(--muted-2);
+  margin-inline-end: 3px;
 }
 
 .zone-text {

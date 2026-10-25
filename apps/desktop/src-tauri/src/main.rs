@@ -419,6 +419,19 @@ fn delete_version(state: State<'_, AppState>, id: String) -> Result<(), String> 
     state_launcher(&state).delete_version(&id).map_err(message)
 }
 
+/// Register a second instance on an installed version without downloading it.
+#[tauri::command]
+fn create_instance_from_version(
+    state: State<'_, AppState>,
+    version_id: String,
+    name: String,
+) -> Result<String, String> {
+    state_launcher(&state)
+        .create_instance_from_version(&version_id, &name)
+        .map(|dir| dir.display().to_string())
+        .map_err(message)
+}
+
 #[tauri::command]
 fn rename_instance(state: State<'_, AppState>, name: String, new_name: String) -> Result<String, String> {
     ensure_stopped(&state, &name)?;
@@ -1320,6 +1333,17 @@ fn remove_account(state: State<'_, AppState>, id: String) -> Result<(), String> 
 }
 
 #[tauri::command]
+fn rename_offline_account(
+    state: State<'_, AppState>,
+    id: String,
+    name: String,
+) -> Result<tntl_app::AccountView, String> {
+    state_launcher(&state)
+        .rename_offline_account(&id, &name)
+        .map_err(message)
+}
+
+#[tauri::command]
 fn set_current_account(state: State<'_, AppState>, id: String) -> Result<tntl_app::AccountView, String> {
     state_launcher(&state).set_current_account(&id).map_err(message)
 }
@@ -1768,6 +1792,7 @@ fn main() {
             delete_instance,
             installed_versions,
             delete_version,
+            create_instance_from_version,
             rename_instance,
             import_instance,
             list_mods,
@@ -1834,6 +1859,7 @@ fn main() {
             list_accounts,
             add_offline_account,
             remove_account,
+            rename_offline_account,
             set_current_account,
             update_account,
             set_account_skin,

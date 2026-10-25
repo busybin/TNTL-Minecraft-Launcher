@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch } from "vue";
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import {
   api,
   events,
@@ -82,6 +82,43 @@ const selected = ref<string | null>(null);
 const instanceName = ref("");
 const withAssets = ref(true);
 const { installing, stage, progress, result, installError } = installState;
+
+/** Inline dialog state for "new instance from this installed version". */
+const createFrom = ref<string | null>(null);
+const createName = ref("");
+const createError = ref<string | null>(null);
+const createBusy = ref(false);
+const createInput = ref<HTMLInputElement | null>(null);
+
+function beginCreate(versionId: string) {
+  const used = new Set(local.value.flatMap((entry) => entry.instances));
+  let name = versionId;
+  let index = 2;
+  while (used.has(name)) name = `${versionId}-${index++}`;
+  createFrom.value = versionId;
+  createName.value = name;
+  createError.value = null;
+  void nextTick(() => createInput.value?.select());
+}
+
+async function confirmCreate() {
+  const versionId = createFrom.value;
+  const name = createName.value.trim();
+  if (!versionId || !name) return;
+  createBusy.value = true;
+  createError.value = null;
+  try {
+    await api.createInstanceFromVersion(versionId, name);
+    createFrom.value = null;
+    await loadLocal();
+    emit("installed");
+    emit("open", name);
+  } catch (cause) {
+    createError.value = String(cause);
+  } finally {
+    createBusy.value = false;
+  }
+}
 
 const loaderKind = ref<"vanilla" | LoaderKind>("vanilla");
 const loaderVersions = ref<LoaderView[]>([]);
@@ -322,6 +359,14 @@ watch(installing, (now, before) => {
                 : t("install.local.unused") }}
             </span>
             <button
+              class="icon"
+              :disabled="localBusy !== null"
+              :title="t('install.local.create')"
+              @click="beginCreate(version.id)"
+            >
+              <Icon name="plus" :size="14" />
+            </button>
+            <button
               class="icon danger"
               :disabled="version.instances.length > 0 || localBusy !== null"
               :title="version.instances.length
@@ -456,19 +501,25 @@ watch(installing, (now, before) => {
           </span>
         </label>
 
-        <button
-          v-if="pickedInstalled && pickedInstances.length"
-          class="primary install open"
-          :disabled="installing"
-          @click="$emit('open', pickedInstances[0])"
-        >
-          <Icon name="check" :size="16" />
-          {{ t("install.installedOpen") }}
-        </button>
-        <button v-else-if="pickedInstalled" class="ghost install" disabled>
-          <Icon name="check" :size="16" />
-          {{ t("install.installedFlat", { names: pickedInstances.join(", ") }) }}
-        </button>
+        <div v-if="pickedInstalled" class="installed-actions">
+          <button
+            v-if="pickedInstances.length"
+            class="primary install open"
+            :disabled="installing"
+            @click="$emit('open', pickedInstances[0])"
+          >
+            <Icon name="check" :size="16" />
+            {{ t("install.installedOpen") }}
+          </button>
+          <button v-else class="ghost install" disabled>
+            <Icon name="check" :size="16" />
+            {{ t("install.installedFlat", { names: pickedInstances.join(", ") }) }}
+          </button>
+          <button class="ghost install" :disabled="installing" @click="beginCreate(picked.id)">
+            <Icon name="plus" :size="16" />
+            {{ t("install.local.create") }}
+          </button>
+        </div>
         <button v-else class="primary install" :disabled="installing" @click="start">
           <Icon name="download" :size="16" />
           {{ installing ? t("install.installing") : t("install.install") }}
@@ -500,6 +551,27 @@ watch(installing, (now, before) => {
 
       <p v-if="result" class="ok banner"><Icon name="check" :size="14" />{{ result }}</p>
     </aside>
+
+    <Teleport to="body">
+      <div v-if="createFrom" class="create-overlay" @click.self="createFrom = null">
+        <section class="create-dialog">
+          <h3>{{ t("install.local.createTitle", { id: createFrom ?? "" }) }}</h3>
+          <label class="field">
+            <span>{{ t("install.local.createName") }}</span>
+            <input ref="createInput" v-model="createName" spellcheck="false" @keyup.enter="confirmCreate" />
+          </label>
+          <p v-if="createError" class="error">{{ createError }}</p>
+          <div class="create-actions">
+            <button class="ghost" :disabled="createBusy" @click="createFrom = null">
+              {{ t("action.cancel") }}
+            </button>
+            <button class="primary" :disabled="createBusy || !createName.trim()" @click="confirmCreate">
+              {{ createBusy ? t("editor.working") : t("install.local.createConfirm") }}
+            </button>
+          </div>
+        </section>
+      </div>
+    </Teleport>
   </div>
 </template>
 
@@ -957,6 +1029,51 @@ watch(installing, (now, before) => {
   height: 42px;
   justify-content: center;
   margin-top: 2px;
+}
+
+.installed-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 2px;
+}
+
+.installed-actions .install {
+  margin-top: 0;
+}
+
+.create-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: var(--overlay);
+  backdrop-filter: blur(3px);
+}
+
+.create-dialog {
+  width: min(420px, 100%);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 20px;
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  background: linear-gradient(180deg, var(--dialog-a), var(--dialog-b));
+  box-shadow: 0 30px 70px rgba(0, 0, 0, 0.55);
+}
+
+.create-dialog h3 {
+  margin: 0;
+  font-size: 15px;
+}
+
+.create-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
 }
 
 .progress-block {

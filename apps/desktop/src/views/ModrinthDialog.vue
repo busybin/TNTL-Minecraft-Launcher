@@ -281,7 +281,7 @@ function formatDownloads(value: number): string {
 
       <p v-if="error" class="error">{{ error }}</p>
 
-      <div class="results">
+      <div class="results scroll">
         <p v-if="searching && !hits.length" class="empty">{{ t("modrinth.searchingCatalogue") }}</p>
         <p v-else-if="!hits.length" class="empty">{{ t("modrinth.noResults") }}</p>
         <ul v-else>
@@ -346,7 +346,7 @@ function formatDownloads(value: number): string {
 
 .dialog {
   width: min(760px, 100%);
-  max-height: 100%;
+  max-height: calc(100vh - 56px);
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -355,6 +355,7 @@ function formatDownloads(value: number): string {
   border-radius: 16px;
   background: linear-gradient(180deg, var(--dialog-a), var(--dialog-b));
   box-shadow: 0 30px 70px rgba(0, 0, 0, 0.55);
+  overflow: hidden;
 }
 
 header {
@@ -479,6 +480,8 @@ header .icon {
   flex-direction: column;
   gap: 8px;
   overflow-y: auto;
+  padding-inline-end: 4px;
+  scrollbar-gutter: stable;
 }
 
 .results ul {

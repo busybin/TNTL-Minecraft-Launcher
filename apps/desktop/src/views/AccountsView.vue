@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onUnmounted, ref, watch } from "vue";
+import { computed, onUnmounted, ref, watch } from "vue";
 import { api, type AccountView, type AccountsResponse, type DeviceCode } from "../api";
 import SkinHead from "../components/SkinHead.vue";
 import SkinEditor from "./SkinEditor.vue";
@@ -26,6 +26,46 @@ let startedAt = 0;
 let slowDown = 0;
 
 const editor = ref<AccountView | null>(null);
+
+const editing = ref<AccountView | null>(null);
+const editName = ref("");
+const editError = ref<string | null>(null);
+const editBusy = ref(false);
+
+/** Offline UUIDs are 32 hex chars; the dashed form is what other tools show. */
+function dashedUuid(value: string): string {
+  const hex = value.replace(/-/g, "");
+  if (hex.length !== 32) return value;
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
+function openEdit(account: AccountView) {
+  editing.value = account;
+  editName.value = account.name;
+  editError.value = null;
+}
+
+async function saveEdit() {
+  const account = editing.value;
+  if (!account) return;
+  const name = editName.value.trim();
+  if (!name || name === account.name) {
+    editing.value = null;
+    return;
+  }
+  editBusy.value = true;
+  editError.value = null;
+  try {
+    await api.renameOfflineAccount(account.id, name);
+    editing.value = null;
+    emit("changed");
+    emit("notify", t("accounts.saved", { name }));
+  } catch (cause) {
+    editError.value = String(cause);
+  } finally {
+    editBusy.value = false;
+  }
+}
 
 async function loadHeads() {
   const next: Record<string, ArrayBuffer | null> = {};
@@ -165,6 +205,8 @@ function kindLabel(account: AccountView) {
   return account.microsoft ? t("accounts.microsoft") : t("accounts.offline");
 }
 
+const editKind = computed(() => (editing.value ? kindLabel(editing.value) : ""));
+
 onUnmounted(stopLogin);
 </script>
 
@@ -205,11 +247,14 @@ onUnmounted(stopLogin);
             <span class="badge">{{ kindLabel(account) }}</span>
             <span v-if="account.active" class="active-pill">{{ t("accounts.active") }}</span>
           </div>
-          <span class="mono account-id">{{ account.id }}</span>
+          <span class="mono account-id">{{ dashedUuid(account.uuid) }}</span>
         </div>
         <div class="account-actions">
           <button v-if="!account.active" class="ghost small" :disabled="busy" @click="use(account)">
             {{ t("accounts.use") }}
+          </button>
+          <button class="ghost small" :disabled="busy" @click="openEdit(account)">
+            {{ t("accounts.edit") }}
           </button>
           <button class="ghost small" :disabled="busy" @click="editor = account">
             {{ t("accounts.skin") }}
@@ -240,6 +285,58 @@ onUnmounted(stopLogin);
           <button class="ghost" @click="offlineOpen = false">{{ t("action.cancel") }}</button>
           <button class="primary" :disabled="busy || !offlineName.trim()" @click="addOffline">
             {{ busy ? t("editor.working") : t("accounts.add") }}
+          </button>
+        </div>
+      </section>
+    </div>
+
+    <div v-if="editing" class="dialog-overlay" @click.self="editing = null">
+      <section class="small-dialog">
+        <h3>{{ t("accounts.editTitle") }}</h3>
+        <p class="hint">
+          {{ editKind }}<template v-if="editing.active"> · {{ t("accounts.active") }}</template>
+        </p>
+        <label v-if="!editing.microsoft">
+          <span>{{ t("accounts.name") }}</span>
+          <input v-model="editName" spellcheck="false" maxlength="16" @keyup.enter="saveEdit" />
+        </label>
+        <label v-else>
+          <span>{{ t("accounts.name") }}</span>
+          <input
+            class="mono"
+            :value="editing.name"
+            readonly
+            spellcheck="false"
+            @focus="($event.target as HTMLInputElement).select()"
+          />
+        </label>
+        <label>
+          <span>{{ t("accounts.uuid") }}</span>
+          <input
+            class="mono"
+            :value="dashedUuid(editing.uuid)"
+            readonly
+            spellcheck="false"
+            @focus="($event.target as HTMLInputElement).select()"
+          />
+        </label>
+        <p v-if="editing.microsoft" class="hint">{{ t("accounts.microsoftLocked") }}</p>
+        <template v-else>
+          <p class="hint">{{ t("accounts.uuidHint") }}</p>
+          <p class="hint">{{ t("accounts.renameHint") }}</p>
+        </template>
+        <p v-if="editError" class="error">{{ editError }}</p>
+        <div class="dialog-actions">
+          <button class="ghost" :disabled="editBusy" @click="editing = null">
+            {{ editing.microsoft ? t("action.close") : t("action.cancel") }}
+          </button>
+          <button
+            v-if="!editing.microsoft"
+            class="primary"
+            :disabled="editBusy || !editName.trim()"
+            @click="saveEdit"
+          >
+            {{ editBusy ? t("editor.working") : t("accounts.save") }}
           </button>
         </div>
       </section>

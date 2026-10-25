@@ -324,7 +324,7 @@ onUnmounted(() => {
         </button>
       </div>
 
-      <div v-if="mode === 'browse'" class="body browse">
+      <div v-if="mode === 'browse'" class="body browse scroll">
         <div class="segmented source-switch">
           <button :class="{ active: source === 'modrinth' }" :disabled="installing" @click="switchSource('modrinth')">
             {{ t("modpack.sourceModrinth") }}

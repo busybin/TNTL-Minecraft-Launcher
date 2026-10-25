@@ -8,7 +8,6 @@ export interface InstanceView {
   max_memory_mb: number;
   java: string | null;
   imported: boolean;
-  account: string | null;
   account_name: string | null;
   dir: string;
   game_dir: string;
@@ -387,7 +386,6 @@ export interface InstanceConfig {
   group: string | null;
   notes: string;
   icon: string | null;
-  account: string | null;
 }
 
 export interface LauncherSettings {
@@ -597,6 +595,8 @@ export const api = {
     invoke<string[]>("delete_instance", { name, cleanup }),
   installedVersions: () => invoke<InstalledVersion[]>("installed_versions"),
   deleteVersion: (id: string) => invoke<void>("delete_version", { id }),
+  createInstanceFromVersion: (versionId: string, name: string) =>
+    invoke<string>("create_instance_from_version", { versionId, name }),
   renameInstance: (name: string, newName: string) => invoke<string>("rename_instance", { name, newName }),
   duplicateInstance: (name: string, newName: string) =>
     invoke<string>("duplicate_instance", { name, newName }),
@@ -696,7 +696,6 @@ export const api = {
     invoke<InstalledMod[]>("install_mods", { instance, projects }),
   installMissingDeps: (instance: string) =>
     invoke<{ installed: InstalledMod[]; unresolved: string[] }>("install_missing_deps", { instance }),
-  checkDeps: (instance: string) => invoke<ModUpdate[]>("check_dependency_updates", { instance }),
   memoryAdvice: () => invoke<MemoryAdvice>("memory_advice"),
   checkUpdates: (instance: string, kind: ProjectKind) =>
     invoke<ModUpdate[]>("check_updates", { instance, kind }),
@@ -720,6 +719,8 @@ export const api = {
     invoke<ModpackReport>("install_ftb_pack", { packId, versionId, instanceName }),
   listAccounts: () => invoke<AccountsResponse>("list_accounts"),
   addOfflineAccount: (name: string) => invoke<AccountView>("add_offline_account", { name }),
+  renameOfflineAccount: (id: string, name: string) =>
+    invoke<AccountView>("rename_offline_account", { id, name }),
   removeAccount: (id: string) => invoke<void>("remove_account", { id }),
   setCurrentAccount: (id: string) => invoke<AccountView>("set_current_account", { id }),
   updateAccount: (id: string, skinModel: string | null, applySkin: boolean | null) =>

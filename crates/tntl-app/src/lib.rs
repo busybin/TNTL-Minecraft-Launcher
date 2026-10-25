@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 pub use tntl_auth::{AccountKind, DeviceCode, MsaProfile, SkinModel, StoredAccount};
-use tntl_auth::{AccountStore, MsaSession, read_skin, skin_path};
+use tntl_auth::{AccountStore, MsaSession, cape_path, read_skin, skin_path};
 use tntl_curseforge::{ContentSources, CurseForge, SourceEntry};
 use tntl_instance::Instance;
 pub use tntl_instance::datapacks::DatapackInfo;
@@ -333,8 +333,6 @@ pub struct InstanceView {
     pub notes: String,
     /// Absolute path of the custom icon, when one is set.
     pub icon: Option<PathBuf>,
-    /// Account id this instance is pinned to.
-    pub account: Option<String>,
     /// Name of the account that will actually be used.
     pub account_name: Option<String>,
     /// Total seconds played across finished launches.
@@ -626,6 +624,70 @@ impl Launcher {
         let id = store.upsert(StoredAccount::offline(name)?)?;
         store.set_current(&id)?;
         self.view_of(&id)
+    }
+
+    /// Rename an offline account. The UUID follows the name (vanilla's offline
+    /// rule), so it changes too; the skin and the active-account pick move with
+    /// it. Microsoft names come from Mojang and are read-only here.
+    pub fn rename_offline_account(&self, id: &str, name: &str) -> Result<AccountView> {
+        let name = name.trim();
+        let mut store = AccountStore::load(&self.root)?;
+        let account = store.get(id).cloned().with_context(|| format!("no account {id}"))?;
+        if account.kind != AccountKind::Offline {
+            bail!("only offline accounts can be renamed; Microsoft names come from the Mojang profile");
+        }
+        if account.name == name {
+            return self.view_of(id);
+        }
+        let fresh = StoredAccount::offline(name)?;
+        let new_id = fresh.id.clone();
+        if new_id != id && store.get(&new_id).is_some() {
+            bail!("an offline account named {name} already exists");
+        }
+
+        let was_current = store.data().current.as_deref() == Some(id);
+        let mut updated = account;
+        updated.id = new_id.clone();
+        updated.name = fresh.name;
+        updated.uuid = fresh.uuid;
+
+        // Move the cached skin files before the store write. A rename on the
+        // same filesystem cannot half-copy, and the old id is only dropped
+        // once the account record points at the new one.
+        let moved = if new_id == id {
+            Vec::new()
+        } else {
+            let mut moved = Vec::new();
+            for (from, to) in [
+                (skin_path(&self.root, id), skin_path(&self.root, &new_id)),
+                (cape_path(&self.root, id), cape_path(&self.root, &new_id)),
+            ] {
+                if from.exists() {
+                    fs::rename(&from, &to)
+                        .with_context(|| format!("cannot move {} to {}", from.display(), to.display()))?;
+                    moved.push((from, to));
+                }
+            }
+            moved
+        };
+
+        let result = (|| -> Result<()> {
+            if new_id != id {
+                store.remove(id)?;
+            }
+            store.upsert(updated)?;
+            if was_current {
+                store.set_current(&new_id)?;
+            }
+            Ok(())
+        })();
+        if let Err(error) = result {
+            for (from, to) in moved.iter().rev() {
+                let _ = fs::rename(to, from);
+            }
+            return Err(error);
+        }
+        self.view_of(&new_id)
     }
 
     /// Built-in skins an offline account can pick from.
@@ -939,12 +1001,13 @@ impl Launcher {
         }
     }
 
-    /// Account an instance launches with: its own pick, then the launcher
-    /// default. There is no implicit fallback: the game cannot start without an
-    /// account, and silently borrowing `instance.username` used to hide that.
-    pub fn effective_account(&self, instance: &Instance) -> Result<tntl_auth::Account> {
+    /// Account the game launches with: always the launcher's current account.
+    /// Instances do not pin their own account; the rail avatar and the account
+    /// page are the single place to switch. There is no implicit fallback: the
+    /// game cannot start without an account.
+    pub fn effective_account(&self, _instance: &Instance) -> Result<tntl_auth::Account> {
         let mut store = AccountStore::load(&self.root)?;
-        let Some(account) = store.effective(instance.account.as_deref()).cloned() else {
+        let Some(account) = store.current().cloned() else {
             bail!("add an account first: no offline or Microsoft account is selected");
         };
         if account.is_microsoft() && account.needs_refresh() {
@@ -961,7 +1024,7 @@ impl Launcher {
         let instance = self.load_instance(name)?;
         let game_dir = instance.game_dir(&self.instance_dir(name)?);
         let store = AccountStore::load(&self.root)?;
-        let account = store.effective(instance.account.as_deref());
+        let account = store.current();
         let apply = account.is_some_and(|account| !account.is_microsoft() && account.apply_skin);
         if !apply {
             tntl_instance::content::remove_default_skin(&game_dir)?;
@@ -1189,6 +1252,17 @@ impl Launcher {
         }
         instance.save(&dir)?;
         Ok(dir)
+    }
+
+    /// Register another instance on an already installed version chain. No
+    /// network access: the version, libraries and assets are shared with every
+    /// other instance that uses the same chain.
+    pub fn create_instance_from_version(&self, version_id: &str, name: &str) -> Result<PathBuf> {
+        validate_version_id(version_id)?;
+        if !self.version_installed(version_id) {
+            bail!("version {version_id} is not installed");
+        }
+        self.create_instance(&Instance::new(name.trim(), version_id))
     }
 
     pub fn save_instance(&self, instance: &Instance) -> Result<PathBuf> {
@@ -1896,7 +1970,7 @@ impl Launcher {
                 version_id: instance.version_id,
                 username: accounts
                     .as_ref()
-                    .and_then(|store| store.effective(instance.account.as_deref()))
+                    .and_then(|store| store.current())
                     .map(|account| account.name.clone())
                     .unwrap_or_default(),
                 max_memory_mb: instance.max_memory_mb,
@@ -1910,9 +1984,8 @@ impl Launcher {
                 icon,
                 account_name: accounts
                     .as_ref()
-                    .and_then(|store| store.effective(instance.account.as_deref()))
+                    .and_then(|store| store.current())
                     .map(|account| account.name.clone()),
-                account: instance.account,
                 playtime_seconds: playtime.seconds,
                 launches: playtime.launches,
                 last_played: playtime.last_played,
@@ -4444,6 +4517,46 @@ mod tests {
         launcher.mark_running("stale", 0).unwrap();
         assert_eq!(launcher.running_pid("stale"), None);
         launcher.delete_instance("stale").unwrap();
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn instance_from_installed_version_needs_no_download() {
+        let root = std::env::temp_dir().join(format!("tntl-instance-from-version-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let launcher = Launcher::from_root(Some(root.clone()));
+        let path = launcher.layout().version_json("1.20.1");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, r#"{"id":"1.20.1"}"#).unwrap();
+
+        launcher.create_instance_from_version("1.20.1", "second").unwrap();
+        let instance = launcher.load_instance("second").unwrap();
+        assert_eq!(instance.version_id, "1.20.1");
+        assert!(launcher.create_instance_from_version("1.20.1", "second").is_err());
+        assert!(launcher.create_instance_from_version("9.9.9", "nope").is_err());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn renaming_an_offline_account_moves_its_uuid_and_skin() {
+        let root = std::env::temp_dir().join(format!("tntl-rename-account-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let launcher = Launcher::from_root(Some(root.clone()));
+        let before = launcher.add_offline_account("OldName").unwrap();
+        assert_eq!(before.uuid, tntl_auth::offline_uuid("OldName"));
+        fs::create_dir_all(tntl_auth::skins_dir(&root)).unwrap();
+        fs::write(tntl_auth::skin_path(&root, &before.id), b"png").unwrap();
+
+        let after = launcher.rename_offline_account(&before.id, "NewName").unwrap();
+        assert_eq!(after.name, "NewName");
+        assert_eq!(after.uuid, tntl_auth::offline_uuid("NewName"));
+        assert_ne!(after.id, before.id);
+        assert_eq!(launcher.accounts().unwrap().current.as_deref(), Some(after.id.as_str()));
+        assert!(!tntl_auth::skin_path(&root, &before.id).exists());
+        assert!(tntl_auth::skin_path(&root, &after.id).exists());
+
+        launcher.add_offline_account("Taken").unwrap();
+        assert!(launcher.rename_offline_account(&after.id, "Taken").is_err());
         let _ = fs::remove_dir_all(&root);
     }
 

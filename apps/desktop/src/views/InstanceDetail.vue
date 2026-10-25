@@ -1172,6 +1172,7 @@ function removeInstance() {
   emit("remove", props.name);
 }
 
+/** One-click "fill in whatever prerequisites are missing" (catalogue-backed). */
 async function installMissingDeps() {
   if (props.running) return;
   depsBusy.value = true;
@@ -1183,30 +1184,6 @@ async function installMissingDeps() {
     depsStatus.value = report.unresolved.length
       ? t("editor.depsUnresolved", { list: report.unresolved.join(", ") })
       : t("editor.depsInstalled", { count: report.installed.length });
-  } catch (cause) {
-    error.value = String(cause);
-  } finally {
-    depsBusy.value = false;
-  }
-}
-
-/** One-click "dependencies at the latest build": catalogue-check only the
- * dependent jars and apply everything that came back newer. */
-async function upgradeDeps() {
-  if (props.running) return;
-  depsBusy.value = true;
-  error.value = null;
-  try {
-    const updates = await api.checkDeps(props.name);
-    if (!updates.length) {
-      depsStatus.value = t("editor.depsUpToDate");
-      return;
-    }
-    const fresh = await api.updateContent(props.name, "mod", updates.map((update) => update.file));
-    const count = fresh.filter((mod) => !mod.skipped).length;
-    mods.value = await api.listMods(props.name);
-    modUpdates.value = [];
-    depsStatus.value = t("editor.depsUpgraded", { count });
   } catch (cause) {
     error.value = String(cause);
   } finally {
@@ -1311,7 +1288,6 @@ async function save() {
       height: positiveInt(config.value.height, 240, 16384),
       group: config.value.group?.trim() || null,
       notes: config.value.notes?.trim() ?? "",
-      account: config.value.account,
     });
     emit("saved", nextName);
   } catch (cause) {
@@ -1651,15 +1627,7 @@ async function save() {
             </label>
             <label>
               <span>{{ t("editor.account") }} <small>{{ t("editor.accountHint") }}</small></span>
-              <select v-model="config.account">
-                <option v-if="!accounts.accounts.length" :value="null" disabled>
-                  {{ t("accounts.empty") }}
-                </option>
-                <option v-else :value="null">{{ accountCurrentLabel }}</option>
-                <option v-for="account in accounts.accounts" :key="account.id" :value="account.id">
-                  {{ account.name }} · {{ account.microsoft ? t("accounts.microsoft") : t("accounts.offline") }}
-                </option>
-              </select>
+              <div class="account-readout">{{ accountCurrentLabel }}</div>
             </label>
           </div>
           <label>
@@ -1916,11 +1884,7 @@ async function save() {
               @click="installMissingDeps"
             >
               <Icon name="download" :size="13" />
-              {{ depsBusy ? t("editor.working") : t("editor.installDeps", { count: missingDeps.length }) }}
-            </button>
-            <button class="ghost small" :disabled="depsBusy || running || !mods.length" @click="upgradeDeps">
-              <Icon name="refresh" :size="13" />
-              {{ depsBusy ? t("editor.working") : t("editor.upgradeDeps") }}
+              {{ depsBusy ? t("editor.working") : t("editor.fillDeps", { count: missingDeps.length }) }}
             </button>
           </div>
           <p v-if="depsStatus" class="hint">{{ depsStatus }}</p>
@@ -2427,6 +2391,15 @@ label small {
   color: var(--muted-2);
   font-size: 10.5px;
   margin-inline-start: 4px;
+}
+
+.account-readout {
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--field);
+  color: var(--text);
+  font-size: 12px;
 }
 
 textarea {

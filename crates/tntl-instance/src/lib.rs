@@ -64,10 +64,6 @@ pub struct Instance {
     /// Join this server right after the world loads.
     pub server: Option<ServerAddress>,
     pub username: String,
-    /// Account id from `accounts.json`; `None` uses the launcher's current
-    /// account.
-    #[serde(default)]
-    pub account: Option<String>,
     pub width: Option<u32>,
     pub height: Option<u32>,
     pub created_at: Option<String>,
@@ -154,7 +150,6 @@ impl Default for Instance {
             group: None,
             notes: String::new(),
             icon: None,
-            account: None,
         }
     }
 }
