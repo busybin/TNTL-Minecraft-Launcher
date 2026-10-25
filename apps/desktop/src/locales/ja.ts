@@ -238,6 +238,7 @@ const ja: Record<string, string> = {
   "editor.sortName": "héllo",
   "editor.sortSize": "大きい順",
   "editor.sortModified": "更新が新しい順",
+  "editor.sortManual": "カスタム順",
   "editor.enabledCount": "{enabled}/{total} 有効",
   "editor.integrity": "整合性",
   "editor.repair": "確認して修復",

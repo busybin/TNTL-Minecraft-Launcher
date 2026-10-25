@@ -35,9 +35,9 @@ defineEmits<{ apply: [files: string[]] }>();
   flex-direction: column;
   gap: 8px;
   padding: 10px 12px;
-  border: 1px solid rgba(92, 224, 140, 0.32);
+  border: 1px solid rgba(111, 220, 111, 0.32);
   border-radius: 12px;
-  background: rgba(92, 224, 140, 0.06);
+  background: rgba(111, 220, 111, 0.06);
 }
 
 .updates-head {

@@ -28,3 +28,6 @@ dirs.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true
+
+[target.'cfg(not(target_os = "linux"))'.dependencies]
+sysinfo = { version = "0.35", default-features = false, features = ["system"] }

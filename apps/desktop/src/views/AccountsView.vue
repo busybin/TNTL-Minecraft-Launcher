@@ -134,7 +134,10 @@ function openLogin() {
   loggingIn.value = false;
 }
 
+let loginGeneration = 0;
+
 function stopLogin() {
+  loginGeneration += 1;
   window.clearTimeout(timer);
   timer = 0;
   loggingIn.value = false;
@@ -154,24 +157,31 @@ function goToSettings() {
 async function startLogin() {
   // "Restart" used to leave the previous poll loop running.
   stopLogin();
+  const generation = loginGeneration;
   loginError.value = null;
   loggingIn.value = true;
   try {
-    code.value = await api.startMsaLogin();
+    const next = await api.startMsaLogin();
+    if (generation !== loginGeneration) return;
+    code.value = next;
     started.value = true;
     startedAt = Date.now();
     slowDown = 0;
-    void poll();
+    void poll(generation);
   } catch (cause) {
+    if (generation !== loginGeneration) return;
     loginError.value = String(cause);
     loggingIn.value = false;
   }
 }
 
-async function poll() {
-  if (!code.value) return;
+async function poll(generation: number) {
+  if (generation !== loginGeneration || !code.value) return;
   try {
     const result = await api.pollMsaLogin(code.value.device_code);
+    // A restart while this request was in flight must not schedule another
+    // loop for the old device code.
+    if (generation !== loginGeneration) return;
     if (result.status === "signed_in") {
       const account = result.account;
       stopLogin();
@@ -183,18 +193,19 @@ async function poll() {
     }
     if (result.status === "slow_down") slowDown += 5;
   } catch (cause) {
+    if (generation !== loginGeneration) return;
     loginError.value = String(cause);
     stopLogin();
     return;
   }
-  if (!code.value) return;
+  if (generation !== loginGeneration || !code.value) return;
   if (Date.now() - startedAt > Math.max(60, code.value.expires_in) * 1000) {
     loginError.value = t("accounts.loginExpired");
     stopLogin();
     return;
   }
   const wait = Math.min(60, Math.max(2, code.value.interval) + slowDown);
-  timer = window.setTimeout(poll, wait * 1000);
+  timer = window.setTimeout(() => void poll(generation), wait * 1000);
 }
 
 function openInBrowser() {
@@ -456,8 +467,8 @@ onUnmounted(stopLogin);
 }
 
 .account-card.active {
-  border-color: rgba(92, 224, 140, 0.36);
-  box-shadow: inset 0 0 0 1px rgba(92, 224, 140, 0.08);
+  border-color: rgba(111, 220, 111, 0.36);
+  box-shadow: inset 0 0 0 1px rgba(111, 220, 111, 0.08);
 }
 
 .account-meta {

@@ -116,7 +116,7 @@ header {
   border-radius: 10px;
   color: var(--accent);
   background: var(--accent-soft);
-  border: 1px solid rgba(92, 224, 140, 0.24);
+  border: 1px solid rgba(111, 220, 111, 0.24);
 }
 .head-text h2 {
   margin: 0;

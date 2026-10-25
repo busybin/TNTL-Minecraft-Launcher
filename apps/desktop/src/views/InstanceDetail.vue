@@ -143,7 +143,7 @@ const modOnlyDisabled = ref(false);
 const modSort = ref<SortKey>("name");
 const resourcePacks = ref<ContentFile[]>([]);
 const packFilter = ref("");
-const packSort = ref<SortKey>("name");
+const packSort = ref<PackSort>("manual");
 /** Pack format the instance's game version expects, for the mismatch hint. */
 const packExpectedFormat = ref<number | null>(null);
 /** pack.png of each resource pack, as a blob URL. */
@@ -230,6 +230,7 @@ const crashes = ref<CrashReport[]>([]);
 const crashFile = ref<string | null>(null);
 const crashText = ref<string | null>(null);
 const crashAnalysis = ref<LogAnalysis | null>(null);
+let crashRequest = 0;
 const shots = ref<Screenshot[]>([]);
 const shotPreview = ref<{ file: string; url: string } | null>(null);
 const archiveStatus = ref<string | null>(null);
@@ -586,13 +587,18 @@ async function reloadMedia() {
 }
 
 async function showCrash(report: CrashReport) {
+  const token = ++crashRequest;
   try {
     const text = await api.readCrashReport(config.value?.name ?? props.name, report.file);
+    if (token !== crashRequest) return;
     crashText.value = text;
     crashFile.value = report.file;
     crashAnalysis.value = null;
-    crashAnalysis.value = await api.analyzeLog(text);
+    const analysis = await api.analyzeLog(text);
+    if (token !== crashRequest) return;
+    crashAnalysis.value = analysis;
   } catch (cause) {
+    if (token !== crashRequest) return;
     error.value = String(cause);
   }
 }
@@ -1203,6 +1209,9 @@ async function onDoctorAction(kind: "deps" | "versions" | "repair" | "mods" | "l
     return;
   }
   if (kind === "log") {
+    // The console opens at a lower z-index than this dialog; keep the dialog
+    // on top and the button looks dead.
+    doctorOpen.value = false;
     emit("log", props.name);
     return;
   }
@@ -1231,6 +1240,7 @@ function blockedText(blocked: ModInfo["blocked"]): string {
 }
 
 type SortKey = "name" | "size" | "modified";
+type PackSort = SortKey | "manual";
 
 function sortBy<T>(
   key: SortKey,
@@ -1268,6 +1278,9 @@ const filteredMods = computed(() => {
 
 const filteredPacks = computed(() => {
   const list = matchFiles(resourcePacks.value, packFilter.value);
+  // The backend order is the pack load order; sorting by name hid the result
+  // of the up/down buttons, so "custom" keeps that order untouched.
+  if (packSort.value === "manual") return list;
   return [...list].sort(sortBy<ContentFile>(packSort.value, (pack) => pack.file, (pack) => pack.bytes, (pack) => pack.modified));
 });
 
@@ -2279,6 +2292,7 @@ async function save() {
               <option value="name">{{ t("editor.sortName") }}</option>
               <option value="size">{{ t("editor.sortSize") }}</option>
               <option value="modified">{{ t("editor.sortModified") }}</option>
+              <option value="manual">{{ t("editor.sortManual") }}</option>
             </select>
             <span v-if="packFilter.trim()" class="count">{{ filteredPacks.length }}/{{ resourcePacks.length }}</span>
           </div>
@@ -2293,7 +2307,7 @@ async function save() {
                 <small class="mono">{{ formatBytes(pack.bytes) }}</small>
                 <small v-if="packMismatch(pack)" class="missing-deps">{{ packMismatchText(pack) }}</small>
               </div>
-              <template v-if="pack.enabled && enabledPacks > 1">
+              <template v-if="packSort === 'manual' && pack.enabled && enabledPacks > 1">
                 <button
                   class="icon-button"
                   type="button"
@@ -2529,8 +2543,8 @@ async function save() {
   display: grid;
   place-items: center;
   color: var(--accent);
-  background: rgba(92, 224, 140, 0.1);
-  border: 1px solid rgba(92, 224, 140, 0.2);
+  background: rgba(111, 220, 111, 0.1);
+  border: 1px solid rgba(111, 220, 111, 0.2);
 }
 
 .head-art img {
@@ -2648,7 +2662,7 @@ async function save() {
 .side-item.active {
   color: var(--text);
   background: var(--accent-soft);
-  border-color: rgba(92, 224, 140, 0.22);
+  border-color: rgba(111, 220, 111, 0.22);
 }
 
 .side-item.active svg {
@@ -2760,8 +2774,8 @@ textarea {
 
 .fix-deps {
   color: var(--accent);
-  border-color: rgba(92, 224, 140, 0.35);
-  background: rgba(92, 224, 140, 0.08);
+  border-color: rgba(111, 220, 111, 0.35);
+  background: rgba(111, 220, 111, 0.08);
 }
 
 .fix-banner {
@@ -2818,9 +2832,9 @@ textarea {
   flex-direction: column;
   gap: 8px;
   padding: 10px 12px;
-  border: 1px solid rgba(92, 224, 140, 0.32);
+  border: 1px solid rgba(111, 220, 111, 0.32);
   border-radius: 12px;
-  background: rgba(92, 224, 140, 0.06);
+  background: rgba(111, 220, 111, 0.06);
 }
 
 .updates-head {
@@ -2954,8 +2968,8 @@ textarea {
 
 .toggle.on {
   color: var(--accent);
-  border-color: rgba(92, 224, 140, 0.4);
-  background: rgba(92, 224, 140, 0.12);
+  border-color: rgba(111, 220, 111, 0.4);
+  background: rgba(111, 220, 111, 0.12);
 }
 
 .pack-icon {
@@ -3155,9 +3169,9 @@ textarea {
 }
 
 .segmented button.active {
-  background: rgba(92, 224, 140, 0.14);
+  background: rgba(111, 220, 111, 0.14);
   color: var(--text);
-  box-shadow: inset 0 0 0 1px rgba(92, 224, 140, 0.22);
+  box-shadow: inset 0 0 0 1px rgba(111, 220, 111, 0.22);
 }
 
 .progress-block {
@@ -3189,7 +3203,7 @@ textarea {
   height: 100%;
   border-radius: 999px;
   background: linear-gradient(90deg, var(--teal), var(--accent));
-  box-shadow: 0 0 14px rgba(92, 224, 140, 0.5);
+  box-shadow: 0 0 14px rgba(111, 220, 111, 0.5);
   transition: width 160ms ease;
 }
 
@@ -3206,7 +3220,7 @@ textarea {
   gap: 8px;
   margin: 0;
   background: var(--ok-banner-bg);
-  border: 1px solid rgba(92, 224, 140, 0.28);
+  border: 1px solid rgba(111, 220, 111, 0.28);
   color: var(--ok-banner-text);
   border-radius: 12px;
   padding: 10px 12px;

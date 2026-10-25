@@ -90,6 +90,12 @@ const groups = computed(() => {
   return [...seen].sort((left, right) => left.localeCompare(right));
 });
 
+// Deleting the last instance of a group used to leave the filter pointing at
+// a group that no chip represents, showing an empty list with no way back.
+watch(groups, (next) => {
+  if (activeGroup.value !== "*" && !next.includes(activeGroup.value)) activeGroup.value = "*";
+});
+
 const visible = computed(() => {
   const needle = query.value.trim().toLowerCase();
   return props.instances.filter((instance) => {
@@ -363,8 +369,8 @@ const rest = computed(() => visible.value.filter((instance) => instance !== feat
 
 .group-chips button.active {
   color: var(--accent);
-  border-color: rgba(92, 224, 140, 0.4);
-  background: rgba(92, 224, 140, 0.12);
+  border-color: rgba(111, 220, 111, 0.4);
+  background: rgba(111, 220, 111, 0.12);
 }
 
 .empty-filter {
@@ -391,7 +397,7 @@ const rest = computed(() => visible.value.filter((instance) => instance !== feat
   padding: 40px;
   text-align: center;
   background:
-    radial-gradient(420px 240px at 50% 0%, rgba(92, 224, 140, 0.1), transparent 70%),
+    radial-gradient(420px 240px at 50% 0%, rgba(111, 220, 111, 0.1), transparent 70%),
     linear-gradient(180deg, var(--card-a), var(--card-b));
 }
 
@@ -400,17 +406,18 @@ const rest = computed(() => visible.value.filter((instance) => instance !== feat
   place-items: center;
   width: 96px;
   height: 96px;
-  border-radius: 26px;
   color: var(--accent);
-  background: rgba(92, 224, 140, 0.1);
-  border: 1px solid rgba(92, 224, 140, 0.22);
+  background: var(--slot);
+  border: 2px solid var(--border);
+  box-shadow: inset 2px 2px 0 var(--bevel-hi), inset -2px -2px 0 var(--bevel-lo);
   margin-bottom: 6px;
 }
 
 .empty h2 {
   margin: 0;
-  font-size: 22px;
-  letter-spacing: -0.01em;
+  font-size: 24px;
+  font-weight: 400;
+  text-shadow: var(--heading-shadow);
 }
 
 .empty p {
@@ -439,14 +446,7 @@ const rest = computed(() => visible.value.filter((instance) => instance !== feat
 }
 
 .hero-wash {
-  position: absolute;
-  inset: -35% -8% -35% 22%;
-  opacity: 0.5;
-  filter: blur(52px) saturate(1.2);
-  transform: scale(1.15);
-  -webkit-mask-image: linear-gradient(90deg, transparent, #000 45%);
-  mask-image: linear-gradient(90deg, transparent, #000 45%);
-  pointer-events: none;
+  display: none;
 }
 
 .hero-art,
@@ -458,9 +458,9 @@ const rest = computed(() => visible.value.filter((instance) => instance !== feat
 .hero-art {
   width: 208px;
   height: 208px;
-  border-radius: 18px;
   overflow: hidden;
-  box-shadow: 0 20px 40px rgba(0, 0, 0, 0.45), 0 0 0 1px var(--surface-4);
+  border: 2px solid var(--border);
+  box-shadow: 6px 6px 0 rgba(0, 0, 0, 0.35);
   cursor: pointer;
 }
 
@@ -489,9 +489,11 @@ const rest = computed(() => visible.value.filter((instance) => instance !== feat
 
 .hero h2 {
   margin: 0;
-  font-size: 34px;
-  line-height: 1.1;
-  letter-spacing: -0.02em;
+  font-size: 32px;
+  line-height: 1.15;
+  letter-spacing: 0.01em;
+  font-weight: 400;
+  text-shadow: var(--heading-shadow);
   word-break: break-word;
 }
 
@@ -522,10 +524,9 @@ const rest = computed(() => visible.value.filter((instance) => instance !== feat
 }
 
 .play {
-  height: 46px;
+  height: 44px;
   padding: 0 26px;
-  border-radius: 12px;
-  font-size: 15px;
+  font-size: 16px;
 }
 
 .hero-actions .ghost {
@@ -552,16 +553,17 @@ const rest = computed(() => visible.value.filter((instance) => instance !== feat
 
 .section-head h3 {
   margin: 0;
-  font-size: 14px;
-  font-weight: 600;
+  font-size: 18px;
+  font-weight: 400;
+  text-shadow: var(--heading-shadow);
 }
 
 .count {
   font-size: 11px;
   color: var(--muted);
-  background: var(--surface-4);
-  padding: 3px 8px;
-  border-radius: 999px;
+  background: var(--slot);
+  border: 2px solid var(--border);
+  padding: 2px 7px;
 }
 
 .section-head .small {
@@ -585,9 +587,7 @@ const rest = computed(() => visible.value.filter((instance) => instance !== feat
 }
 
 .tile:hover {
-  transform: translateY(-3px);
-  border-color: var(--border-strong);
-  box-shadow: var(--shadow);
+  border-color: var(--gold) !important;
 }
 
 .tile.openable {
@@ -616,23 +616,22 @@ const rest = computed(() => visible.value.filter((instance) => instance !== feat
 .play-btn {
   width: 52px;
   height: 52px;
-  border-radius: 50%;
   justify-content: center;
   padding: 0;
-  background: linear-gradient(180deg, #6ceb98, var(--accent));
-  border: 0;
-  color: var(--accent-ink);
-  box-shadow: 0 12px 26px rgba(92, 224, 140, 0.35);
+  background: #4b8f3f;
+  border: 2px solid var(--border);
+  color: #f4fff1;
+  box-shadow: inset 2px 2px 0 #79c46a, inset -2px -2px 0 #27541f;
 }
 
 .play-btn:hover:not(:disabled) {
-  background: linear-gradient(180deg, #84f2a9, #63e893);
+  background: #57a349;
 }
 
 .play-btn.stop {
-  background: var(--danger);
-  color: var(--accent-ink);
-  box-shadow: 0 12px 26px rgba(255, 111, 111, 0.3);
+  background: #7d2f2f;
+  color: #ffd7d7;
+  box-shadow: inset 2px 2px 0 #a85454, inset -2px -2px 0 #491717;
 }
 
 .tile-body {
@@ -649,8 +648,9 @@ const rest = computed(() => visible.value.filter((instance) => instance !== feat
 
 .tile-text h4 {
   margin: 0;
-  font-size: 14px;
-  font-weight: 600;
+  font-size: 15px;
+  font-weight: 400;
+  text-shadow: 1px 1px 0 rgba(0, 0, 0, 0.35);
   word-break: break-word;
 }
 

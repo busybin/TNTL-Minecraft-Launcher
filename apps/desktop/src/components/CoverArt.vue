@@ -5,87 +5,146 @@ const props = defineProps<{ seed: string; rounded?: boolean }>();
 
 const uid = useId().replace(/[^a-zA-Z0-9]/g, "");
 
-const hue = computed(() => {
-  let hash = 0;
-  for (const char of props.seed) hash = (hash * 31 + char.charCodeAt(0)) % 360;
-  return (hash * 7 + 118) % 360;
+const hash = computed(() => {
+  let value = 0;
+  for (const char of props.seed) value = (value * 31 + char.charCodeAt(0)) % 100000;
+  return value;
 });
 
-const terrain = computed(() => {
-  const blocks = [18, 34, 24, 46, 30, 52, 22, 40, 28, 44];
-  return blocks.map((height, index) => ({
-    x: index * 21 - 4,
-    height,
-    opacity: 0.22 + ((index * 7) % 5) * 0.06,
-  }));
-});
+/** Flat, block-built hills: every column is a stack of 10px tiles. */
+function hills(offset: number, spread: number, top: number): number[] {
+  const columns: number[] = [];
+  let height = 2 + ((hash.value + offset) % 3);
+  for (let index = 0; index < 20; index += 1) {
+    const noise = ((hash.value + index * 37 + offset) % spread) - spread / 2;
+    height = Math.max(2, Math.min(9, Math.round(2.5 + top / 10 + noise / 12)));
+    columns.push(height);
+  }
+  return columns;
+}
+
+const far = computed(() => hills(11, 5, 24));
+const near = computed(() => hills(53, 7, 48));
+
+type Tile = { x: number; y: number; top: boolean };
+
+function tiles(columns: number[]): Tile[] {
+  const out: Tile[] = [];
+  columns.forEach((height, index) => {
+    for (let row = 0; row < height; row += 1) {
+      out.push({ x: index * 10, y: 200 - (row + 1) * 10, top: row === height - 1 });
+    }
+  });
+  return out;
+}
+
+const farTiles = computed(() => tiles(far.value));
+const nearTiles = computed(() => tiles(near.value));
+const nearDots = computed(() => nearTiles.value.filter((tile, index) => index % 7 === 0 && !tile.top));
+
+/** A small blocky tree sits on the near hills. */
+const treeX = computed(() => 24 + (hash.value % 40));
 </script>
 
 <template>
-  <div class="cover" :class="{ rounded }" :style="`--h:${hue}`">
-    <svg viewBox="0 0 200 200" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+  <div class="cover" :class="{ rounded }">
+    <svg viewBox="0 0 200 200" preserveAspectRatio="xMidYMid slice" shape-rendering="crispEdges" aria-hidden="true">
       <defs>
-        <linearGradient :id="`sky${uid}`" x1="0" y1="0" x2="0.4" y2="1">
-          <stop offset="0" stop-color="hsl(var(--h) 46% 26%)" />
-          <stop offset="0.65" stop-color="hsl(calc(var(--h) + 26) 48% 13%)" />
-          <stop offset="1" stop-color="hsl(calc(var(--h) + 40) 42% 8%)" />
+        <linearGradient :id="`sky${uid}`" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0" stop-color="#6d9fe8" />
+          <stop offset="0.55" stop-color="#96bdf2" />
+          <stop offset="1" stop-color="#c7defa" />
         </linearGradient>
-        <radialGradient :id="`glow${uid}`" cx="0.72" cy="0.2" r="0.72">
-          <stop offset="0" stop-color="hsl(calc(var(--h) + 40) 80% 62%)" stop-opacity="0.55" />
-          <stop offset="1" stop-color="hsl(calc(var(--h) + 40) 80% 62%)" stop-opacity="0" />
-        </radialGradient>
-        <linearGradient :id="`top${uid}`" x1="0" y1="0" x2="1" y2="1">
-          <stop offset="0" stop-color="hsl(var(--h) 62% 64%)" />
-          <stop offset="1" stop-color="hsl(calc(var(--h) + 18) 56% 50%)" />
-        </linearGradient>
-        <linearGradient :id="`left${uid}`" x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0" stop-color="hsl(var(--h) 48% 42%)" />
-          <stop offset="1" stop-color="hsl(var(--h) 46% 30%)" />
-        </linearGradient>
-        <linearGradient :id="`right${uid}`" x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0" stop-color="hsl(calc(var(--h) + 10) 46% 32%)" />
-          <stop offset="1" stop-color="hsl(calc(var(--h) + 10) 44% 21%)" />
-        </linearGradient>
+        <clipPath :id="`clip${uid}`">
+          <rect width="200" height="200" />
+        </clipPath>
       </defs>
 
-      <rect width="200" height="200" :fill="`url(#sky${uid})`" />
-      <rect width="200" height="200" :fill="`url(#glow${uid})`" />
+      <g :clip-path="`url(#clip${uid})`">
+        <rect width="200" height="200" :fill="`url(#sky${uid})`" />
 
-      <g opacity="0.5">
-        <circle cx="152" cy="42" r="15" fill="hsl(calc(var(--h) + 48) 90% 82%)" opacity="0.75" />
-        <circle cx="152" cy="42" r="26" fill="hsl(calc(var(--h) + 48) 90% 70%)" opacity="0.12" />
-      </g>
+        <!-- square sun -->
+        <rect x="150" y="30" width="26" height="26" fill="#ffe98a" />
+        <rect x="154" y="34" width="18" height="18" fill="#fff8cf" />
 
-      <g opacity="0.55">
+        <!-- blocky clouds -->
+        <g fill="#f4f9ff" opacity="0.85">
+          <rect x="18" y="34" width="42" height="10" />
+          <rect x="28" y="24" width="22" height="10" />
+          <rect x="118" y="62" width="34" height="10" />
+          <rect x="126" y="52" width="16" height="10" />
+        </g>
+        <g fill="#dfeeff" opacity="0.7">
+          <rect x="60" y="78" width="26" height="8" />
+          <rect x="8" y="104" width="30" height="8" />
+          <rect x="164" y="112" width="26" height="8" />
+        </g>
+
+        <!-- far hills -->
         <rect
-          v-for="(block, index) in terrain"
-          :key="index"
-          :x="block.x"
-          :y="200 - block.height"
-          width="19"
-          :height="block.height"
-          rx="2"
-          fill="hsl(calc(var(--h) + 14) 40% 18%)"
-          :opacity="block.opacity"
+          v-for="(tile, index) in farTiles"
+          :key="`f${index}`"
+          :x="tile.x"
+          :y="tile.y"
+          width="10"
+          height="10"
+          :fill="tile.top ? '#6f9c72' : '#5c8a63'"
         />
-      </g>
 
-      <g transform="translate(0 6)">
-        <polygon points="100,58 150,86 100,114 50,86" :fill="`url(#top${uid})`" />
-        <polygon points="50,86 100,114 100,166 50,138" :fill="`url(#left${uid})`" />
-        <polygon points="150,86 100,114 100,166 150,138" :fill="`url(#right${uid})`" />
-        <polygon points="100,58 150,86 100,114 50,86" fill="none" stroke="rgba(255,255,255,0.22)" stroke-width="1" />
-        <polygon points="50,86 100,114 100,166" fill="none" stroke="rgba(255,255,255,0.12)" stroke-width="1" />
-        <polygon points="150,86 100,114 100,166" fill="none" stroke="rgba(0,0,0,0.22)" stroke-width="1" />
-        <path d="M68 96l16 9v18l-16-9z" fill="rgba(255,255,255,0.06)" />
-        <path d="M116 120l16-9v18l-16 9z" fill="rgba(0,0,0,0.1)" />
-      </g>
+        <!-- near hills: grass on top, dirt underneath -->
+        <rect
+          v-for="(tile, index) in nearTiles"
+          :key="`n${index}`"
+          :x="tile.x"
+          :y="tile.y"
+          width="10"
+          height="10"
+          :fill="tile.top ? '#4f8a3e' : '#6b4b31'"
+        />
+        <g fill="#3f7031">
+          <rect
+            v-for="(tile, index) in nearDots"
+            :key="`nd${index}`"
+            :x="tile.x + 3"
+            :y="tile.y + 3"
+            width="4"
+            height="4"
+          />
+        </g>
 
-      <g fill="rgba(255,255,255,0.5)">
-        <circle cx="42" cy="34" r="1.6" />
-        <circle cx="176" cy="88" r="1.3" />
-        <circle cx="28" cy="72" r="1.1" />
-        <circle cx="164" cy="128" r="1.2" />
+        <!-- tree -->
+        <g :transform="`translate(${treeX} 0)`">
+          <rect x="30" y="112" width="8" height="26" fill="#5b3d24" />
+          <rect x="30" y="112" width="2" height="26" fill="#755233" />
+          <rect x="16" y="86" width="36" height="16" fill="#3f7f35" />
+          <rect x="22" y="76" width="24" height="12" fill="#4c9440" />
+          <rect x="12" y="96" width="44" height="12" fill="#356b2c" />
+          <rect x="22" y="82" width="6" height="6" fill="#5fae50" />
+          <rect x="36" y="94" width="6" height="6" fill="#2c5925" />
+        </g>
+
+        <!-- floating grass block -->
+        <g transform="translate(0 6)">
+          <polygon points="100,54 152,84 100,114 48,84" fill="#7cc45e" />
+          <polygon points="48,84 100,114 100,170 48,140" fill="#6b4b31" />
+          <polygon points="152,84 100,114 100,170 152,140" fill="#573c26" />
+          <polygon points="48,84 100,114 100,124 48,94" fill="#4f8a3e" />
+          <polygon points="152,84 100,114 100,124 152,94" fill="#3d6e31" />
+          <polygon points="100,54 152,84 100,114 48,84" fill="none" stroke="#2c1e12" stroke-width="2" />
+          <polygon points="48,84 100,114 100,170 48,140" fill="none" stroke="#2c1e12" stroke-width="2" />
+          <polygon points="152,84 100,114 100,170 152,140" fill="none" stroke="#2c1e12" stroke-width="2" />
+          <g fill="#8fd06d">
+            <rect x="76" y="78" width="6" height="6" />
+            <rect x="112" y="92" width="6" height="6" />
+            <rect x="94" y="96" width="6" height="6" />
+          </g>
+          <g fill="#3f2b1a">
+            <rect x="58" y="106" width="6" height="6" />
+            <rect x="126" y="116" width="6" height="6" />
+            <rect x="70" y="130" width="6" height="6" />
+            <rect x="112" y="140" width="6" height="6" />
+          </g>
+        </g>
       </g>
     </svg>
     <div class="vignette" />
@@ -101,10 +160,6 @@ const terrain = computed(() => {
   height: 100%;
 }
 
-.cover.rounded {
-  border-radius: 14px;
-}
-
 svg {
   display: block;
   width: 100%;
@@ -114,8 +169,6 @@ svg {
 .vignette {
   position: absolute;
   inset: 0;
-  background:
-    radial-gradient(120% 90% at 50% 0%, transparent 40%, rgba(4, 7, 10, 0.55) 100%),
-    linear-gradient(180deg, transparent 55%, rgba(4, 7, 10, 0.5));
+  background: linear-gradient(180deg, transparent 62%, rgba(0, 0, 0, 0.32));
 }
 </style>

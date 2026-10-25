@@ -238,6 +238,7 @@ const ar: Record<string, string> = {
   "editor.sortName": "الاسم",
   "editor.sortSize": "الأكبر أولاً",
   "editor.sortModified": "المعدّلة حديثاً",
+  "editor.sortManual": "ترتيب مخصص",
   "editor.enabledCount": "{enabled}/{total} مفعّل",
   "editor.integrity": "السلامة",
   "editor.repair": "التحقق والإصلاح",

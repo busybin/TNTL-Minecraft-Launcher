@@ -30,6 +30,7 @@ const local = ref<LauncherSettings>({ ...props.settings });
 const THEMES = ["dark", "light", "system"] as const;
 const savingSettings = ref(false);
 const settingsStatus = ref<string | null>(null);
+let settingsRequest = 0;
 const storageInstance = ref<string | null>(props.instances[0]?.name ?? null);
 const usage = ref<DiskUsage | null>(null);
 const storageBusy = ref(false);
@@ -37,8 +38,20 @@ const storageStatus = ref<string | null>(null);
 
 watch(
   () => props.settings,
-  (next) => {
-    local.value = { ...next };
+  (next, previous) => {
+    if (!previous) {
+      local.value = { ...next };
+      return;
+    }
+    // A theme or background click saves one field; keep edits the user made in
+    // other panels instead of letting the incoming object reset them.
+    const merged = { ...next };
+    for (const key of Object.keys(merged) as (keyof LauncherSettings)[]) {
+      if (local.value[key] !== previous[key]) {
+        (merged as Record<string, unknown>)[key] = local.value[key];
+      }
+    }
+    local.value = merged;
   },
 );
 
@@ -53,6 +66,7 @@ watch(
 );
 
 async function saveSettings() {
+  const token = ++settingsRequest;
   savingSettings.value = true;
   settingsStatus.value = null;
   try {
@@ -60,13 +74,34 @@ async function saveSettings() {
       ...local.value,
       concurrency: Math.min(32, Math.max(1, Math.round(Number(local.value.concurrency) || 8))),
     });
+    if (token !== settingsRequest) return;
     local.value = saved;
     emit("settings", saved);
     settingsStatus.value = t("settings.saved");
   } catch (cause) {
+    if (token !== settingsRequest) return;
     settingsStatus.value = String(cause);
   } finally {
-    savingSettings.value = false;
+    if (token === settingsRequest) savingSettings.value = false;
+  }
+}
+
+/** Save one changed field without persisting edits from other panels, and
+ *  ignore a response that a later click has already superseded. */
+async function persistSettings(patch: Partial<LauncherSettings>) {
+  const token = ++settingsRequest;
+  savingSettings.value = true;
+  settingsStatus.value = null;
+  try {
+    const saved = await api.saveLauncherSettings({ ...props.settings, ...patch });
+    if (token !== settingsRequest) return;
+    emit("settings", saved);
+    settingsStatus.value = t("settings.saved");
+  } catch (cause) {
+    if (token !== settingsRequest) return;
+    settingsStatus.value = String(cause);
+  } finally {
+    if (token === settingsRequest) savingSettings.value = false;
   }
 }
 
@@ -80,7 +115,7 @@ const backgroundName = computed(() => {
 
 async function applyTheme(theme: string) {
   local.value.theme = theme;
-  await saveSettings();
+  await persistSettings({ theme });
 }
 
 async function chooseBackground() {
@@ -88,14 +123,14 @@ async function chooseBackground() {
   if (!path) return;
   backgroundBusy.value = true;
   local.value.background = path;
-  await saveSettings();
+  await persistSettings({ background: path });
   backgroundBusy.value = false;
 }
 
 async function clearBackground() {
   backgroundBusy.value = true;
   local.value.background = null;
-  await saveSettings();
+  await persistSettings({ background: null });
   backgroundBusy.value = false;
 }
 
@@ -631,8 +666,8 @@ header {
   flex: none;
   border-radius: 12px;
   color: var(--accent);
-  background: rgba(92, 224, 140, 0.1);
-  border: 1px solid rgba(92, 224, 140, 0.2);
+  background: rgba(111, 220, 111, 0.1);
+  border: 1px solid rgba(111, 220, 111, 0.2);
 }
 
 h2 {
@@ -779,7 +814,7 @@ code {
   height: 100%;
   border-radius: 999px;
   background: linear-gradient(90deg, var(--teal), var(--accent));
-  box-shadow: 0 0 14px rgba(92, 224, 140, 0.5);
+  box-shadow: 0 0 14px rgba(111, 220, 111, 0.5);
   transition: width 160ms ease;
 }
 
@@ -805,8 +840,8 @@ code {
   margin: 0;
   font-size: 12px;
   color: var(--accent);
-  background: rgba(92, 224, 140, 0.1);
-  border: 1px solid rgba(92, 224, 140, 0.25);
+  background: rgba(111, 220, 111, 0.1);
+  border: 1px solid rgba(111, 220, 111, 0.25);
   border-radius: 12px;
   padding: 9px 12px;
 }
@@ -845,8 +880,8 @@ code {
 
 .segmented button.active {
   color: var(--text);
-  background: rgba(92, 224, 140, 0.12);
-  border-color: rgba(92, 224, 140, 0.35);
+  background: rgba(111, 220, 111, 0.12);
+  border-color: rgba(111, 220, 111, 0.35);
 }
 
 .facts {
@@ -919,8 +954,8 @@ code {
 
 .toggle-btn.on {
   color: var(--accent);
-  border-color: rgba(92, 224, 140, 0.4);
-  background: rgba(92, 224, 140, 0.12);
+  border-color: rgba(111, 220, 111, 0.4);
+  background: rgba(111, 220, 111, 0.12);
 }
 
 .segmented.compact {

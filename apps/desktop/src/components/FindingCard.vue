@@ -55,9 +55,9 @@ const fixLabel = computed(() => (fixKind.value === "versions" ? t("editor.fixVer
   gap: 5px;
 }
 
-.finding.error { border-left-color: #ff6b6b; }
-.finding.warning { border-left-color: #f2b84b; }
-.finding.info { border-left-color: #5ce08c; }
+.finding.error { border-left-color: var(--danger); }
+.finding.warning { border-left-color: var(--warning); }
+.finding.info { border-left-color: #6fdc6f; }
 
 header {
   display: flex;
@@ -78,13 +78,13 @@ header strong { font-size: 12.5px; }
   color: var(--muted);
 }
 
-.error .severity { color: #ff9a9a; background: rgba(255, 107, 107, 0.12); }
-.warning .severity { color: #ffd27a; background: rgba(242, 184, 75, 0.12); }
-.info .severity { color: #8bf0b0; background: rgba(92, 224, 140, 0.12); }
+.error .severity { color: var(--danger); background: var(--danger-soft); }
+.warning .severity { color: var(--warning); background: rgba(255, 184, 77, 0.14); }
+.info .severity { color: #8bf0b0; background: rgba(111, 220, 111, 0.12); }
 
 .fix {
-  border: 1px solid rgba(92, 224, 140, 0.35);
-  background: rgba(92, 224, 140, 0.12);
+  border: 1px solid rgba(111, 220, 111, 0.35);
+  background: rgba(111, 220, 111, 0.12);
   color: var(--accent);
   font-size: 11px;
   border-radius: 6px;
@@ -127,7 +127,7 @@ header strong { font-size: 12.5px; }
   font-size: 10.5px;
   line-height: 1.45;
   color: var(--log-warn);
-  background: #080b0f;
+  background: var(--console-bg);
   border-radius: 6px;
   padding: 6px 8px;
   overflow-wrap: anywhere;

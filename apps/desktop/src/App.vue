@@ -44,6 +44,7 @@ const consoleInstance = ref<string | null>(null);
 const consoleLines = ref<string[]>([]);
 const consoleExit = ref<GameExit | null>(null);
 const logLoading = ref(false);
+let logRequest = 0;
 
 const detailInstance = ref<string | null>(null);
 const detailKey = ref(0);
@@ -237,18 +238,22 @@ async function stop() {
 }
 
 async function showLog(name: string) {
+  const token = ++logRequest;
   consoleTitle.value = t("app.lastLog", { name });
   consoleInstance.value = name;
   consoleExit.value = null;
+  consoleLines.value = [];
   logLoading.value = true;
   consoleOpen.value = true;
   try {
     const text = await api.readInstanceLog(name);
+    if (token !== logRequest) return;
     consoleLines.value = text ? text.split("\n") : [t("app.noLog")];
   } catch (cause) {
+    if (token !== logRequest) return;
     consoleLines.value = [String(cause)];
   } finally {
-    logLoading.value = false;
+    if (token === logRequest) logLoading.value = false;
   }
 }
 
@@ -482,6 +487,13 @@ async function onDrop(paths: string[]) {
       modpackOpen.value = true;
       return;
     }
+    if (kind === "instance") {
+      archivePath.value = file;
+      archiveName.value = name.replace(/\.zip$/i, "");
+      archiveError.value = null;
+      archiveOpen.value = true;
+      return;
+    }
     if (!detailInstance.value) {
       notify(t("app.dropNeedInstance"));
       return;
@@ -520,8 +532,9 @@ onMounted(async () => {
     () =>
       events.onInstallDone((done) => {
         void refresh();
-        // Jump straight to the instance the install just registered.
-        if (done.instance) openDetail(done.instance);
+        // Open the new instance only when the user is watching the install;
+        // yanking them out of Settings or a half-typed account loses work.
+        if (done.instance && page.value === "install") openDetail(done.instance);
       }),
     () =>
       getCurrentWindow().onDragDropEvent((event) => {
@@ -810,6 +823,7 @@ onUnmounted(() => {
   background-size: cover;
   background-position: center;
   background-repeat: no-repeat;
+  image-rendering: pixelated;
 }
 
 .wallpaper::after {
@@ -821,7 +835,7 @@ onUnmounted(() => {
 
 .shell {
   display: grid;
-  grid-template-columns: 88px 1fr;
+  grid-template-columns: 92px 1fr;
   height: 100%;
   position: relative;
   z-index: 1;
@@ -831,67 +845,70 @@ onUnmounted(() => {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 18px;
-  padding: 18px 0 16px;
-  border-inline-end: 1px solid var(--border);
-  background: var(--rail-bg);
-  backdrop-filter: blur(16px);
+  gap: 16px;
+  padding: 16px 0 14px;
+  border-inline-end: 2px solid var(--border);
+  background-color: var(--rail-bg);
+  background-image: var(--rail-texture);
+  box-shadow: inset -2px 0 0 rgba(0, 0, 0, 0.35), inset 2px 0 0 rgba(255, 255, 255, 0.05);
 }
 
 .logo {
   display: grid;
   place-items: center;
-  width: 44px;
-  height: 44px;
-  border-radius: 14px;
+  width: 48px;
+  height: 48px;
   overflow: hidden;
-  background: rgba(124, 240, 165, 0.08);
-  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.28);
+  border: 2px solid var(--border);
+  background: var(--slot);
+  box-shadow: inset 2px 2px 0 var(--bevel-hi), inset -2px -2px 0 var(--bevel-lo);
 }
 
 .logo img {
-  width: 44px;
-  height: 44px;
+  width: 42px;
+  height: 42px;
   object-fit: contain;
+  image-rendering: pixelated;
 }
 
 nav {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 8px;
   width: 100%;
-  padding: 0 10px;
+  padding: 0 9px;
 }
 
 .nav-item {
   flex-direction: column;
-  gap: 5px;
+  gap: 4px;
   width: 100%;
-  padding: 10px 4px 8px;
-  border-color: transparent;
+  padding: 9px 2px 7px;
+  border: 2px solid transparent;
   background: transparent;
+  box-shadow: none;
   color: var(--muted);
-  font-size: 10.5px;
+  font-size: 11px;
   letter-spacing: 0.02em;
-  border-radius: 12px;
+  text-shadow: 1px 1px 0 rgba(0, 0, 0, 0.4);
 }
 
 .nav-item:hover:not(:disabled) {
   color: var(--text);
   background: var(--surface-3);
-  border-color: transparent;
+  border-color: var(--border);
+  box-shadow: inset 2px 2px 0 var(--bevel-hi), inset -2px -2px 0 var(--bevel-lo);
 }
 
 .nav-item.active {
   color: var(--text);
-  background: linear-gradient(180deg, rgba(92, 224, 140, 0.16), rgba(92, 224, 140, 0.05));
-  border-color: rgba(92, 224, 140, 0.22);
-  box-shadow: inset 0 0 0 1px rgba(92, 224, 140, 0.05);
+  background: var(--slot);
+  border-color: var(--gold);
+  box-shadow: inset 2px 2px 0 rgba(255, 255, 255, 0.08), inset -2px -2px 0 rgba(0, 0, 0, 0.4);
 }
 
 .nav-item.active svg {
-  color: var(--accent);
-  filter: drop-shadow(0 0 8px rgba(92, 224, 140, 0.5));
+  color: var(--gold);
 }
 
 .rail-foot {
@@ -899,25 +916,25 @@ nav {
 }
 
 .account-pill {
-  width: 44px;
-  height: 44px;
+  width: 46px;
+  height: 46px;
   padding: 0;
-  border-radius: 12px;
   display: grid;
   place-items: center;
-  border-color: var(--border);
-  background: var(--surface-3);
+  border: 2px solid var(--border);
+  background: var(--slot);
+  box-shadow: inset 2px 2px 0 var(--bevel-hi), inset -2px -2px 0 var(--bevel-lo);
   overflow: hidden;
 }
 
 .account-pill:hover {
-  border-color: rgba(92, 224, 140, 0.35);
+  border-color: var(--gold);
 }
 
 main {
   display: flex;
   flex-direction: column;
-  padding: 26px 30px 22px;
+  padding: 24px 28px 20px;
   min-width: 0;
   overflow: hidden;
 }
@@ -935,16 +952,17 @@ main > .error {
 }
 
 h1 {
-  font-size: 26px;
-  line-height: 1.1;
+  font-size: 24px;
+  line-height: 1.15;
   margin: 0;
-  font-weight: 680;
-  letter-spacing: -0.02em;
+  font-weight: 400;
+  letter-spacing: 0.01em;
+  text-shadow: var(--heading-shadow);
 }
 
 .sub {
-  margin: 5px 0 0;
-  font-size: 12.5px;
+  margin: 4px 0 0;
+  font-size: 12px;
   color: var(--muted);
 }
 
@@ -961,17 +979,17 @@ h1 {
 
 .root {
   cursor: pointer;
-  font-family: inherit;
+  font-family: var(--font);
   display: inline-flex;
   align-items: center;
   gap: 7px;
   max-width: 330px;
   font-size: 11px;
-  color: var(--muted-2);
-  background: var(--surface-2);
-  border: 1px solid var(--border);
-  padding: 6px 10px;
-  border-radius: 999px;
+  color: var(--muted);
+  background: var(--slot);
+  border: 2px solid var(--border);
+  box-shadow: inset 2px 2px 0 var(--bevel-hi), inset -2px -2px 0 var(--bevel-lo);
+  padding: 6px 9px;
   overflow: hidden;
   white-space: nowrap;
 }
@@ -1003,18 +1021,17 @@ h1 {
   min-width: 280px;
   max-width: 440px;
   padding: 6px;
-  border: 1px solid var(--border-strong);
-  border-radius: 12px;
-  background: linear-gradient(180deg, var(--dialog-a), var(--dialog-b));
-  box-shadow: var(--shadow);
+  border: 2px solid var(--border);
+  background: var(--panel);
+  box-shadow: inset 2px 2px 0 var(--bevel-hi), inset -2px -2px 0 var(--bevel-lo), var(--shadow);
 }
 
 .root-menu button {
   overflow: hidden;
   padding: 7px 9px;
-  border: 0;
-  border-radius: 7px;
+  border: 2px solid transparent;
   background: transparent;
+  box-shadow: none;
   color: var(--muted);
   font: inherit;
   font-size: 11px;
@@ -1025,11 +1042,13 @@ h1 {
 
 .root-menu button:hover {
   background: var(--surface-3);
+  border-color: var(--border);
   color: var(--text);
 }
 
 .root-menu button.active {
   background: var(--accent-soft);
+  border-color: var(--gold);
   color: var(--accent);
 }
 
@@ -1048,8 +1067,8 @@ h1 {
   flex: none;
   display: grid;
   place-items: center;
-  width: 22px;
-  height: 24px;
+  width: 24px;
+  height: 26px;
   padding: 0;
   color: var(--muted-2);
 }
@@ -1065,8 +1084,7 @@ h1 {
   gap: 6px;
   margin-top: 2px;
   padding-top: 8px;
-  border-top: 1px solid var(--border);
-  border-radius: 0 0 7px 7px;
+  border-top: 2px solid var(--border);
 }
 
 .running-pill {
@@ -1076,18 +1094,16 @@ h1 {
   font-size: 11.5px;
   color: var(--accent);
   background: var(--accent-soft);
-  border: 1px solid rgba(92, 224, 140, 0.3);
-  border-radius: 999px;
-  padding: 6px 12px;
+  border: 2px solid var(--border);
+  box-shadow: inset 2px 2px 0 rgba(255, 255, 255, 0.08), inset -2px -2px 0 rgba(0, 0, 0, 0.35);
+  padding: 5px 11px;
 }
 
 .dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
+  width: 8px;
+  height: 8px;
   background: var(--accent);
-  box-shadow: 0 0 10px var(--accent);
-  animation: pulse 2s ease-in-out infinite;
+  animation: pulse 1.4s steps(2, end) infinite;
 }
 
 .toast {
@@ -1096,39 +1112,32 @@ h1 {
   bottom: 26px;
   transform: translateX(-50%);
   background: var(--toast-bg);
-  border: 1px solid var(--border-strong);
+  border: 2px solid var(--border);
   color: var(--text);
-  padding: 10px 18px;
-  border-radius: 999px;
+  padding: 9px 16px;
   font-size: 12.5px;
-  box-shadow: var(--shadow);
+  box-shadow: inset 2px 2px 0 var(--bevel-hi), inset -2px -2px 0 var(--bevel-lo), var(--shadow);
   z-index: 30;
 }
 
 .page-enter-active,
 .page-leave-active {
-  transition: opacity 160ms ease, transform 160ms ease;
+  transition: opacity 90ms linear;
 }
 
-.page-enter-from {
-  opacity: 0;
-  transform: translateY(6px);
-}
-
+.page-enter-from,
 .page-leave-to {
   opacity: 0;
-  transform: translateY(-4px);
 }
 
 .toast-enter-active,
 .toast-leave-active {
-  transition: opacity 180ms ease, transform 180ms ease;
+  transition: opacity 90ms linear;
 }
 
 .toast-enter-from,
 .toast-leave-to {
   opacity: 0;
-  transform: translate(-50%, 8px);
 }
 
 .archive-overlay {
@@ -1139,27 +1148,26 @@ h1 {
   place-items: center;
   padding: 36px;
   background: var(--overlay);
-  backdrop-filter: blur(6px);
 }
 
 .archive-dialog {
-  width: min(460px, 100%);
+  width: min(480px, 100%);
   display: flex;
   flex-direction: column;
   gap: 12px;
-  padding: 20px;
-  border-radius: 18px;
-  border: 1px solid var(--border-strong);
-  background: linear-gradient(180deg, var(--dialog-a), var(--dialog-b));
-  box-shadow: 0 30px 80px rgba(0, 0, 0, 0.6);
+  padding: 18px;
+  border: 2px solid var(--border);
+  background: var(--panel);
+  box-shadow: inset 2px 2px 0 var(--bevel-hi), inset -2px -2px 0 var(--bevel-lo), var(--shadow);
 }
 
 .archive-dialog h3 {
   margin: 0;
-  font-size: 13px;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  color: var(--muted);
+  font-size: 16px;
+  font-weight: 400;
+  letter-spacing: 0.04em;
+  color: var(--text);
+  text-shadow: var(--heading-shadow);
 }
 
 .archive-dialog label {

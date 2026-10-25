@@ -6,6 +6,7 @@
 
 #![forbid(unsafe_code)]
 
+use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -44,9 +45,7 @@ pub mod memory;
 /// Launchable band sizes the memory slider is drawn from.
 pub use memory::{MemoryAdvice, advice, advice_from_total, clamp_mb, system_memory_mb};
 
-/// Whether `pid` is a live process. Linux exposes this through `/proc`; on
-/// Windows the marker's age is the only cheap signal, so a leftover file stops
-/// blocking after a few hours.
+/// Whether `pid` is a live process.
 fn process_alive(pid: u32) -> bool {
     #[cfg(target_os = "linux")]
     {
@@ -54,8 +53,11 @@ fn process_alive(pid: u32) -> bool {
     }
     #[cfg(not(target_os = "linux"))]
     {
-        let _ = pid;
-        true
+        use sysinfo::{Pid, ProcessesToUpdate, System};
+        let pid = Pid::from_u32(pid);
+        let mut system = System::new();
+        system.refresh_processes(ProcessesToUpdate::Some(&[pid]), true);
+        system.process(pid).is_some()
     }
 }
 
@@ -73,6 +75,16 @@ pub const RUNNING_FILE: &str = ".running";
 
 /// Which Modrinth project a pack instance came from, so it can be updated.
 pub const PACK_SOURCE_FILE: &str = "modpack.source.json";
+
+/// Deletes a downloaded archive when the install finishes, including on error:
+/// CurseForge packs are hundreds of megabytes and used to stay in `root/tmp`.
+struct RemoveFileOnDrop(PathBuf);
+
+impl Drop for RemoveFileOnDrop {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
 
 /// FTB pack an instance was installed from, with the file list of that build.
 pub const FTB_FILE: &str = "ftb.json";
@@ -1377,6 +1389,7 @@ impl Launcher {
         let curseforge = self.curseforge(&http)?;
         let file = self.curseforge_pack_file(&curseforge, project_id, file_id)?;
         let archive = self.download_curseforge_pack(&http, &curseforge, &file, pack_progress)?;
+        let _archive = RemoveFileOnDrop(archive.clone());
         let manifest = tntl_curseforge::open_manifest(&archive)?;
         let game = manifest
             .game_version()
@@ -1700,6 +1713,7 @@ impl Launcher {
         let curseforge = self.curseforge(&http)?;
         let file = curseforge.file(source.project_id, file_id)?;
         let archive = self.download_curseforge_pack(&http, &curseforge, &file, pack_progress)?;
+        let _archive = RemoveFileOnDrop(archive.clone());
         let manifest = tntl_curseforge::open_manifest(&archive)?;
         let game = manifest
             .game_version()
@@ -1857,24 +1871,8 @@ impl Launcher {
             .ok()
             .and_then(|value| value.get("pid").and_then(serde_json::Value::as_u64))
             .and_then(|pid| u32::try_from(pid).ok())?;
-        #[cfg(target_os = "linux")]
-        {
-            if process_alive(pid) {
-                return Some(pid);
-            }
-        }
-        #[cfg(not(target_os = "linux"))]
-        {
-            // No cheap liveness check here: trust a recent marker, expire an
-            // old one so a crash cannot block the instance forever.
-            let fresh = fs::metadata(&path)
-                .and_then(|meta| meta.modified())
-                .ok()
-                .and_then(|time| time.elapsed().ok())
-                .is_some_and(|age| age < std::time::Duration::from_secs(6 * 3600));
-            if fresh {
-                return Some(pid);
-            }
+        if process_alive(pid) {
+            return Some(pid);
         }
         // The game (or the launcher) died without cleaning up.
         let _ = fs::remove_file(&path);
@@ -2080,6 +2078,7 @@ impl Launcher {
 
     /// Write the instance directory as a portable `.zip` archive.
     pub fn export_archive(&self, name: &str, output: &Path) -> Result<tntl_instance::archive::ArchiveReport> {
+        self.ensure_not_running(name)?;
         let dir = self.instance_dir(name)?;
         Ok(tntl_instance::archive::export(&dir, output)?)
     }
@@ -4697,6 +4696,10 @@ impl Launcher {
                 }
             })
             .collect();
+        let files = match kind {
+            ProjectKind::ResourcePack => order_resource_packs(files, &enabled),
+            _ => files,
+        };
         Ok(ContentListing {
             files,
             toggle_supported,
@@ -4964,6 +4967,7 @@ impl Launcher {
         pack_name: Option<&str>,
         pack_version: &str,
     ) -> Result<ExportReport> {
+        self.ensure_not_running(name)?;
         let dir = self.instance_dir(name)?;
         let instance = self.load_instance(name)?;
         let game_dir = instance.game_dir(&dir);
@@ -5069,7 +5073,14 @@ impl ModrinthContent {
         let prefix = format!("{}/", kind.dir());
         self.files
             .iter()
-            .filter(|(key, _)| key.starts_with(&prefix) && dir.join(&key[prefix.len()..]).is_file())
+            .filter(|(key, _)| key.starts_with(&prefix))
+            .filter(|(key, _)| {
+                let file = &key[prefix.len()..];
+                dir.join(file).is_file()
+                    || dir
+                        .join(format!("{file}{}", tntl_instance::mods::DISABLED_SUFFIX))
+                        .is_file()
+            })
             .map(|(_, project)| project.clone())
             .collect()
     }
@@ -5779,6 +5790,28 @@ fn content_files(dir: &Path) -> Vec<String> {
     files
 }
 
+/// Enabled resource packs in loading order with the most important one first:
+/// `options.txt` lists them bottom-to-top, but the UI shows the stack top-down.
+/// Disabled packs follow by name.
+fn order_resource_packs(files: Vec<ContentFile>, enabled: &[String]) -> Vec<ContentFile> {
+    let priority: HashMap<&str, usize> = enabled
+        .iter()
+        .rev()
+        .enumerate()
+        .map(|(index, name)| (name.as_str(), index))
+        .collect();
+    let mut files = files;
+    files.sort_by(
+        |left, right| match (priority.get(left.file.as_str()), priority.get(right.file.as_str())) {
+            (Some(left), Some(right)) => left.cmp(right),
+            (Some(_), None) => Ordering::Less,
+            (None, Some(_)) => Ordering::Greater,
+            (None, None) => left.file.cmp(&right.file),
+        },
+    );
+    files
+}
+
 /// File name without its extensions, comparable with a Modrinth slug.
 fn file_stem(file: &str) -> String {
     let name = file.strip_suffix(".disabled").unwrap_or(file);
@@ -6096,6 +6129,41 @@ mod tests {
         let two = vec![vec!["[1.1.20,1.2.0)".to_string()], vec![">=1.1.24".to_string()]];
         assert!(!ranges_match("1.1.21", &two));
         assert!(ranges_match("1.1.25a", &two));
+    }
+
+    #[test]
+    fn disabled_mod_files_stay_installed() {
+        let dir = std::env::temp_dir().join(format!("tntl-disabled-content-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let mut record = ModrinthContent::default();
+        record.record(ProjectKind::Mod, "gone.jar", "gone");
+        record.record(ProjectKind::Mod, "off.jar", "off");
+        fs::write(dir.join("off.jar.disabled"), b"jar").unwrap();
+        // A toggled-off mod still occupies the folder; offering it again in the
+        // browser would install a duplicate next to the disabled file.
+        assert_eq!(record.projects_present(ProjectKind::Mod, &dir), ["off"]);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn resource_pack_listing_puts_the_top_of_the_stack_first() {
+        let file = |name: &str| ContentFile {
+            enabled: false,
+            file: name.to_string(),
+            bytes: 0,
+            modified: 0,
+            description: None,
+            format: None,
+            min_format: None,
+            max_format: None,
+        };
+        let files = vec![file("a.zip"), file("b.zip"), file("c.zip"), file("d.zip")];
+        // options.txt is bottom-to-top, so `d` has the highest priority.
+        let enabled = ["vanilla".to_string(), "b.zip".to_string(), "d.zip".to_string()];
+        let sorted = order_resource_packs(files, &enabled);
+        let names: Vec<&str> = sorted.iter().map(|entry| entry.file.as_str()).collect();
+        assert_eq!(names, ["d.zip", "b.zip", "a.zip", "c.zip"]);
     }
 
     #[test]

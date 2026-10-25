@@ -77,12 +77,14 @@ async function apply(next: Promise<AccountView>, message?: string) {
 }
 
 async function chooseSkin() {
+  if (busy.value) return;
   const path = await api.pickFile(t("skin.chooseFile"), ["png"]);
   if (!path) return;
   await apply(api.setAccountSkin(current.value.id, path, current.value.skin_model), t("skin.uploaded"));
 }
 
 async function chooseDefault(key: string) {
+  if (busy.value) return;
   await apply(api.setDefaultSkin(current.value.id, key), t("skin.defaultApplied"));
 }
 
@@ -93,6 +95,7 @@ function onGalleryPreview(item: { nickname: string | null; skin: ArrayBuffer; sl
 }
 
 async function usePreview() {
+  if (busy.value) return;
   const item = preview.value;
   if (!item) return;
   // Wear exactly the texture that was previewed: re-resolving a nickname can
@@ -109,24 +112,28 @@ function clearPreview() {
 }
 
 async function chooseModel(model: "wide" | "slim") {
-  if (model === current.value.skin_model) return;
+  if (busy.value || model === current.value.skin_model) return;
   await apply(api.updateAccount(current.value.id, model, null));
 }
 
 async function toggleApply() {
+  if (busy.value) return;
   await apply(api.updateAccount(current.value.id, null, !current.value.apply_skin));
 }
 
 async function clearSkin() {
+  if (busy.value) return;
   if (!window.confirm(t("skin.clearConfirm", { name: current.value.name }))) return;
   await apply(api.clearAccountSkin(current.value.id), t("skin.cleared"));
 }
 
 async function refresh() {
+  if (busy.value) return;
   await apply(api.refreshAccount(current.value.id), t("skin.refreshed"));
 }
 
 async function chooseCape(id: string | null) {
+  if (busy.value) return;
   await apply(api.setAccountCape(current.value.id, id));
 }
 
@@ -218,10 +225,10 @@ onUnmounted(() => {
           <div class="skin-row">
             <span class="label">{{ t("skin.model") }}</span>
             <div class="segmented">
-              <button :class="{ active: current.skin_model === 'wide' }" @click="chooseModel('wide')">
+              <button :class="{ active: current.skin_model === 'wide' }" :disabled="busy" @click="chooseModel('wide')">
                 {{ t("skin.wide") }}
               </button>
-              <button :class="{ active: current.skin_model === 'slim' }" @click="chooseModel('slim')">
+              <button :class="{ active: current.skin_model === 'slim' }" :disabled="busy" @click="chooseModel('slim')">
                 {{ t("skin.slim") }}
               </button>
             </div>
@@ -233,7 +240,7 @@ onUnmounted(() => {
                 <span class="label">{{ t("skin.applyOffline") }}</span>
                 <p class="hint">{{ t("skin.applyOfflineHint") }}</p>
               </div>
-              <button class="toggle-btn" :class="{ on: current.apply_skin }" @click="toggleApply">
+              <button class="toggle-btn" :class="{ on: current.apply_skin }" :disabled="busy" @click="toggleApply">
                 {{ current.apply_skin ? t("editor.enabled") : t("editor.disabled") }}
               </button>
             </div>
@@ -242,7 +249,7 @@ onUnmounted(() => {
           <div v-if="current.microsoft" class="skin-row column">
             <span class="label">{{ t("skin.cape") }}</span>
             <div class="cape-list">
-              <button class="cape-chip" :class="{ active: !current.cape }" @click="chooseCape(null)">
+              <button class="cape-chip" :class="{ active: !current.cape }" :disabled="busy" @click="chooseCape(null)">
                 {{ t("skin.noCape") }}
               </button>
               <button
@@ -250,6 +257,7 @@ onUnmounted(() => {
                 :key="entry.id"
                 class="cape-chip"
                 :class="{ active: entry.active }"
+                :disabled="busy"
                 @click="chooseCape(entry.id)"
               >
                 {{ entry.alias || entry.id.slice(0, 8) }}
@@ -457,7 +465,7 @@ onUnmounted(() => {
   gap: 10px;
   padding: 8px;
   border-radius: 12px;
-  border: 1px solid rgba(92, 224, 140, 0.3);
+  border: 1px solid rgba(111, 220, 111, 0.3);
   background: var(--accent-soft);
 }
 
@@ -501,12 +509,12 @@ onUnmounted(() => {
 
 .toggle-btn.on {
   color: var(--accent);
-  border-color: rgba(92, 224, 140, 0.4);
-  background: rgba(92, 224, 140, 0.12);
+  border-color: rgba(111, 220, 111, 0.4);
+  background: rgba(111, 220, 111, 0.12);
 }
 
 .cape-chip.active {
-  border-color: rgba(92, 224, 140, 0.4);
+  border-color: rgba(111, 220, 111, 0.4);
   color: var(--accent);
   background: var(--accent-soft);
 }

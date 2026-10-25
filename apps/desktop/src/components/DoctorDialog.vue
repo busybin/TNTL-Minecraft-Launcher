@@ -182,8 +182,8 @@ header {
   height: 34px;
   border-radius: 10px;
   color: var(--accent);
-  background: rgba(92, 224, 140, 0.1);
-  border: 1px solid rgba(92, 224, 140, 0.2);
+  background: rgba(111, 220, 111, 0.1);
+  border: 1px solid rgba(111, 220, 111, 0.2);
 }
 
 .head-text { flex: 1; min-width: 0; }
@@ -251,7 +251,7 @@ footer .grow { flex: 1; }
   padding: 9px 11px;
   border-radius: 8px;
   background: rgba(255, 107, 107, 0.1);
-  color: #ffb4b1;
+  color: var(--danger);
   font-size: 12px;
 }
 </style>

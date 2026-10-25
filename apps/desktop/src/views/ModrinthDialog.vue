@@ -57,6 +57,7 @@ const versionsFor = ref<string | null>(null);
 const versions = ref<VersionChoice[]>([]);
 const versionsBusy = ref(false);
 const versionsError = ref<string | null>(null);
+let versionsRequest = 0;
 const status = ref<string | null>(null);
 const error = ref<string | null>(null);
 const {
@@ -235,19 +236,25 @@ async function install(hit: ModSearchHit) {
 
 async function toggleVersions(hit: ModSearchHit) {
   if (versionsFor.value === hit.project_id) {
+    versionsRequest += 1;
     versionsFor.value = null;
+    versionsBusy.value = false;
     return;
   }
+  const token = ++versionsRequest;
   versionsFor.value = hit.project_id;
   versions.value = [];
   versionsError.value = null;
   versionsBusy.value = true;
   try {
-    versions.value = await api.projectVersions(props.instance, kind.value, hit.project_id);
+    const list = await api.projectVersions(props.instance, kind.value, hit.project_id);
+    if (token !== versionsRequest) return;
+    versions.value = list;
   } catch (cause) {
+    if (token !== versionsRequest) return;
     versionsError.value = String(cause);
   } finally {
-    versionsBusy.value = false;
+    if (token === versionsRequest) versionsBusy.value = false;
   }
 }
 
@@ -493,8 +500,8 @@ header {
   height: 36px;
   border-radius: 10px;
   color: var(--accent);
-  background: rgba(92, 224, 140, 0.12);
-  border: 1px solid rgba(92, 224, 140, 0.24);
+  background: rgba(111, 220, 111, 0.12);
+  border: 1px solid rgba(111, 220, 111, 0.24);
 }
 
 .head-text {
@@ -531,8 +538,8 @@ header .icon {
 }
 
 .sources button.active {
-  border-color: rgba(92, 224, 140, 0.5);
-  background: rgba(92, 224, 140, 0.12);
+  border-color: rgba(111, 220, 111, 0.5);
+  background: rgba(111, 220, 111, 0.12);
   color: var(--text);
 }
 
@@ -561,8 +568,8 @@ header .icon {
 
 .kinds button.active {
   color: var(--text);
-  background: rgba(92, 224, 140, 0.12);
-  border-color: rgba(92, 224, 140, 0.35);
+  background: rgba(111, 220, 111, 0.12);
+  border-color: rgba(111, 220, 111, 0.35);
 }
 
 .search {

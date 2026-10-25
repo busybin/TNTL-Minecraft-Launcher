@@ -70,7 +70,7 @@ const bandStyle = computed(() => {
   const g1 = (bands.value.green_max_mb / limit.value) * 100;
   const w = (bands.value.warn_max_mb / limit.value) * 100;
   return {
-    background: `linear-gradient(to right, var(--danger) 0%, var(--danger) ${g0}%, #5ce08c ${g0}%, #5ce08c ${g1}%, var(--warning) ${g1}%, var(--warning) ${w}%, var(--danger) ${w}%, var(--danger) 100%)`,
+    background: `linear-gradient(to right, var(--danger) 0%, var(--danger) ${g0}%, #6fdc6f ${g0}%, #6fdc6f ${g1}%, var(--warning) ${g1}%, var(--warning) ${w}%, var(--danger) ${w}%, var(--danger) 100%)`,
   };
 });
 
@@ -315,7 +315,7 @@ function onKey(which: "min" | "max", event: KeyboardEvent): void {
 }
 
 .thumb:focus-visible {
-  box-shadow: 0 0 0 3px rgba(92, 224, 140, 0.35);
+  box-shadow: 0 0 0 3px rgba(111, 220, 111, 0.35);
 }
 
 .memory-foot {
@@ -344,7 +344,7 @@ function onKey(which: "min" | "max", event: KeyboardEvent): void {
 }
 
 .zone-text.danger {
-  color: #ff8f88;
+  color: var(--danger);
 }
 
 .memory-hint {

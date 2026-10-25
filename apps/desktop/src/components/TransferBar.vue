@@ -69,9 +69,9 @@ const speedText = computed(() => formatSpeed(props.speed));
   flex-direction: column;
   gap: 7px;
   padding: 12px;
-  border-radius: 12px;
-  border: 1px solid var(--border);
-  background: var(--field-soft);
+  border: 2px solid var(--border);
+  background: var(--panel);
+  box-shadow: inset 2px 2px 0 var(--bevel-hi), inset -2px -2px 0 var(--bevel-lo);
 }
 .progress-head {
   display: flex;
@@ -86,11 +86,10 @@ const speedText = computed(() => formatSpeed(props.speed));
   white-space: nowrap;
 }
 .cancel {
-  border: 1px solid var(--border);
-  background: transparent;
+  border: 2px solid var(--border);
+  background: var(--panel-2);
   color: var(--muted);
   font-size: 11px;
-  border-radius: 6px;
   padding: 1px 7px;
   cursor: pointer;
 }
@@ -99,17 +98,18 @@ const speedText = computed(() => formatSpeed(props.speed));
   border-color: var(--accent);
 }
 .bar {
-  height: 6px;
-  border-radius: 999px;
-  background: var(--surface-5);
+  height: 14px;
+  padding: 2px;
+  background: var(--slot-inset);
+  border: 2px solid var(--border);
+  box-shadow: inset 2px 2px 0 rgba(0, 0, 0, 0.55);
   overflow: hidden;
 }
 .fill {
   height: 100%;
-  border-radius: 999px;
-  background: linear-gradient(90deg, var(--teal), var(--accent));
-  box-shadow: 0 0 12px var(--accent-soft);
-  transition: width 0.15s linear;
+  background: var(--accent);
+  box-shadow: inset 0 2px 0 rgba(255, 255, 255, 0.4), inset 0 -2px 0 rgba(0, 0, 0, 0.35);
+  transition: width 0.15s steps(4, end);
 }
 .fill.pulse {
   width: 35%;

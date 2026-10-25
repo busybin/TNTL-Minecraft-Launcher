@@ -111,16 +111,17 @@ pub fn move_resource_pack(game_dir: &Path, file: &str, up: bool) -> Result<(), C
     let Some(index) = packs.iter().position(|entry| entry == &wanted) else {
         return Err(ContentError::NotEnabled(file.to_string()));
     };
-    // `vanilla` is the base layer and must stay first.
+    // `vanilla` is the base layer and must stay first in `options.txt`. Later
+    // entries are stacked on top, so "up" means towards the end of the array.
     let first = if packs.first().is_some_and(|entry| entry == "vanilla") {
         1
     } else {
         0
     };
     let target = if up {
-        index.checked_sub(1).filter(|target| *target >= first)
-    } else {
         (index + 1 < packs.len()).then_some(index + 1)
+    } else {
+        index.checked_sub(1).filter(|target| *target >= first)
     };
     let Some(target) = target else {
         return Ok(());
@@ -801,26 +802,38 @@ mod tests {
         )
         .unwrap();
 
-        move_resource_pack(&dir, "c.zip", true).unwrap();
+        // "up" raises priority: the entry moves towards the end of options.txt.
+        move_resource_pack(&dir, "a.zip", true).unwrap();
         assert_eq!(
             enabled_resource_packs(&dir).unwrap(),
-            ["vanilla", "a.zip", "c.zip", "b.zip"]
+            ["vanilla", "b.zip", "a.zip", "c.zip"]
         );
-        move_resource_pack(&dir, "c.zip", true).unwrap();
+        move_resource_pack(&dir, "a.zip", true).unwrap();
         assert_eq!(
             enabled_resource_packs(&dir).unwrap(),
-            ["vanilla", "c.zip", "a.zip", "b.zip"]
+            ["vanilla", "b.zip", "c.zip", "a.zip"]
         );
-        // Vanilla is the base layer: nothing moves above it.
-        move_resource_pack(&dir, "c.zip", true).unwrap();
+        // Already on top: nothing to do.
+        move_resource_pack(&dir, "a.zip", true).unwrap();
         assert_eq!(
             enabled_resource_packs(&dir).unwrap(),
-            ["vanilla", "c.zip", "a.zip", "b.zip"]
+            ["vanilla", "b.zip", "c.zip", "a.zip"]
         );
-        move_resource_pack(&dir, "c.zip", false).unwrap();
+        move_resource_pack(&dir, "a.zip", false).unwrap();
         assert_eq!(
             enabled_resource_packs(&dir).unwrap(),
-            ["vanilla", "a.zip", "c.zip", "b.zip"]
+            ["vanilla", "b.zip", "a.zip", "c.zip"]
+        );
+        // Vanilla is the base layer: nothing moves below it.
+        move_resource_pack(&dir, "b.zip", false).unwrap();
+        assert_eq!(
+            enabled_resource_packs(&dir).unwrap(),
+            ["vanilla", "b.zip", "a.zip", "c.zip"]
+        );
+        move_resource_pack(&dir, "b.zip", true).unwrap();
+        assert_eq!(
+            enabled_resource_packs(&dir).unwrap(),
+            ["vanilla", "a.zip", "b.zip", "c.zip"]
         );
 
         assert!(move_resource_pack(&dir, "missing.zip", true).is_err());

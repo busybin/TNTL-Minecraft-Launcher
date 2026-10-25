@@ -529,26 +529,6 @@ watch(installing, (now, before) => {
           <Icon name="download" :size="16" />
           {{ installing ? t("install.installing") : t("install.install") }}
         </button>
-
-        <div v-if="installing || progress" class="progress-block">
-          <div class="progress-head">
-            <span>{{ stageLabel }}</span>
-            <button v-if="installing" class="cancel" type="button" @click="cancelInstall">
-              {{ t("action.cancel") }}
-            </button>
-            <span class="mono">
-              {{ stage ? `${stage.done}/${stage.total}` : "" }}
-            </span>
-          </div>
-          <div class="bar"><div class="fill" :style="{ width: `${progress}%` }" /></div>
-          <div class="progress-foot mono">
-            <span>{{ stage ? formatBytes(stage.bytes) : "0 B" }}</span>
-            <span v-if="speed" class="speed">{{ formatSpeed(speed) }}</span>
-            <span>{{ Math.round(progress) }}%</span>
-          </div>
-        </div>
-
-        <p v-if="installError" class="error">{{ installError }}</p>
       </template>
 
       <div v-else class="placeholder">
@@ -557,6 +537,27 @@ watch(installing, (now, before) => {
         <small>{{ t("install.noMirrors") }}</small>
       </div>
 
+      <!-- The install runs in the backend; keep its progress visible after the
+           page remounts with no version selected. -->
+      <div v-if="installing || progress" class="progress-block">
+        <div class="progress-head">
+          <span>{{ stageLabel }}</span>
+          <button v-if="installing" class="cancel" type="button" @click="cancelInstall">
+            {{ t("action.cancel") }}
+          </button>
+          <span class="mono">
+            {{ stage ? `${stage.done}/${stage.total}` : "" }}
+          </span>
+        </div>
+        <div class="bar"><div class="fill" :style="{ width: `${progress}%` }" /></div>
+        <div class="progress-foot mono">
+          <span>{{ stage ? formatBytes(stage.bytes) : "0 B" }}</span>
+          <span v-if="speed" class="speed">{{ formatSpeed(speed) }}</span>
+          <span>{{ Math.round(progress) }}%</span>
+        </div>
+      </div>
+
+      <p v-if="installError" class="error">{{ installError }}</p>
       <p v-if="result" class="ok banner"><Icon name="check" :size="14" />{{ result }}</p>
     </aside>
 
@@ -627,7 +628,7 @@ watch(installing, (now, before) => {
 }
 
 .search:focus-within {
-  border-color: rgba(92, 224, 140, 0.55);
+  border-color: rgba(111, 220, 111, 0.55);
 }
 
 .search input {
@@ -665,9 +666,9 @@ watch(installing, (now, before) => {
 }
 
 .segmented button.active {
-  background: rgba(92, 224, 140, 0.14);
+  background: rgba(111, 220, 111, 0.14);
   color: var(--text);
-  box-shadow: inset 0 0 0 1px rgba(92, 224, 140, 0.22);
+  box-shadow: inset 0 0 0 1px rgba(111, 220, 111, 0.22);
 }
 
 .count {
@@ -804,7 +805,7 @@ watch(installing, (now, before) => {
 }
 
 .row.selected {
-  background: linear-gradient(90deg, rgba(92, 224, 140, 0.14), rgba(92, 224, 140, 0.03));
+  background: linear-gradient(90deg, rgba(111, 220, 111, 0.14), rgba(111, 220, 111, 0.03));
   box-shadow: inset 2px 0 0 var(--accent);
 }
 
@@ -836,7 +837,7 @@ watch(installing, (now, before) => {
   text-transform: uppercase;
   padding: 4px 8px;
   border-radius: 999px;
-  border: 1px solid rgba(92, 224, 140, 0.26);
+  border: 1px solid rgba(111, 220, 111, 0.26);
   color: var(--accent);
   background: var(--accent-soft);
   justify-self: start;
@@ -924,7 +925,7 @@ watch(installing, (now, before) => {
   position: absolute;
   inset: 0 0 auto;
   height: 150px;
-  background: radial-gradient(120% 100% at 15% 0%, rgba(92, 224, 140, 0.16), transparent 72%);
+  background: radial-gradient(120% 100% at 15% 0%, rgba(111, 220, 111, 0.16), transparent 72%);
   pointer-events: none;
 }
 
@@ -1007,7 +1008,7 @@ watch(installing, (now, before) => {
 }
 
 .switch input:checked + .track {
-  background: rgba(92, 224, 140, 0.85);
+  background: rgba(111, 220, 111, 0.85);
 }
 
 .switch input:checked + .track .knob {
@@ -1113,7 +1114,7 @@ watch(installing, (now, before) => {
   height: 100%;
   border-radius: 999px;
   background: linear-gradient(90deg, var(--teal), var(--accent));
-  box-shadow: 0 0 14px rgba(92, 224, 140, 0.5);
+  box-shadow: 0 0 14px rgba(111, 220, 111, 0.5);
   transition: width 160ms ease;
 }
 
@@ -1158,8 +1159,8 @@ watch(installing, (now, before) => {
   height: 72px;
   border-radius: 20px;
   color: var(--accent);
-  background: rgba(92, 224, 140, 0.08);
-  border: 1px solid rgba(92, 224, 140, 0.18);
+  background: rgba(111, 220, 111, 0.08);
+  border: 1px solid rgba(111, 220, 111, 0.18);
 }
 
 .placeholder p {
@@ -1179,7 +1180,7 @@ watch(installing, (now, before) => {
   align-items: flex-start;
   gap: 8px;
   background: var(--ok-banner-bg);
-  border: 1px solid rgba(92, 224, 140, 0.28);
+  border: 1px solid rgba(111, 220, 111, 0.28);
   color: var(--ok-banner-text);
   border-radius: 12px;
   padding: 10px 12px;

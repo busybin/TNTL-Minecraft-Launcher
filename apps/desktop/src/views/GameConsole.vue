@@ -20,8 +20,13 @@ defineEmits<{ close: []; stop: [] }>();
 const analysis = ref<LogAnalysis | null>(null);
 let timer: number | undefined;
 let request = 0;
+let lastAnalyze = 0;
+/** A new line arrived that has not been analysed yet. */
+let pending = false;
 
 async function analyze() {
+  pending = false;
+  lastAnalyze = Date.now();
   const id = ++request;
   try {
     const result = await api.analyzeLog(props.lines.join("\n"));
@@ -31,12 +36,19 @@ async function analyze() {
   }
 }
 
+// The old debounce restarted its 700 ms timer on every line, so a game that
+// kept logging never reached the analysis at all. Throttle instead: run at
+// most once per interval, and still once after the burst ends.
+const ANALYZE_EVERY = 1500;
+
 function schedule() {
+  pending = true;
+  const wait = Math.max(0, ANALYZE_EVERY - (Date.now() - lastAnalyze));
   if (timer) window.clearTimeout(timer);
   timer = window.setTimeout(() => {
     timer = undefined;
-    void analyze();
-  }, 700);
+    if (pending) void analyze();
+  }, wait);
 }
 
 watch(() => props.lines, schedule);
@@ -213,8 +225,8 @@ header {
   height: 34px;
   border-radius: 10px;
   color: var(--accent);
-  background: rgba(92, 224, 140, 0.1);
-  border: 1px solid rgba(92, 224, 140, 0.2);
+  background: rgba(111, 220, 111, 0.1);
+  border: 1px solid rgba(111, 220, 111, 0.2);
 }
 
 header strong {
@@ -249,7 +261,7 @@ header strong {
   padding: 14px 18px;
   font-size: 11.5px;
   line-height: 1.62;
-  background: #080b0f;
+  background: var(--console-bg);
 }
 
 .line {
@@ -311,7 +323,7 @@ footer {
 
 .crash {
   width: 100%;
-  color: #ffb4b1;
+  color: var(--danger);
   font-size: 12px;
   line-height: 1.55;
 }

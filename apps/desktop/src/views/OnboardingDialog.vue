@@ -179,7 +179,7 @@ h2 {
 .segmented button.active {
   color: var(--text);
   background: var(--accent-soft);
-  border-color: rgba(92, 224, 140, 0.35);
+  border-color: rgba(111, 220, 111, 0.35);
 }
 
 .actions {

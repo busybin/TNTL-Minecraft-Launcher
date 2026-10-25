@@ -238,6 +238,7 @@ const pt: Record<string, string> = {
   "editor.sortName": "Nome",
   "editor.sortSize": "Maiores primeiro",
   "editor.sortModified": "Modificados recentemente",
+  "editor.sortManual": "Ordem personalizada",
   "editor.enabledCount": "{enabled}/{total} ativados",
   "editor.integrity": "Integridade",
   "editor.repair": "Verificar e reparar",

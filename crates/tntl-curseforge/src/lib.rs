@@ -323,6 +323,42 @@ impl<'a> CurseForge<'a> {
         limit: u32,
         offset: u32,
     ) -> Result<SearchPage, CurseForgeError> {
+        let mut page = self.search_page(query, filter, kind, index, limit, offset)?;
+        // NeoForge 1.20.1 accepts Forge mods, but CurseForge only takes one
+        // loader per request, so ask for each accepted loader as well.
+        if kind != ProjectKind::Mod || filter.accept.is_empty() {
+            return Ok(page);
+        }
+        let mut seen: HashSet<String> = page.hits.iter().map(|hit| hit.project_id.clone()).collect();
+        for loader in &filter.accept {
+            let mut alternate = filter.clone();
+            alternate.loader = loader.clone();
+            alternate.accept.clear();
+            let Ok(more) = self.search_page(query, &alternate, kind, index, limit, offset) else {
+                continue;
+            };
+            page.total_hits = page.total_hits.max(more.total_hits);
+            for hit in more.hits {
+                if page.hits.len() >= limit as usize {
+                    break;
+                }
+                if seen.insert(hit.project_id.clone()) {
+                    page.hits.push(hit);
+                }
+            }
+        }
+        Ok(page)
+    }
+
+    fn search_page(
+        &self,
+        query: &str,
+        filter: &Filter,
+        kind: ProjectKind,
+        index: SearchIndex,
+        limit: u32,
+        offset: u32,
+    ) -> Result<SearchPage, CurseForgeError> {
         let url = search_url(query, filter, kind, index, limit, offset);
         let page: Paged<Mod> = self.get_json(&url)?;
         Ok(SearchPage {
@@ -360,6 +396,26 @@ impl<'a> CurseForge<'a> {
 
     /// Files of a project that match the filter, newest first.
     pub fn files(&self, project: u64, filter: &Filter) -> Result<Vec<File>, CurseForgeError> {
+        let mut files = self.files_for_loader(project, filter)?;
+        // NeoForge 1.20.1 runs Forge builds, but the API filters by one loader.
+        for loader in &filter.accept {
+            let mut alternate = filter.clone();
+            alternate.loader = loader.clone();
+            alternate.accept.clear();
+            let Ok(more) = self.files_for_loader(project, &alternate) else {
+                continue;
+            };
+            for file in more {
+                if files.iter().all(|known| known.id != file.id) {
+                    files.push(file);
+                }
+            }
+        }
+        files.sort_by(|left, right| right.file_date.cmp(&left.file_date));
+        Ok(files)
+    }
+
+    fn files_for_loader(&self, project: u64, filter: &Filter) -> Result<Vec<File>, CurseForgeError> {
         // The endpoint caps pageSize at 50; walk the pages so an older release
         // is still found behind a wall of betas. The page cap only guards
         // against a server that never reaches its own total.

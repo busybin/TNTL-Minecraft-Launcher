@@ -150,8 +150,8 @@ header {
   height: 36px;
   border-radius: 10px;
   color: var(--accent);
-  background: rgba(92, 224, 140, 0.12);
-  border: 1px solid rgba(92, 224, 140, 0.24);
+  background: rgba(111, 220, 111, 0.12);
+  border: 1px solid rgba(111, 220, 111, 0.24);
 }
 
 .head-text h2 {

@@ -238,6 +238,7 @@ const ru: Record<string, string> = {
   "editor.sortName": "По имени",
   "editor.sortSize": "Сначала крупные",
   "editor.sortModified": "Недавно изменённые",
+  "editor.sortManual": "Свой порядок",
   "editor.enabledCount": "включено {enabled}/{total}",
   "editor.integrity": "Целостность",
   "editor.repair": "Проверить и исправить",

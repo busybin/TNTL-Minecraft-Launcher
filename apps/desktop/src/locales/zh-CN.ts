@@ -238,6 +238,7 @@ const zh: Record<string, string> = {
   "editor.sortName": "按名称",
   "editor.sortSize": "从大到小",
   "editor.sortModified": "最近修改",
+  "editor.sortManual": "自定义顺序",
   "editor.enabledCount": "{enabled}/{total} 已启用",
   "editor.integrity": "完整性",
   "editor.repair": "检查并修复",

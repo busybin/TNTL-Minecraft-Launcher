@@ -269,7 +269,7 @@ watch(tab, async (next) => {
 }
 
 .tabs > button span.hot {
-  color: #ffb4b1;
+  color: var(--danger);
   background: rgba(255, 107, 107, 0.14);
 }
 
@@ -345,8 +345,8 @@ watch(tab, async (next) => {
   border-color: var(--border-strong);
 }
 
-.levels button.warn.on { color: #ffd27a; }
-.levels button.err.on { color: #ff9a9a; }
+.levels button.warn.on { color: var(--warning); }
+.levels button.err.on { color: var(--danger); }
 .levels button.debug.on { color: var(--muted); }
 
 .shown {
@@ -360,7 +360,7 @@ watch(tab, async (next) => {
   flex: 1;
   min-height: 0;
   overflow: auto;
-  background: #080b0f;
+  background: var(--console-bg);
   padding: 10px 14px 16px;
   font-size: 11.5px;
   line-height: 1.6;
@@ -428,8 +428,8 @@ watch(tab, async (next) => {
 .row.debug { color: #6b7682; }
 
 .row.hit {
-  background: rgba(92, 224, 140, 0.16);
-  outline: 1px solid rgba(92, 224, 140, 0.35);
+  background: rgba(111, 220, 111, 0.16);
+  outline: 1px solid rgba(111, 220, 111, 0.35);
 }
 
 .small {

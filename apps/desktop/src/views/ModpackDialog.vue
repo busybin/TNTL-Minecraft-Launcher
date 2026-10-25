@@ -68,7 +68,9 @@ const curseChoice = ref<Record<number, number>>({});
 function curseFile(pack: CursePack): number | null {
   const chosen = curseChoice.value[pack.project_id];
   if (chosen && pack.files.some((file) => file.file_id === chosen)) return chosen;
-  return pack.files.length ? pack.files[pack.files.length - 1].file_id : null;
+  // The backend sorts files newest first; install the newest build unless the
+  // user picked another one instead of silently falling back to the oldest.
+  return pack.files.length ? pack.files[0].file_id : null;
 }
 
 function curseLabel(file: CursePack["files"][number]): string {
@@ -468,7 +470,7 @@ onUnmounted(() => {
                 :disabled="installing"
                 @change="curseChoice[pack.project_id] = Number(($event.target as HTMLSelectElement).value)"
               >
-                <option v-for="file in [...pack.files].reverse()" :key="file.file_id" :value="file.file_id">
+                <option v-for="file in pack.files" :key="file.file_id" :value="file.file_id">
                   {{ curseLabel(file) }}
                 </option>
               </select>
@@ -631,8 +633,8 @@ header {
   height: 36px;
   border-radius: 10px;
   color: var(--accent);
-  background: rgba(92, 224, 140, 0.12);
-  border: 1px solid rgba(92, 224, 140, 0.24);
+  background: rgba(111, 220, 111, 0.12);
+  border: 1px solid rgba(111, 220, 111, 0.24);
 }
 
 .head-text h2 {
@@ -873,7 +875,7 @@ header .icon {
   height: 100%;
   border-radius: 999px;
   background: linear-gradient(90deg, var(--teal), var(--accent));
-  box-shadow: 0 0 14px rgba(92, 224, 140, 0.5);
+  box-shadow: 0 0 14px rgba(111, 220, 111, 0.5);
   transition: width 160ms ease;
 }
 

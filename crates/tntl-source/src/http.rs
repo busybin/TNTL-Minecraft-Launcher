@@ -393,11 +393,11 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         let request = DownloadRequest::new("http://127.0.0.1:9/nothing", dir.join("x"));
-        crate::cancel::begin();
+        let _first = crate::cancel::begin();
         crate::cancel::request();
         let error = Http::new().unwrap().download(&request, &mut |_| {}).unwrap_err();
         assert!(matches!(error, SourceError::Cancelled));
-        crate::cancel::begin();
+        let _second = crate::cancel::begin();
         assert!(!crate::cancel::is_cancelled());
 
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -415,15 +415,25 @@ mod tests {
             }
         });
         let request = DownloadRequest::new(format!("http://{addr}/slow"), dir.join("slow.bin"));
-        crate::cancel::begin();
+        let _third = crate::cancel::begin();
         let worker = std::thread::spawn(move || Http::new().unwrap().download(&request, &mut |_| {}).map(|_| ()));
         std::thread::sleep(Duration::from_millis(200));
         crate::cancel::request();
         let result = worker.join().unwrap();
         assert!(matches!(result, Err(SourceError::Cancelled)), "{result:?}");
-        crate::cancel::begin();
+        let _fourth = crate::cancel::begin();
         assert!(!dir.join("slow.bin").exists());
         let _ = fs::remove_dir_all(&dir);
         server.join().ok();
+
+        // A cancel left over from a finished install must not turn a later
+        // search or skin download into "cancelled".
+        drop(_first);
+        drop(_second);
+        drop(_third);
+        drop(_fourth);
+        crate::cancel::request();
+        assert!(crate::cancel::check().is_ok());
+        let _clean = crate::cancel::begin();
     }
 }

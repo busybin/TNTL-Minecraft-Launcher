@@ -128,12 +128,29 @@ function changeFilter(value: GalleryFilter) {
 function pick(tile: Tile) {
   selected.value = tile.id;
   found.value = null;
-  emit("preview", {
-    nickname: null,
-    skin: tile.bytes,
-    slim: tile.slim ?? model.value === "slim",
-    source: "MineSkin",
-  });
+  const slim = tile.slim ?? model.value === "slim";
+  model.value = slim ? "slim" : "wide";
+  emit("preview", { nickname: null, skin: tile.bytes, slim, source: "MineSkin" });
+}
+
+/** The model buttons used to repaint themselves while the editor kept the
+ *  model captured by the last preview, so Apply wore the old one. */
+function changeModel(next: "wide" | "slim") {
+  model.value = next;
+  const slim = next === "slim";
+  if (selected.value !== null) {
+    const tile = tiles.value.find((entry) => entry.id === selected.value);
+    if (tile) {
+      emit("preview", { nickname: null, skin: tile.bytes, slim, source: "MineSkin" });
+    }
+  } else if (found.value) {
+    emit("preview", {
+      nickname: found.value.nickname,
+      skin: found.value.bytes,
+      slim,
+      source: found.value.source,
+    });
+  }
 }
 
 onMounted(() => void load(null, 0));
@@ -210,8 +227,8 @@ onMounted(() => void load(null, 0));
 
     <div class="gallery-foot">
       <div class="segmented">
-        <button :class="{ active: model === 'wide' }" @click="model = 'wide'">{{ t("skin.wide") }}</button>
-        <button :class="{ active: model === 'slim' }" @click="model = 'slim'">{{ t("skin.slim") }}</button>
+        <button :class="{ active: model === 'wide' }" @click="changeModel('wide')">{{ t("skin.wide") }}</button>
+        <button :class="{ active: model === 'slim' }" @click="changeModel('slim')">{{ t("skin.slim") }}</button>
       </div>
       <span class="hint">{{ t("skin.galleryHint") }}</span>
     </div>
@@ -249,7 +266,7 @@ onMounted(() => void load(null, 0));
   gap: 10px;
   padding: 8px;
   border-radius: 12px;
-  border: 1px solid rgba(92, 224, 140, 0.3);
+  border: 1px solid rgba(111, 220, 111, 0.3);
   background: var(--accent-soft);
 }
 
