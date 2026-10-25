@@ -2,6 +2,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod cancel;
 pub mod endpoints;
 mod http;
 pub mod install;

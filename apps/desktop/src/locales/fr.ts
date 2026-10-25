@@ -183,6 +183,7 @@ const fr: Record<string, string> = {
   "install.downloadAssetsHint": "Sons et langues, environ 700 Mo",
   "install.install": "Installer",
   "install.installing": "Installation…",
+  "install.cancelled": "Téléchargement annulé.",
   "install.stage.manifest": "Lecture du manifeste de version",
   "install.stage.metadata": "Téléchargement des métadonnées de version",
   "install.stage.libraries": "Téléchargement des bibliothèques et du jar client",

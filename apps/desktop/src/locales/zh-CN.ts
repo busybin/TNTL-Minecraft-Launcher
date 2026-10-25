@@ -183,6 +183,7 @@ const zh: Record<string, string> = {
   "install.downloadAssetsHint": "音效与语言，约 700 MB",
   "install.install": "安装",
   "install.installing": "安装中…",
+  "install.cancelled": "已取消下载。",
   "install.stage.manifest": "读取版本清单",
   "install.stage.metadata": "下载版本元数据",
   "install.stage.libraries": "下载库文件与客户端",

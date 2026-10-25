@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed } from "vue";
 import { formatBytes, formatSpeed } from "../api";
+import { t } from "../i18n";
 
 const props = withDefaults(
   defineProps<{
@@ -12,9 +13,13 @@ const props = withDefaults(
     filesTotal?: number | null;
     detail?: string;
     indeterminate?: boolean;
+    /// Show the cancel button while the transfer can still be stopped.
+    busy?: boolean;
   }>(),
-  { done: 0, total: null, speed: 0, filesDone: null, filesTotal: null, detail: "" },
+  { done: 0, total: null, speed: 0, filesDone: null, filesTotal: null, detail: "", busy: false },
 );
+
+const emit = defineEmits<{ cancel: [] }>();
 
 const percent = computed(() => {
   if (props.total && props.total > 0) return Math.min(100, (props.done / props.total) * 100);
@@ -43,6 +48,9 @@ const speedText = computed(() => formatSpeed(props.speed));
     <div class="progress-head">
       <span>{{ label }}</span>
       <span v-if="!pulse" class="mono">{{ Math.round(percent) }}%</span>
+      <button v-if="busy" class="cancel" type="button" @click="emit('cancel')">
+        {{ t("action.cancel") }}
+      </button>
     </div>
     <div class="bar">
       <div class="fill" :class="{ pulse }" :style="pulse ? undefined : { width: `${percent}%` }" />
@@ -76,6 +84,19 @@ const speedText = computed(() => formatSpeed(props.speed));
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.cancel {
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--muted);
+  font-size: 11px;
+  border-radius: 6px;
+  padding: 1px 7px;
+  cursor: pointer;
+}
+.cancel:hover {
+  color: var(--text);
+  border-color: var(--accent);
 }
 .bar {
   height: 6px;

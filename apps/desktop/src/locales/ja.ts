@@ -183,6 +183,7 @@ const ja: Record<string, string> = {
   "install.downloadAssetsHint": "サウンドと言語データ、約 700 MB",
   "install.install": "インストール",
   "install.installing": "インストール中…",
+  "install.cancelled": "ダウンロードをキャンセルしました。",
   "install.stage.manifest": "バージョンマニフェストを読み込み中",
   "install.stage.metadata": "バージョンメタデータをダウンロード中",
   "install.stage.libraries": "ライブラリとクライアント jar をダウンロード中",

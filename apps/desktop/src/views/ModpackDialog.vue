@@ -222,6 +222,10 @@ const activeBytes = computed(() => activeTransfer.value.bytes.value);
 const activeTotal = computed(() => activeTransfer.value.total.value);
 const activeSpeed = computed(() => activeTransfer.value.speed.value);
 
+function cancelDownload() {
+  void api.cancelDownload().catch(() => {});
+}
+
 const progressDetail = computed(() => {
   if (phase.value === "extract") return packFile.value ?? "";
   if (phase.value === "pack") {
@@ -528,6 +532,8 @@ onUnmounted(() => {
           :speed="activeSpeed"
           :detail="progressDetail"
           :indeterminate="phase === 'extract'"
+          :busy="installing"
+          @cancel="cancelDownload"
         />
       </div>
 
@@ -572,6 +578,8 @@ onUnmounted(() => {
           :speed="activeSpeed"
           :detail="progressDetail"
           :indeterminate="phase === 'extract'"
+          :busy="installing"
+          @cancel="cancelDownload"
         />
       </div>
 

@@ -255,6 +255,10 @@ function pick(version: VersionView) {
   progress.value = 0;
 }
 
+function cancelInstall() {
+  void api.cancelDownload().catch(() => {});
+}
+
 async function start() {
   if (!selected.value) return;
   if (loaderKind.value !== "vanilla" && !loaderVersion.value) {
@@ -275,7 +279,8 @@ async function start() {
     );
   } catch (cause) {
     const message = String(cause);
-    if (!maybePromptJava(message, () => void start())) installError.value = message;
+    if (message.toLowerCase().includes("cancelled")) installError.value = t("install.cancelled");
+    else if (!maybePromptJava(message, () => void start())) installError.value = message;
     installing.value = false;
   }
 }
@@ -528,6 +533,9 @@ watch(installing, (now, before) => {
         <div v-if="installing || progress" class="progress-block">
           <div class="progress-head">
             <span>{{ stageLabel }}</span>
+            <button v-if="installing" class="cancel" type="button" @click="cancelInstall">
+              {{ t("action.cancel") }}
+            </button>
             <span class="mono">
               {{ stage ? `${stage.done}/${stage.total}` : "" }}
             </span>
@@ -1109,6 +1117,19 @@ watch(installing, (now, before) => {
   transition: width 160ms ease;
 }
 
+.cancel {
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--muted);
+  font-size: 11px;
+  border-radius: 6px;
+  padding: 1px 7px;
+  cursor: pointer;
+}
+.cancel:hover {
+  color: var(--text);
+  border-color: var(--accent);
+}
 .progress-foot {
   display: flex;
   justify-content: space-between;

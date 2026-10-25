@@ -260,6 +260,7 @@ async fn install_loader(
     loader: String,
     version: Option<String>,
 ) -> Result<tntl_app::LoaderStatus, String> {
+    tntl_source::cancel::begin();
     ensure_stopped(&state, &name)?;
     let launcher = state_launcher(&state);
     let kind = tntl_source::LoaderKind::from_key(&loader).ok_or_else(|| format!("unknown loader {loader}"))?;
@@ -302,6 +303,7 @@ async fn install_version(
     loader: Option<String>,
     loader_version: Option<String>,
 ) -> Result<(), String> {
+    tntl_source::cancel::begin();
     let launcher = state_launcher(&state);
     let mut request = tntl_app::InstallRequest::new(&version);
     request.assets = assets;
@@ -378,12 +380,19 @@ struct RepairDone {
     pack: Option<String>,
 }
 
+/// Stop a running download. The install command then fails with "cancelled".
+#[tauri::command]
+fn cancel_download() {
+    tntl_source::cancel::request();
+}
+
 #[tauri::command]
 async fn repair_instance(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
     name: String,
 ) -> Result<RepairDone, String> {
+    tntl_source::cancel::begin();
     ensure_stopped(&state, &name)?;
     let launcher = state_launcher(&state);
     tauri::async_runtime::spawn_blocking(move || {
@@ -419,6 +428,7 @@ async fn install_modpack(
     path: String,
     instance_name: Option<String>,
 ) -> Result<tntl_app::ModpackReport, String> {
+    tntl_source::cancel::begin();
     let launcher = state_launcher(&state);
     tauri::async_runtime::spawn_blocking(move || {
         launcher
@@ -452,6 +462,7 @@ async fn install_java(
     state: State<'_, AppState>,
     component: String,
 ) -> Result<tntl_app::InstalledRuntime, String> {
+    tntl_source::cancel::begin();
     let launcher = state_launcher(&state);
     tauri::async_runtime::spawn_blocking(move || {
         launcher
@@ -659,6 +670,7 @@ async fn install_mods(
     instance: String,
     projects: Vec<String>,
 ) -> Result<Vec<InstalledMod>, String> {
+    tntl_source::cancel::begin();
     ensure_stopped(&state, &instance)?;
     let launcher = state_launcher(&state);
     tauri::async_runtime::spawn_blocking(move || {
@@ -678,6 +690,7 @@ async fn install_missing_deps(
     state: State<'_, AppState>,
     instance: String,
 ) -> Result<tntl_app::MissingDepsReport, String> {
+    tntl_source::cancel::begin();
     ensure_stopped(&state, &instance)?;
     let launcher = state_launcher(&state);
     tauri::async_runtime::spawn_blocking(move || {
@@ -697,6 +710,7 @@ async fn fix_dependency_versions(
     state: State<'_, AppState>,
     instance: String,
 ) -> Result<tntl_app::DependencyFixReport, String> {
+    tntl_source::cancel::begin();
     ensure_stopped(&state, &instance)?;
     let launcher = state_launcher(&state);
     tauri::async_runtime::spawn_blocking(move || {
@@ -833,6 +847,7 @@ async fn install_projects(
     source: String,
     game_version: Option<String>,
 ) -> Result<Vec<InstalledMod>, String> {
+    tntl_source::cancel::begin();
     ensure_stopped(&state, &instance)?;
     let launcher = state_launcher(&state);
     let kind = tntl_app::ProjectKind::from_key(&kind).ok_or_else(|| format!("unknown project kind {kind}"))?;
@@ -872,6 +887,7 @@ async fn install_project_version(
     version_id: String,
     source: String,
 ) -> Result<Vec<InstalledMod>, String> {
+    tntl_source::cancel::begin();
     ensure_stopped(&state, &instance)?;
     let kind = tntl_app::ProjectKind::from_key(&kind).ok_or_else(|| format!("unknown project kind {kind}"))?;
     let source = tntl_app::ContentSource::from_key(&source).ok_or_else(|| format!("unknown source {source}"))?;
@@ -948,6 +964,7 @@ async fn update_content(
     kind: String,
     files: Vec<String>,
 ) -> Result<Vec<InstalledMod>, String> {
+    tntl_source::cancel::begin();
     ensure_stopped(&state, &instance)?;
     let launcher = state_launcher(&state);
     let kind = tntl_app::ProjectKind::from_key(&kind).ok_or_else(|| format!("unknown project kind {kind}"))?;
@@ -977,6 +994,7 @@ async fn update_pack(
     instance: String,
     version_id: String,
 ) -> Result<tntl_app::PackUpdateReport, String> {
+    tntl_source::cancel::begin();
     ensure_stopped(&state, &instance)?;
     let launcher = state_launcher(&state);
     tauri::async_runtime::spawn_blocking(move || {
@@ -2167,6 +2185,7 @@ fn main() {
             check_pack_update,
             update_pack,
             repair_instance,
+            cancel_download,
             list_worlds,
             duplicate_world,
             list_datapacks,

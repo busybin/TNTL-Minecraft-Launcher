@@ -46,6 +46,10 @@ const SORTS: SearchIndex[] = ["relevance", "downloads", "follows", "newest", "up
 const searching = ref(false);
 const loadingMore = ref(false);
 const installing = ref<string | null>(null);
+
+function cancelDownload() {
+  void api.cancelDownload().catch(() => {});
+}
 const activeTitle = ref("");
 const activeFile = ref("");
 /** Project whose build list is open, and that list. */
@@ -437,6 +441,8 @@ function formatDownloads(value: number): string {
         :total="transferTotal"
         :speed="transferSpeed"
         :detail="activeFile"
+        :busy="installing !== null"
+        @cancel="cancelDownload"
       />
 
       <footer>

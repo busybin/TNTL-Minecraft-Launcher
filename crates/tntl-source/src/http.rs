@@ -36,6 +36,8 @@ pub enum SourceError {
     Body(String),
     #[error("invalid proxy {url}: {message}")]
     Proxy { url: String, message: String },
+    #[error("cancelled")]
+    Cancelled,
     #[error("{0}")]
     Loader(String),
     #[error(transparent)]
@@ -218,6 +220,7 @@ impl Http {
         request: &DownloadRequest,
         progress: &mut dyn FnMut(u64),
     ) -> Result<DownloadOutcome, SourceError> {
+        crate::cancel::check()?;
         if request.is_valid() {
             return Ok(DownloadOutcome::AlreadyValid);
         }
@@ -230,6 +233,7 @@ impl Http {
             if attempt > 0 {
                 std::thread::sleep(backoff(attempt));
             }
+            crate::cancel::check()?;
             match self.fetch_to_file(&request.url, &temp, progress) {
                 Ok(()) => {
                     if let Some(size) = request.size {
@@ -311,6 +315,8 @@ impl Http {
             if read == 0 {
                 break;
             }
+            // The desktop shell can ask for a cancel while a big file streams.
+            crate::cancel::check()?;
             file.write_all(&buffer[..read]).map_err(|error| io_error(dest, error))?;
             total += read as u64;
             progress(total);
@@ -370,4 +376,54 @@ fn temp_path(dest: &Path) -> PathBuf {
         .unwrap_or_else(|| "download".to_string());
     name.push_str(&format!(".{}.{seq}.part", std::process::id()));
     dest.with_file_name(name)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // The cancel flag is process-wide, so the two phases live in one test:
+    // a second test would clear the flag under the first one.
+    #[test]
+    fn cancel_stops_downloads_before_and_during_the_transfer() {
+        use std::io::{Read as _, Write as _};
+        use std::net::TcpListener;
+
+        let dir = std::env::temp_dir().join(format!("tntl-cancel-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let request = DownloadRequest::new("http://127.0.0.1:9/nothing", dir.join("x"));
+        crate::cancel::begin();
+        crate::cancel::request();
+        let error = Http::new().unwrap().download(&request, &mut |_| {}).unwrap_err();
+        assert!(matches!(error, SourceError::Cancelled));
+        crate::cancel::begin();
+        assert!(!crate::cancel::is_cancelled());
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 1024];
+            let _ = socket.read(&mut buf);
+            let _ = socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 1000000\r\n\r\n");
+            for _ in 0..300 {
+                if socket.write_all(&[0u8; 4096]).is_err() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        });
+        let request = DownloadRequest::new(format!("http://{addr}/slow"), dir.join("slow.bin"));
+        crate::cancel::begin();
+        let worker = std::thread::spawn(move || Http::new().unwrap().download(&request, &mut |_| {}).map(|_| ()));
+        std::thread::sleep(Duration::from_millis(200));
+        crate::cancel::request();
+        let result = worker.join().unwrap();
+        assert!(matches!(result, Err(SourceError::Cancelled)), "{result:?}");
+        crate::cancel::begin();
+        assert!(!dir.join("slow.bin").exists());
+        let _ = fs::remove_dir_all(&dir);
+        server.join().ok();
+    }
 }

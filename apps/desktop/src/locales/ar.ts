@@ -183,6 +183,7 @@ const ar: Record<string, string> = {
   "install.downloadAssetsHint": "الأصوات واللغات، نحو 700 MB",
   "install.install": "تثبيت",
   "install.installing": "جارٍ التثبيت…",
+  "install.cancelled": "تم إلغاء التنزيل.",
   "install.stage.manifest": "قراءة بيان الإصدارات",
   "install.stage.metadata": "تنزيل بيانات الإصدار",
   "install.stage.libraries": "تنزيل المكتبات وملف العميل",

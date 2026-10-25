@@ -701,6 +701,7 @@ export const api = {
     invoke<LoaderStatus>("install_loader", { name, loader, version }),
   removeLoader: (name: string) => invoke<LoaderStatus>("remove_loader", { name }),
   checkLoaderUpdate: (name: string) => invoke<LoaderUpdate>("check_loader_update", { name }),
+  cancelDownload: () => invoke<void>("cancel_download"),
   installVersion: (
     version: string,
     assets: boolean,

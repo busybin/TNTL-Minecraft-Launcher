@@ -183,6 +183,7 @@ const ru: Record<string, string> = {
   "install.downloadAssetsHint": "Звуки и языки, около 700 МБ",
   "install.install": "Установить",
   "install.installing": "Установка…",
+  "install.cancelled": "Загрузка отменена.",
   "install.stage.manifest": "Чтение манифеста версий",
   "install.stage.metadata": "Загрузка метаданных версии",
   "install.stage.libraries": "Загрузка библиотек и клиента",
