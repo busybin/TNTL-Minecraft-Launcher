@@ -13,6 +13,8 @@ export const installState = {
   progress: ref(0),
   result: ref<string | null>(null),
   installError: ref<string | null>(null),
+  /** Instance that the finished install registered, used to open its detail. */
+  doneInstance: ref<string | null>(null),
 };
 
 const transfer = useTransfer();
@@ -38,6 +40,7 @@ export async function startInstallListeners() {
       events.onInstallDone((done) => {
         installState.installing.value = false;
         installState.progress.value = 100;
+        installState.doneInstance.value = done.instance;
         installState.result.value = t("install.done", {
           version: done.version,
           files: done.downloaded,

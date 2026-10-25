@@ -3,14 +3,12 @@ const zh: Record<string, string> = {
   "nav.instances": "实例",
   "nav.install": "安装",
   "nav.settings": "设置",
-
   "app.library": "游戏库",
   "app.librarySubtitle": "一键进入你的世界",
   "app.install": "安装",
   "app.installSubtitle": "直接来自 Mojang 官方的正式版本",
   "app.settings": "设置",
   "app.settingsSubtitle": "运行环境、存储与诊断",
-  "app.refresh": "刷新",
   "app.lastLog": "{name} · 最近日志",
   "app.noLog": "（还没有日志）",
   "app.deleteConfirm": "删除实例「{name}」及其游戏目录？",
@@ -26,7 +24,6 @@ const zh: Record<string, string> = {
   "app.droppedContent": "已安装资源包 {file}",
   "app.droppedWorld": "已导入世界 {name}",
   "app.dropUnknown": "{file} 不是世界、整合包、资源包或实例归档",
-
   "instances.search": "搜索实例",
   "instances.allGroups": "全部",
   "instances.noMatches": "没有符合当前筛选条件的实例。",
@@ -34,7 +31,6 @@ const zh: Record<string, string> = {
   "instances.importArchiveTitle": "导入实例压缩包",
   "instances.archiveName": "实例名称",
   "instances.openTitle": "打开实例",
-
   "detail.back": "返回实例库",
   "detail.play": "启动游戏",
   "detail.stop": "停止游戏",
@@ -51,7 +47,6 @@ const zh: Record<string, string> = {
   "detail.dangerZone": "危险操作",
   "detail.delete": "删除实例",
   "detail.deleteHint": "会连同游戏目录一起删除，无法撤销。",
-
   "editor.identity": "标识",
   "editor.group": "分组",
   "editor.groupHint": "可选，用于筛选",
@@ -87,7 +82,6 @@ const zh: Record<string, string> = {
   "editor.exportArchive": "导出 .zip",
   "editor.exportArchiveTitle": "把此实例导出为 zip 压缩包",
   "editor.archived": "已导出 {file} · {files} 个文件 · {size}",
-
   "settings.launcher": "启动器",
   "settings.launcherHint": "下载与窗口行为。",
   "settings.concurrency": "并行下载数",
@@ -129,11 +123,9 @@ const zh: Record<string, string> = {
   "editor.hardcore": "极限模式",
   "import.versionPlaceholder": "可选，例如 1.20.1",
   "settings.nothingToClean": "没有可清理的内容",
-
   "action.cancel": "取消",
   "action.delete": "删除",
   "action.close": "关闭",
-
   "instances.emptyTitle": "游戏库是空的",
   "instances.emptyHint": "从 Mojang 官方服务器下载一个版本，它会出现在这里，随时可以开始游戏。",
   "instances.browse": "浏览版本",
@@ -159,18 +151,17 @@ const zh: Record<string, string> = {
   "instances.stopTitle": "停止游戏",
   "instances.logsTitle": "日志",
   "instances.deleteShort": "删除",
-
   "console.stopGame": "停止游戏",
   "console.loading": "加载中…",
   "console.following": "跟随中",
   "console.paused": "已暂停",
   "console.exit": "退出码 {code}",
-
   "install.searchPlaceholder": "搜索版本",
   "install.releases": "正式版",
   "install.snapshots": "快照版",
   "install.reload": "重新加载版本列表",
   "install.installed": "已安装",
+  "install.installedOpen": "已安装 · 打开实例",
   "install.noMatch": "没有匹配「{query}」的版本。",
   "install.selectedVersion": "已选版本",
   "install.modLoader": "模组加载器",
@@ -201,7 +192,6 @@ const zh: Record<string, string> = {
   "install.pickBuild": "请先选择一个 {loader} 版本。",
   "install.loaderNoBuild": "{loader} 没有适用于 {game} 的版本。",
   "install.loaderUnsupported": "{loader} 不支持 {game}：它只覆盖 1.3.2–1.13.2。",
-
   "install.local.title": "本机已安装的版本",
   "install.local.empty": "还没有安装任何版本。",
   "install.local.usedBy": "被 {names} 使用",
@@ -211,7 +201,6 @@ const zh: Record<string, string> = {
   "install.local.deleteConfirm": "删除 {id} 的版本文件？游戏可以重新下载，但正在使用它的实例必须先删掉。",
   "install.local.cleanup": "清理 {count} 个没被使用的版本",
   "install.local.cleanupConfirm": "删除 {count} 个没被使用的版本的版本文件？共享库和资源会保留。",
-
   "editor.saving": "保存中…",
   "editor.save": "保存修改",
   "editor.game": "游戏",
@@ -328,7 +317,6 @@ const zh: Record<string, string> = {
   "editor.export": "导出 .mrpack",
   "editor.exportPack": "把此实例导出为整合包",
   "editor.exported": "已导出 {file} · {files} 个文件 · {size}",
-
   "modrinth.title": "浏览内容",
   "modrinth.source.modrinth": "Modrinth",
   "modrinth.source.curseforge": "CurseForge",
@@ -366,7 +354,6 @@ const zh: Record<string, string> = {
   "modrinth.installedVersion": "已安装 {name} {version}",
   "modrinth.dependency": "（前置依赖）",
   "modrinth.skipped": "已安装：{name}",
-
   "import.title": "导入 .minecraft",
   "import.subtitle": "支持 .minecraft 目录、其他启动器的实例目录，或纯游戏目录",
   "import.path": "游戏目录",
@@ -381,7 +368,6 @@ const zh: Record<string, string> = {
   "import.pointAt": "请先选择一个游戏目录。",
   "import.browse": "浏览…",
   "import.folderTitle": "选择游戏目录",
-
   "modpack.title": "安装整合包",
   "modpack.subtitle": "支持 .mrpack 文件、Modrinth 与 FTB 官方目录",
   "modpack.sourceModrinth": "Modrinth",
@@ -404,7 +390,6 @@ const zh: Record<string, string> = {
   "modpack.phaseArchive": "正在下载整合包文件",
   "modpack.phaseOverrides": "正在应用整合包覆盖文件",
   "modpack.pointAt": "请先选择一个 .mrpack 文件。",
-
   "settings.dataDir": "数据目录",
   "settings.dataDirHint": "存放 instances/、versions/、libraries/ 与 assets/。",
   "settings.copy": "复制",
@@ -449,7 +434,6 @@ const zh: Record<string, string> = {
   "settings.noBackground": "没有背景图片",
   "settings.quitOnLaunch": "游戏启动后退出启动器",
   "settings.quitOnLaunchHint": "游戏会继续运行，日志仍写进实例目录。",
-
   "onboarding.title": "欢迎使用 TNTL（TNT Launcher）",
   "onboarding.body": "Mojang 官方下载、Fabric / Quilt / Forge / NeoForge、Modrinth 模组与整合包 —— 无镜像、无遥测。",
   "onboarding.language": "语言",
@@ -458,13 +442,11 @@ const zh: Record<string, string> = {
   "onboarding.importMc": "导入 .minecraft",
   "onboarding.later": "先随便看看",
   "onboarding.start": "开始使用",
-
   "console.copy": "复制",
   "console.copied": "已复制",
   "console.export": "保存…",
   "console.exported": "已保存到 {file}",
   "console.exportEmpty": "还没有日志可保存。",
-
   "editor.datapacks": "数据包",
   "editor.datapacksHint": "世界数据包；停用的包保存在世界目录之外。",
   "editor.datapackWorld": "世界",
@@ -475,11 +457,9 @@ const zh: Record<string, string> = {
   "editor.datapackDeleteConfirm": "删除数据包 {file}？",
   "editor.folderPack": "文件夹",
   "editor.runningLocked": "实例正在运行。停止游戏后才能修改其文件。",
-
   "nav.accounts": "账户",
   "app.accounts": "账户",
   "app.accountsSubtitle": "用什么身份玩，长什么样",
-
   "accounts.hint": "离线账户不用微软登录就能玩；微软账户可以用自己的皮肤和披风。",
   "accounts.addOffline": "离线账户",
   "accounts.addMicrosoft": "微软账户",
@@ -489,7 +469,7 @@ const zh: Record<string, string> = {
   "accounts.use": "使用",
   "accounts.skin": "皮肤",
   "accounts.remove": "移除",
-  "accounts.removeConfirm": "移除账户「{name}」？固定使用它的实例会回落到启动器默认账户。",
+  "accounts.removeConfirm": "移除账户「{name}」？固定使用它的实例会回落到当前账户。",
   "accounts.removed": "已移除 {name}",
   "accounts.added": "已添加 {name}",
   "accounts.switched": "当前玩家：{name}",
@@ -584,8 +564,8 @@ const zh: Record<string, string> = {
   "settings.curseforgeKeyHint": "到 curseforge.com 申请后填在这里。只会放进 x-api-key 请求头；环境变量 TNTL_CURSEFORGE_API_KEY 也可以。",
   "settings.curseforgePlaceholder": "$2a$10$...",
   "editor.account": "账户",
-  "editor.accountHint": "留空则用启动器默认账户",
-  "editor.accountDefault": "启动器默认",
+  "editor.accountCurrent": "当前账户：{name}",
+  "editor.accountHint": "该实例启动时使用的账户",
   "editor.ping": "测速",
   "editor.pinging": "测速中…",
   "editor.noMotd": "（无 MOTD）",
@@ -599,8 +579,10 @@ const zh: Record<string, string> = {
   "modpack.prev": "上一页",
   "modpack.next": "下一页",
   "editor.installDeps": "安装 {count} 个缺失前置",
+  "editor.upgradeDeps": "升级依赖",
   "editor.depsInstalled": "已安装 {count} 个缺失前置。",
   "editor.depsUnresolved": "Modrinth 上找不到完全对应的：{list}",
+  "editor.depsUpToDate": "依赖都已是最新版",
   "language.en": "English",
   "language.zh-CN": "简体中文",
   "language.es": "Español",
@@ -610,6 +592,17 @@ const zh: Record<string, string> = {
   "language.ru": "Русский",
   "language.ja": "日本語",
   "language.system": "跟随系统",
+  "install.installedFlat": "已安装，但还没有实例使用它",
+  "memory.advice": "绿档：{min}–{max} MiB；黄=紧张，红=跑不动或拖死机器",
+  "memory.zoneDanger": "对现代版本太小，或对这台机器太大",
+  "memory.zoneWarn": "可用，但会挤占系统内存",
+  "memory.zoneOk": "推荐范围",
+  "memory.max": "最大内存",
+  "memory.min": "初始内存",
+  "memory.totalUnknown": "未识别到系统内存，按标准档显示",
+  "memory.total": "系统内存：{gb} GB",
+  "memory.title": "内存",
+  "editor.depsUpgraded": "已把 {count} 个依赖升级到最新版",
 };
 
 export default zh;

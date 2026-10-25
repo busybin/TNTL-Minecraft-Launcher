@@ -3,14 +3,12 @@ const ja: Record<string, string> = {
   "nav.instances": "インスタンス",
   "nav.install": "インストール",
   "nav.settings": "設定",
-
   "app.library": "ライブラリ",
   "app.librarySubtitle": "あなたのワールドへ、ワンクリックで",
   "app.install": "インストール",
   "app.installSubtitle": "Mojang 公式リリースをそのまま取得",
   "app.settings": "設定",
   "app.settingsSubtitle": "実行環境、ストレージ、診断",
-  "app.refresh": "更新",
   "app.lastLog": "{name} · 最新のログ",
   "app.noLog": "（ログはまだありません）",
   "app.deleteConfirm": "インスタンス「{name}」とそのゲームディレクトリを削除しますか？",
@@ -26,7 +24,6 @@ const ja: Record<string, string> = {
   "app.droppedContent": "リソースパック {file} をインストールしました",
   "app.droppedWorld": "ワールド {name} をインポートしました",
   "app.dropUnknown": "{file} はワールド・パック・リソースパック・インスタンスアーカイブのいずれでもありません",
-
   "instances.search": "インスタンスを検索",
   "instances.allGroups": "すべて",
   "instances.noMatches": "現在のフィルターに一致するインスタンスはありません。",
@@ -34,7 +31,6 @@ const ja: Record<string, string> = {
   "instances.importArchiveTitle": "インスタンスのアーカイブをインポート",
   "instances.archiveName": "インスタンス名",
   "instances.openTitle": "インスタンスを開く",
-
   "detail.back": "ライブラリに戻る",
   "detail.play": "プレイ",
   "detail.stop": "停止",
@@ -51,7 +47,6 @@ const ja: Record<string, string> = {
   "detail.dangerZone": "危険な操作",
   "detail.delete": "インスタンスを削除",
   "detail.deleteHint": "インスタンスとゲームディレクトリを削除します。元に戻せません。",
-
   "editor.identity": "基本情報",
   "editor.group": "グループ",
   "editor.groupHint": "任意、フィルターに使用",
@@ -87,7 +82,6 @@ const ja: Record<string, string> = {
   "editor.exportArchive": ".zip をエクスポート",
   "editor.exportArchiveTitle": "このインスタンスを zip アーカイブとしてエクスポート",
   "editor.archived": "{file} をエクスポートしました · ファイル {files} 件 · {size}",
-
   "settings.launcher": "ランチャー",
   "settings.launcherHint": "ダウンロードとウィンドウの動作。",
   "settings.concurrency": "同時ダウンロード数",
@@ -129,11 +123,9 @@ const ja: Record<string, string> = {
   "editor.hardcore": "ハードコア",
   "import.versionPlaceholder": "任意（例: 1.20.1）",
   "settings.nothingToClean": "クリーンアップするものはありません",
-
   "action.cancel": "キャンセル",
   "action.delete": "削除",
   "action.close": "閉じる",
-
   "instances.emptyTitle": "ライブラリは空です",
   "instances.emptyHint": "Mojang 公式サーバーからバージョンを取得すると、ここに追加され、すぐにプレイできます。",
   "instances.browse": "バージョンを見る",
@@ -159,18 +151,17 @@ const ja: Record<string, string> = {
   "instances.stopTitle": "ゲームを停止",
   "instances.logsTitle": "ログ",
   "instances.deleteShort": "削除",
-
   "console.stopGame": "ゲームを停止",
   "console.loading": "読み込み中…",
   "console.following": "追従中",
   "console.paused": "一時停止",
   "console.exit": "終了コード {code}",
-
   "install.searchPlaceholder": "バージョンを検索",
   "install.releases": "リリース",
   "install.snapshots": "スナップショット",
   "install.reload": "バージョン一覧を再読み込み",
   "install.installed": "インストール済み",
+  "install.installedOpen": "インストール済み — インスタンスを開く",
   "install.noMatch": "「{query}」に一致するバージョンはありません。",
   "install.selectedVersion": "選択中のバージョン",
   "install.modLoader": "モッドローダー",
@@ -201,7 +192,6 @@ const ja: Record<string, string> = {
   "install.pickBuild": "先に {loader} のビルドを選んでください。",
   "install.loaderNoBuild": "{loader} には {game} 用のビルドがありません。",
   "install.loaderUnsupported": "{loader} は {game} に対応していません。対応範囲は 1.3.2〜1.13.2 のみです。",
-
   "install.local.title": "このマシンにインストール済み",
   "install.local.empty": "まだバージョンがインストールされていません。",
   "install.local.usedBy": "{names} が使用中",
@@ -211,7 +201,6 @@ const ja: Record<string, string> = {
   "install.local.deleteConfirm": "{id} のバージョンファイルを削除しますか？ゲームが再ダウンロードできますが、使用中のインスタンスは先に削除する必要があります。",
   "install.local.cleanup": "未使用のバージョン {count} 件を削除",
   "install.local.cleanupConfirm": "未使用のバージョン {count} 件のバージョンファイルを削除しますか？共有ライブラリとアセットは残ります。",
-
   "editor.saving": "保存中…",
   "editor.save": "変更を保存",
   "editor.game": "ゲーム",
@@ -328,7 +317,6 @@ const ja: Record<string, string> = {
   "editor.export": ".mrpack をエクスポート",
   "editor.exportPack": "このインスタンスをモッドパックとしてエクスポート",
   "editor.exported": "{file} をエクスポートしました · ファイル {files} 件 · {size}",
-
   "modrinth.title": "コンテンツを見る",
   "modrinth.source.modrinth": "Modrinth",
   "modrinth.source.curseforge": "CurseForge",
@@ -366,7 +354,6 @@ const ja: Record<string, string> = {
   "modrinth.installedVersion": "{name} {version} をインストールしました",
   "modrinth.dependency": "（依存関係）",
   "modrinth.skipped": "インストール済み：{name}",
-
   "import.title": ".minecraft をインポート",
   "import.subtitle": ".minecraft フォルダー、他のランチャーのインスタンス、または単なるゲームディレクトリ",
   "import.path": "ゲームディレクトリ",
@@ -381,7 +368,6 @@ const ja: Record<string, string> = {
   "import.pointAt": "先にゲームディレクトリを選んでください。",
   "import.browse": "参照…",
   "import.folderTitle": "ゲームディレクトリを選択",
-
   "modpack.title": "モッドパックをインストール",
   "modpack.subtitle": ".mrpack ファイル、Modrinth、または公式 FTB カタログ",
   "modpack.sourceModrinth": "Modrinth",
@@ -404,7 +390,6 @@ const ja: Record<string, string> = {
   "modpack.phaseArchive": "パックのアーカイブをダウンロード中",
   "modpack.phaseOverrides": "パックの上書きファイルを適用中",
   "modpack.pointAt": "先に .mrpack ファイルを選んでください。",
-
   "settings.dataDir": "データディレクトリ",
   "settings.dataDirHint": "instances/、versions/、libraries/、assets/ を格納します。",
   "settings.copy": "コピー",
@@ -449,7 +434,6 @@ const ja: Record<string, string> = {
   "settings.noBackground": "背景画像なし",
   "settings.quitOnLaunch": "ゲーム起動時にランチャーを終了",
   "settings.quitOnLaunchHint": "ゲームは動作し続け、ログはインスタンスに書き込まれます。",
-
   "onboarding.title": "TNTL（TNT Launcher）へようこそ",
   "onboarding.body": "Mojang 公式ダウンロード、Fabric、Quilt、Forge、NeoForge、Modrinth のモッドとパック — ミラーもテレメトリーもありません。",
   "onboarding.language": "言語",
@@ -458,13 +442,11 @@ const ja: Record<string, string> = {
   "onboarding.importMc": ".minecraft をインポート",
   "onboarding.later": "まずは見て回る",
   "onboarding.start": "はじめる",
-
   "console.copy": "コピー",
   "console.copied": "コピーしました",
   "console.export": "保存…",
   "console.exported": "{file} に保存しました",
   "console.exportEmpty": "保存できるログはまだありません。",
-
   "editor.datapacks": "データパック",
   "editor.datapacksHint": "ワールドのデータパック。オフにしたパックはワールドの外に保存されます。",
   "editor.datapackWorld": "ワールド",
@@ -475,11 +457,9 @@ const ja: Record<string, string> = {
   "editor.datapackDeleteConfirm": "データパック {file} を削除しますか？",
   "editor.folderPack": "フォルダー",
   "editor.runningLocked": "このインスタンスは実行中です。ファイルを変更するにはゲームを停止してください。",
-
   "nav.accounts": "アカウント",
   "app.accounts": "アカウント",
   "app.accountsSubtitle": "どのプレイヤーとして遊ぶか、見た目はどうするか",
-
   "accounts.hint": "オフラインアカウントは Microsoft ログインなしでプレイできます。Microsoft アカウントなら実際のスキンとケープが使えます。",
   "accounts.addOffline": "オフラインアカウント",
   "accounts.addMicrosoft": "Microsoft アカウント",
@@ -489,7 +469,7 @@ const ja: Record<string, string> = {
   "accounts.use": "使用",
   "accounts.skin": "スキン",
   "accounts.remove": "削除",
-  "accounts.removeConfirm": "アカウント「{name}」を削除しますか？このアカウントを固定しているインスタンスは、ランチャーの既定に戻ります。",
+  "accounts.removeConfirm": "アカウント「{name}」を削除しますか？固定していたインスタンスは現在のアカウントを使います。",
   "accounts.removed": "{name} を削除しました",
   "accounts.added": "{name} を追加しました",
   "accounts.switched": "{name} としてプレイします",
@@ -584,8 +564,8 @@ const ja: Record<string, string> = {
   "settings.curseforgeKeyHint": "curseforge.com で作成してここに貼り付けてください。x-api-key ヘッダーでのみ送信されます。TNTL_CURSEFORGE_API_KEY も使えます。",
   "settings.curseforgePlaceholder": "$2a$10$...",
   "editor.account": "アカウント",
-  "editor.accountHint": "空欄にするとランチャーの既定を使用",
-  "editor.accountDefault": "ランチャーの既定",
+  "editor.accountCurrent": "現在のアカウント：{name}",
+  "editor.accountHint": "このインスタンスの起動に使うアカウント",
   "editor.ping": "Ping",
   "editor.pinging": "Ping 中…",
   "editor.noMotd": "（MOTD なし）",
@@ -599,8 +579,10 @@ const ja: Record<string, string> = {
   "modpack.prev": "前へ",
   "modpack.next": "次へ",
   "editor.installDeps": "不足分 {count} 件をインストール",
+  "editor.upgradeDeps": "依存関係を更新",
   "editor.depsInstalled": "不足していた依存関係 {count} 件をインストールしました。",
   "editor.depsUnresolved": "次のものには Modrinth に完全一致がありません：{list}",
+  "editor.depsUpToDate": "依存関係はすべて最新です",
   "language.en": "English",
   "language.zh-CN": "简体中文",
   "language.es": "Español",
@@ -610,6 +592,17 @@ const ja: Record<string, string> = {
   "language.ru": "Русский",
   "language.ja": "日本語",
   "language.system": "システム設定に従う",
+  "install.installedFlat": "インストール済み、使用中のインスタンスなし",
+  "memory.advice": "緑ゾーン: {min}–{max} MiB；黄=ぎりぎり、赤=動かない",
+  "memory.zoneDanger": "モダンなバージョンには不足、またはこのPCには過大",
+  "memory.zoneWarn": "動作するがシステムを圧迫",
+  "memory.zoneOk": "推奨",
+  "memory.max": "最大メモリ",
+  "memory.min": "初期メモリ",
+  "memory.totalUnknown": "システムメモリを検出できず、標準レンジを使用",
+  "memory.total": "システム: {gb} GB",
+  "memory.title": "メモリ",
+  "editor.depsUpgraded": "{count} 件の依存関係を更新しました",
 };
 
 export default ja;

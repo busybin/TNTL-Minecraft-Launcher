@@ -17,7 +17,7 @@ import { maybePromptJava } from "../javaPrompt";
 import { installSpeed as speed, installState, resetInstallTransfer } from "../installState";
 
 const props = defineProps<{ installed: string[] }>();
-const emit = defineEmits<{ installed: [] }>();
+const emit = defineEmits<{ installed: []; open: [name: string] }>();
 
 const versions = ref<VersionView[]>([]);
 const loading = ref(false);
@@ -98,6 +98,11 @@ const filtered = computed(() => {
 });
 
 const installedSet = computed(() => new Set(props.installed));
+/** Instance names already using the picked version, for the open button. */
+const pickedInstances = computed(() => local.value.find((entry) => entry.id === picked.value?.id)?.instances ?? []);
+const pickedInstalled = computed(
+  () => installedSet.value.has(picked.value?.id ?? "") || picked.value?.installed === true,
+);
 
 const picked = computed(() => versions.value.find((version) => version.id === selected.value) ?? null);
 
@@ -451,7 +456,20 @@ watch(installing, (now, before) => {
           </span>
         </label>
 
-        <button class="primary install" :disabled="installing" @click="start">
+        <button
+          v-if="pickedInstalled && pickedInstances.length"
+          class="primary install open"
+          :disabled="installing"
+          @click="$emit('open', pickedInstances[0])"
+        >
+          <Icon name="check" :size="16" />
+          {{ t("install.installedOpen") }}
+        </button>
+        <button v-else-if="pickedInstalled" class="ghost install" disabled>
+          <Icon name="check" :size="16" />
+          {{ t("install.installedFlat", { names: pickedInstances.join(", ") }) }}
+        </button>
+        <button v-else class="primary install" :disabled="installing" @click="start">
           <Icon name="download" :size="16" />
           {{ installing ? t("install.installing") : t("install.install") }}
         </button>

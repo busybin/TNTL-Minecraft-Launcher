@@ -3,14 +3,12 @@ const ar: Record<string, string> = {
   "nav.instances": "النسخ",
   "nav.install": "التثبيت",
   "nav.settings": "الإعدادات",
-
   "app.library": "المكتبة",
   "app.librarySubtitle": "عوالمك على بعد نقرة واحدة",
   "app.install": "التثبيت",
   "app.installSubtitle": "إصدارات Mojang الرسمية مباشرة من المصدر",
   "app.settings": "الإعدادات",
   "app.settingsSubtitle": "بيئة التشغيل والتخزين والتشخيص",
-  "app.refresh": "تحديث",
   "app.lastLog": "{name} · آخر سجل",
   "app.noLog": "(لا يوجد سجل بعد)",
   "app.deleteConfirm": "هل تريد حذف النسخة \"{name}\" ومجلد اللعبة الخاص بها؟",
@@ -26,7 +24,6 @@ const ar: Record<string, string> = {
   "app.droppedContent": "تم تثبيت حزمة الموارد {file}",
   "app.droppedWorld": "تم استيراد العالم {name}",
   "app.dropUnknown": "{file} ليس عالماً أو حزمة أو حزمة موارد أو أرشيف نسخة",
-
   "instances.search": "ابحث في النسخ",
   "instances.allGroups": "الكل",
   "instances.noMatches": "لا توجد نسخة تطابق التصفية الحالية.",
@@ -34,7 +31,6 @@ const ar: Record<string, string> = {
   "instances.importArchiveTitle": "استيراد أرشيف نسخة",
   "instances.archiveName": "اسم النسخة",
   "instances.openTitle": "فتح النسخة",
-
   "detail.back": "العودة إلى المكتبة",
   "detail.play": "تشغيل",
   "detail.stop": "إيقاف",
@@ -51,7 +47,6 @@ const ar: Record<string, string> = {
   "detail.dangerZone": "منطقة الخطر",
   "detail.delete": "حذف النسخة",
   "detail.deleteHint": "يحذف النسخة ومجلد اللعبة الخاص بها. لا يمكن التراجع عن هذا.",
-
   "editor.identity": "الهوية",
   "editor.group": "المجموعة",
   "editor.groupHint": "اختياري، يُستخدم للتصفية",
@@ -87,7 +82,6 @@ const ar: Record<string, string> = {
   "editor.exportArchive": "تصدير .zip",
   "editor.exportArchiveTitle": "تصدير هذه النسخة كأرشيف zip",
   "editor.archived": "تم تصدير {file} · {files} ملفات · {size}",
-
   "settings.launcher": "المشغّل",
   "settings.launcherHint": "التنزيلات وسلوك النافذة.",
   "settings.concurrency": "التنزيلات المتوازية",
@@ -129,11 +123,9 @@ const ar: Record<string, string> = {
   "editor.hardcore": "النمط الصعب",
   "import.versionPlaceholder": "اختياري، مثل 1.20.1",
   "settings.nothingToClean": "لا يوجد ما يُنظّف",
-
   "action.cancel": "إلغاء",
   "action.delete": "حذف",
   "action.close": "إغلاق",
-
   "instances.emptyTitle": "مكتبتك فارغة",
   "instances.emptyHint": "نزّل إصداراً من سيرفرات Mojang الرسمية وسيظهر هنا جاهزاً للعب.",
   "instances.browse": "تصفح الإصدارات",
@@ -159,18 +151,17 @@ const ar: Record<string, string> = {
   "instances.stopTitle": "إيقاف اللعبة",
   "instances.logsTitle": "السجلات",
   "instances.deleteShort": "حذف",
-
   "console.stopGame": "إيقاف اللعبة",
   "console.loading": "جارٍ التحميل…",
   "console.following": "متابعة",
   "console.paused": "متوقف مؤقتاً",
   "console.exit": "رمز الخروج {code}",
-
   "install.searchPlaceholder": "ابحث في الإصدارات",
   "install.releases": "الإصدارات الرسمية",
   "install.snapshots": "اللقطات",
   "install.reload": "إعادة تحميل قائمة الإصدارات",
   "install.installed": "مثبّت",
+  "install.installedOpen": "تم التثبيت — فتح النسخة",
   "install.noMatch": "لا يوجد إصدار يطابق «{query}».",
   "install.selectedVersion": "الإصدار المحدد",
   "install.modLoader": "محمل التعديلات",
@@ -201,7 +192,6 @@ const ar: Record<string, string> = {
   "install.pickBuild": "اختر بناء {loader} أولاً.",
   "install.loaderNoBuild": "لا يوجد بناء لـ {loader} مع {game}.",
   "install.loaderUnsupported": "{loader} لا يدعم {game}: يغطي فقط 1.3.2–1.13.2.",
-
   "install.local.title": "المثبّت على هذا الجهاز",
   "install.local.empty": "لم يُثبّت أي إصدار بعد.",
   "install.local.usedBy": "تستخدمه {names}",
@@ -211,7 +201,6 @@ const ar: Record<string, string> = {
   "install.local.deleteConfirm": "هل تريد حذف ملفات الإصدار {id}؟ يمكن للعبة تنزيلها مرة أخرى، لكن يجب حذف أي نسخة تستخدمه أولاً.",
   "install.local.cleanup": "إزالة {count} إصدار غير مستخدم",
   "install.local.cleanupConfirm": "هل تريد حذف ملفات {count} إصدار غير مستخدم؟ تبقى المكتبات والأصول المشتركة.",
-
   "editor.saving": "جارٍ الحفظ…",
   "editor.save": "حفظ التغييرات",
   "editor.game": "اللعبة",
@@ -328,7 +317,6 @@ const ar: Record<string, string> = {
   "editor.export": "تصدير .mrpack",
   "editor.exportPack": "تصدير هذه النسخة كحزمة تعديلات",
   "editor.exported": "تم تصدير {file} · {files} ملفات · {size}",
-
   "modrinth.title": "تصفح المحتوى",
   "modrinth.source.modrinth": "Modrinth",
   "modrinth.source.curseforge": "CurseForge",
@@ -366,7 +354,6 @@ const ar: Record<string, string> = {
   "modrinth.installedVersion": "تم تثبيت {name} {version}",
   "modrinth.dependency": " (متطلب)",
   "modrinth.skipped": "مثبّت بالفعل: {name}",
-
   "import.title": "استيراد .minecraft",
   "import.subtitle": "مجلد .minecraft، أو نسخة من مشغّل آخر، أو مجلد لعبة عادي",
   "import.path": "مجلد اللعبة",
@@ -381,7 +368,6 @@ const ar: Record<string, string> = {
   "import.pointAt": "اختر مجلد لعبة أولاً.",
   "import.browse": "تصفح…",
   "import.folderTitle": "اختر مجلد لعبة",
-
   "modpack.title": "تثبيت حزمة تعديلات",
   "modpack.subtitle": "ملف .mrpack، أو Modrinth، أو كتالوج FTB الرسمي",
   "modpack.sourceModrinth": "Modrinth",
@@ -404,7 +390,6 @@ const ar: Record<string, string> = {
   "modpack.phaseArchive": "تنزيل أرشيف الحزمة",
   "modpack.phaseOverrides": "تطبيق تجاوزات الحزمة",
   "modpack.pointAt": "اختر ملف .mrpack أولاً.",
-
   "settings.dataDir": "مجلد البيانات",
   "settings.dataDirHint": "يحتوي على instances/ وversions/ وlibraries/ وassets/.",
   "settings.copy": "نسخ",
@@ -449,7 +434,6 @@ const ar: Record<string, string> = {
   "settings.noBackground": "لا توجد صورة خلفية",
   "settings.quitOnLaunch": "إغلاق المشغّل عند بدء اللعبة",
   "settings.quitOnLaunchHint": "تستمر اللعبة في العمل، ويظل سجلها يُكتب في النسخة.",
-
   "onboarding.title": "مرحباً بك في TNTL (TNT Launcher)",
   "onboarding.body": "تنزيلات Mojang الرسمية وFabric وQuilt وForge وNeoForge وتعديلات وحزم Modrinth، بلا مرايا وبلا تتبع.",
   "onboarding.language": "اللغة",
@@ -458,13 +442,11 @@ const ar: Record<string, string> = {
   "onboarding.importMc": "استيراد .minecraft",
   "onboarding.later": "أريد التجول أولاً",
   "onboarding.start": "ابدأ الآن",
-
   "console.copy": "نسخ",
   "console.copied": "تم النسخ",
   "console.export": "حفظ…",
   "console.exported": "تم الحفظ في {file}",
   "console.exportEmpty": "لا يوجد سجل لحفظه بعد.",
-
   "editor.datapacks": "حزم البيانات",
   "editor.datapacksHint": "حزم بيانات العوالم؛ الحزم المعطّلة تبقى خارج العالم.",
   "editor.datapackWorld": "العالم",
@@ -475,11 +457,9 @@ const ar: Record<string, string> = {
   "editor.datapackDeleteConfirm": "هل تريد حذف حزمة البيانات {file}؟",
   "editor.folderPack": "مجلد",
   "editor.runningLocked": "هذه النسخة قيد التشغيل. أوقف اللعبة لتعديل ملفاتها.",
-
   "nav.accounts": "الحسابات",
   "app.accounts": "الحسابات",
   "app.accountsSubtitle": "بمن تلعب، وكيف تبدو",
-
   "accounts.hint": "الحسابات دون اتصال تلعب بدون تسجيل دخول Microsoft. وحساب Microsoft يتيح لك مظاهرك وعباءاتك الحقيقية.",
   "accounts.addOffline": "حساب دون اتصال",
   "accounts.addMicrosoft": "حساب Microsoft",
@@ -489,7 +469,7 @@ const ar: Record<string, string> = {
   "accounts.use": "استخدام",
   "accounts.skin": "المظهر",
   "accounts.remove": "إزالة",
-  "accounts.removeConfirm": "هل تريد إزالة الحساب \"{name}\"؟ النسخ التي تثبّته سترجع إلى حساب المشغّل الافتراضي.",
+  "accounts.removeConfirm": "إزالة الحساب \"{name}\"؟ ستعود النسخ المثبتة عليه إلى الحساب الحالي.",
   "accounts.removed": "تمت إزالة {name}",
   "accounts.added": "تمت إضافة {name}",
   "accounts.switched": "تلعب الآن باسم {name}",
@@ -584,8 +564,8 @@ const ar: Record<string, string> = {
   "settings.curseforgeKeyHint": "أنشئ مفتاحاً على curseforge.com وألصقه هنا. يُرسل فقط في ترويسة x-api-key؛ وTNTL_CURSEFORGE_API_KEY يعمل أيضاً.",
   "settings.curseforgePlaceholder": "$2a$10$...",
   "editor.account": "الحساب",
-  "editor.accountHint": "اتركه فارغاً لاستخدام حساب المشغّل الافتراضي",
-  "editor.accountDefault": "افتراضي المشغّل",
+  "editor.accountCurrent": "الحساب الحالي: {name}",
+  "editor.accountHint": "الحساب الذي تبدأ به هذه النسخة",
   "editor.ping": "البِنج",
   "editor.pinging": "جارٍ القياس…",
   "editor.noMotd": "(بلا رسالة ترحيب)",
@@ -599,8 +579,10 @@ const ar: Record<string, string> = {
   "modpack.prev": "السابق",
   "modpack.next": "التالي",
   "editor.installDeps": "تثبيت {count} مفقود",
+  "editor.upgradeDeps": "ترقية الاعتماديات",
   "editor.depsInstalled": "تم تثبيت {count} متطلب مفقود.",
   "editor.depsUnresolved": "لا يوجد في Modrinth تطابق دقيق لـ: {list}",
+  "editor.depsUpToDate": "كل الاعتماديات في أحدث إصدار",
   "language.en": "English",
   "language.zh-CN": "简体中文",
   "language.es": "Español",
@@ -610,6 +592,17 @@ const ar: Record<string, string> = {
   "language.ru": "Русский",
   "language.ja": "日本語",
   "language.system": "اتّباع النظام",
+  "install.installedFlat": "تم التثبيت، لكن لا توجد نسخة تستخدمه",
+  "memory.advice": "النطاق الأخضر: {min}–{max} MiB؛ الأصفر = ضيق، الأحمر = لن يعمل",
+  "memory.zoneDanger": "أقل من اللازم لبناء حديث، أو أكثر من طاقة هذا الجهاز",
+  "memory.zoneWarn": "يعمل، لكنه يضغط على النظام",
+  "memory.zoneOk": "موصى به",
+  "memory.max": "أقصى ذاكرة",
+  "memory.min": "الذاكرة الأولى",
+  "memory.totalUnknown": "ذاكرة النظام غير معروفة، يُستخدم النطاق القياسي",
+  "memory.total": "النظام: {gb} GB",
+  "memory.title": "الذاكرة",
+  "editor.depsUpgraded": "تمت ترقية {count} اعتماديات",
 };
 
 export default ar;

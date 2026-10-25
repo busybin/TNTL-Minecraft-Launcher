@@ -36,6 +36,7 @@ import Icon from "../components/Icon.vue";
 import TransferBar from "../components/TransferBar.vue";
 import UpdateList from "../components/UpdateList.vue";
 import ModrinthDialog from "./ModrinthDialog.vue";
+import MemorySlider from "../components/MemorySlider.vue";
 import { t } from "../i18n";
 import { maybePromptJava } from "../javaPrompt";
 import { useTransfer } from "../progress";
@@ -107,6 +108,14 @@ const TAB_GROUPS: { label: string; items: { id: Tab; label: string; icon: string
 ];
 
 const config = ref<InstanceConfig | null>(null);
+/** Slider needs plain numbers even before the instance json lands. */
+const memoryMin = computed(() => config.value?.min_memory_mb ?? 4096);
+const memoryMax = computed(() => config.value?.max_memory_mb ?? 4096);
+function setMemory(lo: number, hi: number) {
+  if (!config.value) return;
+  config.value.min_memory_mb = lo;
+  config.value.max_memory_mb = hi;
+}
 const playtime = ref<{ seconds: number; launches: number; last: number | null } | null>(null);
 const playtimeText = computed(() => {
   const value = playtime.value;
@@ -193,6 +202,11 @@ const serverStatus = ref<string | null>(null);
 /** Absolute game directory, resolved once the instance list is loaded. */
 const gameDir = ref<string | null>(null);
 const accounts = ref<AccountsResponse>({ current: null, accounts: [], client_id: false });
+/** The null pick is no "launcher default": it *is* the current account. */
+const accountCurrentLabel = computed(() => {
+  const current = accounts.value.accounts.find((entry) => entry.id === accounts.value.current)?.name;
+  return current ? t("editor.accountCurrent", { name: current }) : t("accounts.empty");
+});
 
 interface PingState {
   status: ServerStatus | null;
@@ -1176,6 +1190,30 @@ async function installMissingDeps() {
   }
 }
 
+/** One-click "dependencies at the latest build": catalogue-check only the
+ * dependent jars and apply everything that came back newer. */
+async function upgradeDeps() {
+  if (props.running) return;
+  depsBusy.value = true;
+  error.value = null;
+  try {
+    const updates = await api.checkDeps(props.name);
+    if (!updates.length) {
+      depsStatus.value = t("editor.depsUpToDate");
+      return;
+    }
+    const fresh = await api.updateContent(props.name, "mod", updates.map((update) => update.file));
+    const count = fresh.filter((mod) => !mod.skipped).length;
+    mods.value = await api.listMods(props.name);
+    modUpdates.value = [];
+    depsStatus.value = t("editor.depsUpgraded", { count });
+  } catch (cause) {
+    error.value = String(cause);
+  } finally {
+    depsBusy.value = false;
+  }
+}
+
 async function toggleContent(kind: "resourcepack" | "shader", file: ContentFile) {
   if (props.running) return;
   togglingContent.value = file.file;
@@ -1445,11 +1483,7 @@ async function save() {
             </label>
             <label>
               <span>{{ t("editor.memory") }}</span>
-              <input v-model.number="config.max_memory_mb" type="number" min="512" step="512" />
-            </label>
-            <label>
-              <span>{{ t("editor.minMemory") }}</span>
-              <input v-model.number="config.min_memory_mb" type="number" min="128" step="128" />
+              <MemorySlider :min="memoryMin" :max="memoryMax" @update="setMemory" />
             </label>
             <label>
               <span>{{ t("editor.javaRuntime") }}</span>
@@ -1618,7 +1652,10 @@ async function save() {
             <label>
               <span>{{ t("editor.account") }} <small>{{ t("editor.accountHint") }}</small></span>
               <select v-model="config.account">
-                <option :value="null">{{ t("editor.accountDefault") }}</option>
+                <option v-if="!accounts.accounts.length" :value="null" disabled>
+                  {{ t("accounts.empty") }}
+                </option>
+                <option v-else :value="null">{{ accountCurrentLabel }}</option>
                 <option v-for="account in accounts.accounts" :key="account.id" :value="account.id">
                   {{ account.name }} · {{ account.microsoft ? t("accounts.microsoft") : t("accounts.offline") }}
                 </option>
@@ -1880,6 +1917,10 @@ async function save() {
             >
               <Icon name="download" :size="13" />
               {{ depsBusy ? t("editor.working") : t("editor.installDeps", { count: missingDeps.length }) }}
+            </button>
+            <button class="ghost small" :disabled="depsBusy || running || !mods.length" @click="upgradeDeps">
+              <Icon name="refresh" :size="13" />
+              {{ depsBusy ? t("editor.working") : t("editor.upgradeDeps") }}
             </button>
           </div>
           <p v-if="depsStatus" class="hint">{{ depsStatus }}</p>

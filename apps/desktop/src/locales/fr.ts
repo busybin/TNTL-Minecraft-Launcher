@@ -3,14 +3,12 @@ const fr: Record<string, string> = {
   "nav.instances": "Instances",
   "nav.install": "Installer",
   "nav.settings": "Réglages",
-
   "app.library": "Bibliothèque",
   "app.librarySubtitle": "Vos mondes, à portée de clic",
   "app.install": "Installer",
   "app.installSubtitle": "Les versions officielles de Mojang, directement à la source",
   "app.settings": "Réglages",
   "app.settingsSubtitle": "Exécution, stockage et diagnostics",
-  "app.refresh": "Actualiser",
   "app.lastLog": "{name} · dernier journal",
   "app.noLog": "(aucun journal pour l'instant)",
   "app.deleteConfirm": "Supprimer l'instance « {name} » et son dossier de jeu ?",
@@ -26,7 +24,6 @@ const fr: Record<string, string> = {
   "app.droppedContent": "Pack de ressources {file} installé",
   "app.droppedWorld": "Monde {name} importé",
   "app.dropUnknown": "{file} n'est ni un monde, ni un pack, ni un pack de ressources, ni une archive d'instance",
-
   "instances.search": "Rechercher des instances",
   "instances.allGroups": "Tous",
   "instances.noMatches": "Aucune instance ne correspond au filtre actuel.",
@@ -34,7 +31,6 @@ const fr: Record<string, string> = {
   "instances.importArchiveTitle": "Importer une archive d'instance",
   "instances.archiveName": "Nom de l'instance",
   "instances.openTitle": "Ouvrir l'instance",
-
   "detail.back": "Retour à la bibliothèque",
   "detail.play": "Jouer",
   "detail.stop": "Arrêter",
@@ -51,7 +47,6 @@ const fr: Record<string, string> = {
   "detail.dangerZone": "Zone sensible",
   "detail.delete": "Supprimer l'instance",
   "detail.deleteHint": "Supprime l'instance et son dossier de jeu. Action irréversible.",
-
   "editor.identity": "Identité",
   "editor.group": "Groupe",
   "editor.groupHint": "facultatif, sert au filtrage",
@@ -87,7 +82,6 @@ const fr: Record<string, string> = {
   "editor.exportArchive": "Exporter en .zip",
   "editor.exportArchiveTitle": "Exporter cette instance dans une archive zip",
   "editor.archived": "{file} exporté · {files} fichiers · {size}",
-
   "settings.launcher": "Lanceur",
   "settings.launcherHint": "Téléchargements et comportement de la fenêtre.",
   "settings.concurrency": "Téléchargements simultanés",
@@ -129,11 +123,9 @@ const fr: Record<string, string> = {
   "editor.hardcore": "hardcore",
   "import.versionPlaceholder": "facultatif, par ex. 1.20.1",
   "settings.nothingToClean": "Rien à nettoyer",
-
   "action.cancel": "Annuler",
   "action.delete": "Supprimer",
   "action.close": "Fermer",
-
   "instances.emptyTitle": "Votre bibliothèque est vide",
   "instances.emptyHint": "Prenez une version sur les serveurs officiels de Mojang : elle apparaîtra ici, prête à jouer.",
   "instances.browse": "Parcourir les versions",
@@ -159,18 +151,17 @@ const fr: Record<string, string> = {
   "instances.stopTitle": "Arrêter le jeu",
   "instances.logsTitle": "Journaux",
   "instances.deleteShort": "Supprimer",
-
   "console.stopGame": "Arrêter le jeu",
   "console.loading": "Chargement…",
   "console.following": "suivi",
   "console.paused": "en pause",
   "console.exit": "sortie {code}",
-
   "install.searchPlaceholder": "Rechercher des versions",
   "install.releases": "Versions stables",
   "install.snapshots": "Snapshots",
   "install.reload": "Recharger la liste des versions",
   "install.installed": "installée",
+  "install.installedOpen": "Installé — ouvrir l'instance",
   "install.noMatch": "Aucune version ne correspond à « {query} ».",
   "install.selectedVersion": "Version sélectionnée",
   "install.modLoader": "Chargeur de mods",
@@ -201,7 +192,6 @@ const fr: Record<string, string> = {
   "install.pickBuild": "Choisissez d'abord une version {loader}.",
   "install.loaderNoBuild": "{loader} n'a aucune version pour {game}.",
   "install.loaderUnsupported": "{loader} ne prend pas en charge {game} : il ne couvre que 1.3.2–1.13.2.",
-
   "install.local.title": "Installé sur cette machine",
   "install.local.empty": "Aucune version installée pour l'instant.",
   "install.local.usedBy": "Utilisée par {names}",
@@ -211,7 +201,6 @@ const fr: Record<string, string> = {
   "install.local.deleteConfirm": "Supprimer les fichiers de version de {id} ? Le jeu peut les retélécharger, mais les instances qui l'utilisent doivent d'abord être supprimées.",
   "install.local.cleanup": "Supprimer {count} version(s) inutilisée(s)",
   "install.local.cleanupConfirm": "Supprimer les fichiers de {count} version(s) inutilisée(s) ? Les bibliothèques et ressources partagées sont conservées.",
-
   "editor.saving": "Enregistrement…",
   "editor.save": "Enregistrer les modifications",
   "editor.game": "Jeu",
@@ -328,7 +317,6 @@ const fr: Record<string, string> = {
   "editor.export": "Exporter en .mrpack",
   "editor.exportPack": "Exporter cette instance comme modpack",
   "editor.exported": "{file} exporté · {files} fichiers · {size}",
-
   "modrinth.title": "Parcourir le contenu",
   "modrinth.source.modrinth": "Modrinth",
   "modrinth.source.curseforge": "CurseForge",
@@ -366,7 +354,6 @@ const fr: Record<string, string> = {
   "modrinth.installedVersion": "{name} {version} installé",
   "modrinth.dependency": " (dépendance)",
   "modrinth.skipped": "Déjà installé : {name}",
-
   "import.title": "Importer .minecraft",
   "import.subtitle": "Un dossier .minecraft, une instance d'un autre lanceur ou un simple dossier de jeu",
   "import.path": "Dossier de jeu",
@@ -381,7 +368,6 @@ const fr: Record<string, string> = {
   "import.pointAt": "Choisissez d'abord un dossier de jeu.",
   "import.browse": "Parcourir…",
   "import.folderTitle": "Choisir un dossier de jeu",
-
   "modpack.title": "Installer un modpack",
   "modpack.subtitle": "Un fichier .mrpack, Modrinth ou le catalogue officiel FTB",
   "modpack.sourceModrinth": "Modrinth",
@@ -404,7 +390,6 @@ const fr: Record<string, string> = {
   "modpack.phaseArchive": "Téléchargement de l'archive du pack",
   "modpack.phaseOverrides": "Application des fichiers de remplacement du pack",
   "modpack.pointAt": "Choisissez d'abord un fichier .mrpack.",
-
   "settings.dataDir": "Dossier de données",
   "settings.dataDirHint": "Contient instances/, versions/, libraries/ et assets/.",
   "settings.copy": "Copier",
@@ -449,7 +434,6 @@ const fr: Record<string, string> = {
   "settings.noBackground": "Aucune image d'arrière-plan",
   "settings.quitOnLaunch": "Quitter le lanceur au démarrage du jeu",
   "settings.quitOnLaunchHint": "Le jeu continue de tourner ; son journal est toujours écrit dans l'instance.",
-
   "onboarding.title": "Bienvenue dans TNTL (TNT Launcher)",
   "onboarding.body": "Téléchargements officiels Mojang, Fabric, Quilt, Forge et NeoForge, mods et packs Modrinth — sans miroir et sans télémétrie.",
   "onboarding.language": "Langue",
@@ -458,13 +442,11 @@ const fr: Record<string, string> = {
   "onboarding.importMc": "Importer .minecraft",
   "onboarding.later": "Regarder d'abord",
   "onboarding.start": "Commencer",
-
   "console.copy": "Copier",
   "console.copied": "Copié",
   "console.export": "Enregistrer…",
   "console.exported": "{file} enregistré",
   "console.exportEmpty": "Aucun journal à enregistrer pour l'instant.",
-
   "editor.datapacks": "Packs de données",
   "editor.datapacksHint": "Packs de données du monde ; les packs désactivés sont conservés hors du monde.",
   "editor.datapackWorld": "Monde",
@@ -475,11 +457,9 @@ const fr: Record<string, string> = {
   "editor.datapackDeleteConfirm": "Supprimer le pack de données {file} ?",
   "editor.folderPack": "dossier",
   "editor.runningLocked": "Cette instance est en cours d'exécution. Arrêtez le jeu pour modifier ses fichiers.",
-
   "nav.accounts": "Comptes",
   "app.accounts": "Comptes",
   "app.accountsSubtitle": "Sous quelle identité vous jouez, et à quoi vous ressemblez",
-
   "accounts.hint": "Les comptes hors ligne jouent sans connexion Microsoft. Un compte Microsoft débloque les vrais skins et les capes.",
   "accounts.addOffline": "Compte hors ligne",
   "accounts.addMicrosoft": "Compte Microsoft",
@@ -489,7 +469,7 @@ const fr: Record<string, string> = {
   "accounts.use": "Utiliser",
   "accounts.skin": "Skin",
   "accounts.remove": "Retirer",
-  "accounts.removeConfirm": "Retirer le compte « {name} » ? Les instances qui l'utilisent reviendront au compte par défaut du lanceur.",
+  "accounts.removeConfirm": "Supprimer le compte « {name} » ? Les instances qui l'utilisent prendront le compte actuel.",
   "accounts.removed": "{name} retiré",
   "accounts.added": "{name} ajouté",
   "accounts.switched": "Vous jouez maintenant en tant que {name}",
@@ -584,8 +564,8 @@ const fr: Record<string, string> = {
   "settings.curseforgeKeyHint": "Créez-en une sur curseforge.com et collez-la ici. Elle n'est envoyée que dans l'en-tête x-api-key ; TNTL_CURSEFORGE_API_KEY fonctionne aussi.",
   "settings.curseforgePlaceholder": "$2a$10$...",
   "editor.account": "Compte",
-  "editor.accountHint": "laissez vide pour le compte par défaut du lanceur",
-  "editor.accountDefault": "Par défaut du lanceur",
+  "editor.accountCurrent": "Compte actuel : {name}",
+  "editor.accountHint": "le compte de lancement de cette instance",
   "editor.ping": "Ping",
   "editor.pinging": "Ping…",
   "editor.noMotd": "(aucun message du jour)",
@@ -599,8 +579,10 @@ const fr: Record<string, string> = {
   "modpack.prev": "Précédent",
   "modpack.next": "Suivant",
   "editor.installDeps": "Installer {count} manquants",
+  "editor.upgradeDeps": "Mettre à jour les dépendances",
   "editor.depsInstalled": "{count} dépendances manquantes installées.",
   "editor.depsUnresolved": "Modrinth n'a aucune correspondance exacte pour : {list}",
+  "editor.depsUpToDate": "Toutes les dépendances sont à jour",
   "language.en": "English",
   "language.zh-CN": "简体中文",
   "language.es": "Español",
@@ -610,6 +592,17 @@ const fr: Record<string, string> = {
   "language.ru": "Русский",
   "language.ja": "日本語",
   "language.system": "Suivre le système",
+  "install.installedFlat": "Installé, mais aucune instance ne l'utilise",
+  "memory.advice": "Zone verte : {min}–{max} Mio ; jaune = juste, rouge = ne tournera pas",
+  "memory.zoneDanger": "Trop petit pour une version moderne, ou trop pour cette machine",
+  "memory.zoneWarn": "Fonctionne, mais comprime le système",
+  "memory.zoneOk": "Recommandé",
+  "memory.max": "Mémoire maximale",
+  "memory.min": "Mémoire initiale",
+  "memory.totalUnknown": "Mémoire système inconnue, bandes standard",
+  "memory.total": "Système : {gb} Go",
+  "memory.title": "Mémoire",
+  "editor.depsUpgraded": "{count} dépendances mises à jour",
 };
 
 export default fr;

@@ -3,14 +3,12 @@ const ru: Record<string, string> = {
   "nav.instances": "Сборки",
   "nav.install": "Установка",
   "nav.settings": "Настройки",
-
   "app.library": "Библиотека",
   "app.librarySubtitle": "Ваши миры в один клик",
   "app.install": "Установка",
   "app.installSubtitle": "Официальные релизы Mojang — прямо из источника",
   "app.settings": "Настройки",
   "app.settingsSubtitle": "Среда выполнения, хранилище и диагностика",
-  "app.refresh": "Обновить",
   "app.lastLog": "{name} · последний лог",
   "app.noLog": "(лога пока нет)",
   "app.deleteConfirm": "Удалить сборку «{name}» и её игровой каталог?",
@@ -26,7 +24,6 @@ const ru: Record<string, string> = {
   "app.droppedContent": "Установлен набор ресурсов {file}",
   "app.droppedWorld": "Мир {name} импортирован",
   "app.dropUnknown": "{file} — не мир, не сборка, не набор ресурсов и не архив экземпляра",
-
   "instances.search": "Поиск сборок",
   "instances.allGroups": "Все",
   "instances.noMatches": "Нет сборок, подходящих под фильтр.",
@@ -34,7 +31,6 @@ const ru: Record<string, string> = {
   "instances.importArchiveTitle": "Импорт архива сборки",
   "instances.archiveName": "Название сборки",
   "instances.openTitle": "Открыть сборку",
-
   "detail.back": "Назад в библиотеку",
   "detail.play": "Играть",
   "detail.stop": "Остановить",
@@ -51,7 +47,6 @@ const ru: Record<string, string> = {
   "detail.dangerZone": "Опасная зона",
   "detail.delete": "Удалить сборку",
   "detail.deleteHint": "Удаляет сборку и её игровой каталог. Отменить это нельзя.",
-
   "editor.identity": "Идентификация",
   "editor.group": "Группа",
   "editor.groupHint": "необязательно, используется для фильтрации",
@@ -87,7 +82,6 @@ const ru: Record<string, string> = {
   "editor.exportArchive": "Экспорт .zip",
   "editor.exportArchiveTitle": "Экспортировать эту сборку в zip-архив",
   "editor.archived": "Экспортировано {file} · файлов: {files} · {size}",
-
   "settings.launcher": "Лаунчер",
   "settings.launcherHint": "Загрузки и поведение окна.",
   "settings.concurrency": "Параллельные загрузки",
@@ -129,11 +123,9 @@ const ru: Record<string, string> = {
   "editor.hardcore": "хардкор",
   "import.versionPlaceholder": "необязательно, напр. 1.20.1",
   "settings.nothingToClean": "Нечего очищать",
-
   "action.cancel": "Отмена",
   "action.delete": "Удалить",
   "action.close": "Закрыть",
-
   "instances.emptyTitle": "Библиотека пуста",
   "instances.emptyHint": "Скачайте версию с официальных серверов Mojang — она появится здесь и будет готова к игре.",
   "instances.browse": "Обзор версий",
@@ -159,18 +151,17 @@ const ru: Record<string, string> = {
   "instances.stopTitle": "Остановить игру",
   "instances.logsTitle": "Логи",
   "instances.deleteShort": "Удалить",
-
   "console.stopGame": "Остановить игру",
   "console.loading": "Загрузка…",
   "console.following": "автопрокрутка",
   "console.paused": "пауза",
   "console.exit": "код выхода {code}",
-
   "install.searchPlaceholder": "Поиск версий",
   "install.releases": "Релизы",
   "install.snapshots": "Снапшоты",
   "install.reload": "Обновить список версий",
   "install.installed": "установлена",
+  "install.installedOpen": "Установлено — открыть экземпляр",
   "install.noMatch": "Нет версий по запросу «{query}».",
   "install.selectedVersion": "Выбранная версия",
   "install.modLoader": "Загрузчик модов",
@@ -201,7 +192,6 @@ const ru: Record<string, string> = {
   "install.pickBuild": "Сначала выберите сборку {loader}.",
   "install.loaderNoBuild": "Для {loader} нет сборки под {game}.",
   "install.loaderUnsupported": "{loader} не поддерживает {game}: только 1.3.2–1.13.2.",
-
   "install.local.title": "Установлено на этом компьютере",
   "install.local.empty": "Пока не установлено ни одной версии.",
   "install.local.usedBy": "Используется: {names}",
@@ -211,7 +201,6 @@ const ru: Record<string, string> = {
   "install.local.deleteConfirm": "Удалить файлы версии {id}? Игра может скачать их снова, но сначала нужно удалить сборки, которые её используют.",
   "install.local.cleanup": "Удалить неиспользуемые версии: {count}",
   "install.local.cleanupConfirm": "Удалить файлы версий, которые не используются: {count}? Общие библиотеки и ресурсы останутся.",
-
   "editor.saving": "Сохранение…",
   "editor.save": "Сохранить изменения",
   "editor.game": "Игра",
@@ -328,7 +317,6 @@ const ru: Record<string, string> = {
   "editor.export": "Экспорт .mrpack",
   "editor.exportPack": "Экспортировать эту сборку как модпак",
   "editor.exported": "Экспортировано {file} · файлов: {files} · {size}",
-
   "modrinth.title": "Обзор контента",
   "modrinth.source.modrinth": "Modrinth",
   "modrinth.source.curseforge": "CurseForge",
@@ -366,7 +354,6 @@ const ru: Record<string, string> = {
   "modrinth.installedVersion": "Установлено {name} {version}",
   "modrinth.dependency": " (зависимость)",
   "modrinth.skipped": "Уже установлено: {name}",
-
   "import.title": "Импорт .minecraft",
   "import.subtitle": "Папка .minecraft, сборка другого лаунчера или обычный игровой каталог",
   "import.path": "Игровой каталог",
@@ -381,7 +368,6 @@ const ru: Record<string, string> = {
   "import.pointAt": "Сначала выберите игровой каталог.",
   "import.browse": "Обзор…",
   "import.folderTitle": "Выберите игровой каталог",
-
   "modpack.title": "Установка модпака",
   "modpack.subtitle": "Файл .mrpack, Modrinth или официальный каталог FTB",
   "modpack.sourceModrinth": "Modrinth",
@@ -404,7 +390,6 @@ const ru: Record<string, string> = {
   "modpack.phaseArchive": "Загрузка архива модпака",
   "modpack.phaseOverrides": "Применение переопределений модпака",
   "modpack.pointAt": "Сначала выберите файл .mrpack.",
-
   "settings.dataDir": "Каталог данных",
   "settings.dataDirHint": "Содержит instances/, versions/, libraries/ и assets/.",
   "settings.copy": "Копировать",
@@ -449,7 +434,6 @@ const ru: Record<string, string> = {
   "settings.noBackground": "Без фонового изображения",
   "settings.quitOnLaunch": "Закрывать лаунчер при запуске игры",
   "settings.quitOnLaunchHint": "Игра продолжит работать; её лог по-прежнему пишется в сборку.",
-
   "onboarding.title": "Добро пожаловать в TNTL (TNT Launcher)",
   "onboarding.body": "Официальные загрузки Mojang, Fabric, Quilt, Forge и NeoForge, моды и модпаки Modrinth — без зеркал и телеметрии.",
   "onboarding.language": "Язык",
@@ -458,13 +442,11 @@ const ru: Record<string, string> = {
   "onboarding.importMc": "Импорт .minecraft",
   "onboarding.later": "Сначала осмотреться",
   "onboarding.start": "Начать",
-
   "console.copy": "Копировать",
   "console.copied": "Скопировано",
   "console.export": "Сохранить…",
   "console.exported": "Сохранено {file}",
   "console.exportEmpty": "Лога для сохранения пока нет.",
-
   "editor.datapacks": "Наборы данных",
   "editor.datapacksHint": "Наборы данных мира; отключённые хранятся вне мира.",
   "editor.datapackWorld": "Мир",
@@ -475,11 +457,9 @@ const ru: Record<string, string> = {
   "editor.datapackDeleteConfirm": "Удалить набор данных {file}?",
   "editor.folderPack": "папка",
   "editor.runningLocked": "Сборка запущена. Остановите игру, чтобы изменить её файлы.",
-
   "nav.accounts": "Аккаунты",
   "app.accounts": "Аккаунты",
   "app.accountsSubtitle": "Кем вы играете и как выглядите",
-
   "accounts.hint": "Офлайн-аккаунты играют без входа через Microsoft. Аккаунт Microsoft открывает настоящие скины и плащи.",
   "accounts.addOffline": "Офлайн-аккаунт",
   "accounts.addMicrosoft": "Аккаунт Microsoft",
@@ -489,7 +469,7 @@ const ru: Record<string, string> = {
   "accounts.use": "Использовать",
   "accounts.skin": "Скин",
   "accounts.remove": "Удалить",
-  "accounts.removeConfirm": "Удалить аккаунт «{name}»? Сборки, закреплённые за ним, вернутся к аккаунту лаунчера по умолчанию.",
+  "accounts.removeConfirm": "Удалить аккаунт «{name}»? Экземпляры, привязанные к нему, перейдут на текущий аккаунт.",
   "accounts.removed": "Удалено: {name}",
   "accounts.added": "Добавлено: {name}",
   "accounts.switched": "Теперь вы играете как {name}",
@@ -584,8 +564,8 @@ const ru: Record<string, string> = {
   "settings.curseforgeKeyHint": "Создайте его на curseforge.com и вставьте здесь. Он отправляется только в заголовке x-api-key; также работает TNTL_CURSEFORGE_API_KEY.",
   "settings.curseforgePlaceholder": "$2a$10$...",
   "editor.account": "Аккаунт",
-  "editor.accountHint": "оставьте пустым для аккаунта лаунчера по умолчанию",
-  "editor.accountDefault": "По умолчанию в лаунчере",
+  "editor.accountCurrent": "Текущий аккаунт: {name}",
+  "editor.accountHint": "аккаунт, с которым запускается этот экземпляр",
   "editor.ping": "Пинг",
   "editor.pinging": "Проверка пинга…",
   "editor.noMotd": "(нет описания)",
@@ -599,8 +579,10 @@ const ru: Record<string, string> = {
   "modpack.prev": "Назад",
   "modpack.next": "Вперёд",
   "editor.installDeps": "Установить недостающие: {count}",
+  "editor.upgradeDeps": "Обновить зависимости",
   "editor.depsInstalled": "Установлено недостающих зависимостей: {count}.",
   "editor.depsUnresolved": "В Modrinth нет точного совпадения для: {list}",
+  "editor.depsUpToDate": "Все зависимости уже актуальны",
   "language.en": "English",
   "language.zh-CN": "简体中文",
   "language.es": "Español",
@@ -610,6 +592,17 @@ const ru: Record<string, string> = {
   "language.ru": "Русский",
   "language.ja": "日本語",
   "language.system": "Как в системе",
+  "install.installedFlat": "Установлено, но не используется ни одним экземпляром",
+  "memory.advice": "Зелёная зона: {min}–{max} МиБ; жёлтая = впритык, красная = не запустится",
+  "memory.zoneDanger": "Слишком мало для новой версии или слишком много для этого ПК",
+  "memory.zoneWarn": "Работает, но давит на систему",
+  "memory.zoneOk": "Рекомендуется",
+  "memory.max": "Максимальная память",
+  "memory.min": "Начальная память",
+  "memory.totalUnknown": "Память системы неизвестна, стандартные зоны",
+  "memory.total": "Память системы: {gb} ГБ",
+  "memory.title": "Память",
+  "editor.depsUpgraded": "Обновлено зависимостей: {count}",
 };
 
 export default ru;

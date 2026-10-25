@@ -32,6 +32,12 @@ use tntl_store::RootLayout;
 
 pub use tntl_source::Http;
 
+/// System total memory read on Linux; the desktop shell overrides Windows.
+pub mod memory;
+
+/// Launchable band sizes the memory slider is drawn from.
+pub use memory::{MemoryAdvice, advice, advice_from_total, clamp_mb, system_memory_mb};
+
 /// Whether `pid` is a live process. Linux exposes this through `/proc`; on
 /// Windows the marker's age is the only cheap signal, so a leftover file stops
 /// blocking after a few hours.
@@ -2180,10 +2186,11 @@ impl Launcher {
             verify_assets: false,
         };
         let installer = Installer::new(&http, self.layout(), Environment::current());
-        let report = installer.install(&target, &options, progress)?;
+        let mut report = installer.install(&target, &options, progress)?;
         if let Some(name) = request.instance.as_deref() {
             let instance = Instance::new(name, &target);
             self.create_instance(&instance)?;
+            report.instance = Some(name.to_string());
         }
         Ok(report)
     }
@@ -2812,8 +2819,14 @@ impl Launcher {
         game_version: Option<&str>,
     ) -> Result<ModSearchPage> {
         let environment = self.environment(name)?;
+        // Browsing MUST narrow to the instance's loader: anything looser would
+        // put mods of a different loader on the shelf (a Forge build on a
+        // NeoForge instance), and a vanilla instance has no mod loader at all.
         let loader = match kind {
-            ProjectKind::Mod => environment.loader.clone().unwrap_or_default(),
+            ProjectKind::Mod => environment
+                .loader
+                .clone()
+                .with_context(|| format!("instance {name} has no mod loader; install Fabric or Quilt first"))?,
             ProjectKind::ResourcePack | ProjectKind::Shader => String::new(),
         };
         let game_version = game_version
@@ -2859,7 +2872,8 @@ impl Launcher {
     }
 
     /// Search a catalogue without an instance, for callers that already know
-    /// the game version and loader.
+    /// the game version and loader. Mods must name a loader: without one the
+    /// catalogue would answer across every loader and only ever be wrong.
     #[allow(clippy::too_many_arguments)]
     pub fn search_catalogue(
         &self,
@@ -2872,6 +2886,9 @@ impl Launcher {
         offset: u32,
         source: ContentSource,
     ) -> Result<ModSearchPage> {
+        if kind == ProjectKind::Mod && loader.trim().is_empty() {
+            bail!("a mod search needs a loader; install Fabric or Quilt first");
+        }
         let filter = if loader.is_empty() {
             Filter::any_loader(game_version)
         } else {
@@ -3142,6 +3159,22 @@ impl Launcher {
     /// reported. CurseForge files are matched through the source sidecar, so
     /// without a key the Modrinth results are still returned.
     pub fn check_updates(&self, name: &str, kind: ProjectKind) -> Result<Vec<ModUpdate>> {
+        self.updated_files(name, kind).map(|(updates, _)| updates)
+    }
+
+    /// The update list plus, for mods, the instance's dependency set. The
+    /// frontend filters the updates down to dependencies to offer the
+    /// "upgrade dependencies" button without a second catalogue round trip.
+    pub fn updated_files(&self, name: &str, kind: ProjectKind) -> Result<(Vec<ModUpdate>, HashSet<String>)> {
+        let deps = if kind == ProjectKind::Mod {
+            self.mods(name)?
+                .into_iter()
+                .filter(|module| module.enabled)
+                .flat_map(|module| module.dependency)
+                .collect::<HashSet<String>>()
+        } else {
+            HashSet::new()
+        };
         let (_, locals, filter) = self.local_content(name, kind)?;
         let http = Http::new()?;
         let mut updates = if locals.is_empty() {
@@ -3160,7 +3193,28 @@ impl Launcher {
                     .filter(|update| seen.insert(update.file.clone())),
             );
         }
-        Ok(updates)
+        Ok((updates, deps))
+    }
+
+    /// Updates that apply to the instance's dependencies: the jars required by
+    /// enabled mods that Modrinth or CurseForge published newer builds for.
+    /// The button downloads the newest build of each dependency; the mods that
+    /// need them stay untouched otherwise.
+    pub fn check_dependency_updates(&self, name: &str) -> Result<Vec<ModUpdate>> {
+        let environment = self.environment(name)?;
+        if environment.loader.is_none() {
+            bail!("instance {name} has no mod loader; install Fabric or Quilt first");
+        }
+        let (updates, deps) = self.updated_files(name, ProjectKind::Mod)?;
+        let dep_ids: HashSet<String> = deps.iter().map(|id| tntl_modrinth::normalize(id)).collect();
+        let mods = self.mods(name)?;
+        Ok(updates
+            .into_iter()
+            .filter(|update| {
+                mods.iter()
+                    .any(|module| module.file == update.file && dep_ids.contains(&tntl_modrinth::normalize(&module.id)))
+            })
+            .collect())
     }
 
     /// CurseForge updates for the files the sidecar knows, with the source

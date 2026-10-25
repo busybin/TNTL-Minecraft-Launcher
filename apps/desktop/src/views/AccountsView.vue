@@ -300,6 +300,8 @@ onUnmounted(stopLogin);
 
 <style scoped>
 .accounts-page {
+  flex: 1;
+  min-height: 0;
   display: flex;
   flex-direction: column;
   gap: 16px;

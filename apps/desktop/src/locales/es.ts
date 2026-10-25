@@ -3,14 +3,12 @@ const es: Record<string, string> = {
   "nav.instances": "Instancias",
   "nav.install": "Instalar",
   "nav.settings": "Ajustes",
-
   "app.library": "Biblioteca",
   "app.librarySubtitle": "Tus mundos, a un clic",
   "app.install": "Instalar",
   "app.installSubtitle": "Versiones oficiales de Mojang, directas de la fuente",
   "app.settings": "Ajustes",
   "app.settingsSubtitle": "Entorno de ejecución, almacenamiento y diagnóstico",
-  "app.refresh": "Actualizar",
   "app.lastLog": "{name} · último registro",
   "app.noLog": "(aún no hay registro)",
   "app.deleteConfirm": "¿Eliminar la instancia \"{name}\" y su directorio de juego?",
@@ -26,7 +24,6 @@ const es: Record<string, string> = {
   "app.droppedContent": "Paquete de recursos {file} instalado",
   "app.droppedWorld": "Mundo {name} importado",
   "app.dropUnknown": "{file} no es un mundo, paquete, paquete de recursos ni archivo de instancia",
-
   "instances.search": "Buscar instancias",
   "instances.allGroups": "Todas",
   "instances.noMatches": "Ninguna instancia coincide con el filtro actual.",
@@ -34,7 +31,6 @@ const es: Record<string, string> = {
   "instances.importArchiveTitle": "Importar un archivo de instancia",
   "instances.archiveName": "Nombre de la instancia",
   "instances.openTitle": "Abrir instancia",
-
   "detail.back": "Volver a la biblioteca",
   "detail.play": "Jugar",
   "detail.stop": "Detener",
@@ -51,7 +47,6 @@ const es: Record<string, string> = {
   "detail.dangerZone": "Zona de peligro",
   "detail.delete": "Eliminar instancia",
   "detail.deleteHint": "Elimina la instancia y su directorio de juego. No se puede deshacer.",
-
   "editor.identity": "Identidad",
   "editor.group": "Grupo",
   "editor.groupHint": "opcional, se usa para filtrar",
@@ -87,7 +82,6 @@ const es: Record<string, string> = {
   "editor.exportArchive": "Exportar .zip",
   "editor.exportArchiveTitle": "Exportar esta instancia como archivo zip",
   "editor.archived": "{file} exportado · {files} archivos · {size}",
-
   "settings.launcher": "Lanzador",
   "settings.launcherHint": "Descargas y comportamiento de la ventana.",
   "settings.concurrency": "Descargas en paralelo",
@@ -129,11 +123,9 @@ const es: Record<string, string> = {
   "editor.hardcore": "extremo",
   "import.versionPlaceholder": "opcional, p. ej. 1.20.1",
   "settings.nothingToClean": "No hay nada que limpiar",
-
   "action.cancel": "Cancelar",
   "action.delete": "Eliminar",
   "action.close": "Cerrar",
-
   "instances.emptyTitle": "Tu biblioteca está vacía",
   "instances.emptyHint": "Descarga una versión de los servidores oficiales de Mojang y aparecerá aquí, lista para jugar.",
   "instances.browse": "Ver versiones",
@@ -159,18 +151,17 @@ const es: Record<string, string> = {
   "instances.stopTitle": "Detener el juego",
   "instances.logsTitle": "Registros",
   "instances.deleteShort": "Eliminar",
-
   "console.stopGame": "Detener juego",
   "console.loading": "Cargando…",
   "console.following": "siguiendo",
   "console.paused": "en pausa",
   "console.exit": "salida {code}",
-
   "install.searchPlaceholder": "Buscar versiones",
   "install.releases": "Lanzamientos",
   "install.snapshots": "Instantáneas",
   "install.reload": "Recargar lista de versiones",
   "install.installed": "instalada",
+  "install.installedOpen": "Instalado — abrir instancia",
   "install.noMatch": "Ninguna versión coincide con \"{query}\".",
   "install.selectedVersion": "Versión seleccionada",
   "install.modLoader": "Cargador de mods",
@@ -201,7 +192,6 @@ const es: Record<string, string> = {
   "install.pickBuild": "Elige primero una compilación de {loader}.",
   "install.loaderNoBuild": "{loader} no tiene compilación para {game}.",
   "install.loaderUnsupported": "{loader} no admite {game}: solo cubre 1.3.2–1.13.2.",
-
   "install.local.title": "Instalado en esta máquina",
   "install.local.empty": "Aún no hay versiones instaladas.",
   "install.local.usedBy": "Usada por {names}",
@@ -211,7 +201,6 @@ const es: Record<string, string> = {
   "install.local.deleteConfirm": "¿Eliminar los archivos de la versión {id}? El juego puede volver a descargarlos, pero antes hay que quitar las instancias que la usan.",
   "install.local.cleanup": "Quitar {count} versión(es) sin uso",
   "install.local.cleanupConfirm": "¿Eliminar los archivos de {count} versión(es) sin uso? Las librerías y recursos compartidos se quedan.",
-
   "editor.saving": "Guardando…",
   "editor.save": "Guardar cambios",
   "editor.game": "Juego",
@@ -328,7 +317,6 @@ const es: Record<string, string> = {
   "editor.export": "Exportar .mrpack",
   "editor.exportPack": "Exportar esta instancia como modpack",
   "editor.exported": "{file} exportado · {files} archivos · {size}",
-
   "modrinth.title": "Explorar contenido",
   "modrinth.source.modrinth": "Modrinth",
   "modrinth.source.curseforge": "CurseForge",
@@ -366,7 +354,6 @@ const es: Record<string, string> = {
   "modrinth.installedVersion": "{name} {version} instalado",
   "modrinth.dependency": " (dependencia)",
   "modrinth.skipped": "Ya instalado: {name}",
-
   "import.title": "Importar .minecraft",
   "import.subtitle": "Una carpeta .minecraft, la instancia de otro lanzador o un directorio de juego cualquiera",
   "import.path": "Directorio de juego",
@@ -381,7 +368,6 @@ const es: Record<string, string> = {
   "import.pointAt": "Elige primero un directorio de juego.",
   "import.browse": "Examinar…",
   "import.folderTitle": "Elige un directorio de juego",
-
   "modpack.title": "Instalar un modpack",
   "modpack.subtitle": "Un archivo .mrpack, Modrinth o el catálogo oficial de FTB",
   "modpack.sourceModrinth": "Modrinth",
@@ -404,7 +390,6 @@ const es: Record<string, string> = {
   "modpack.phaseArchive": "Descargando el archivo del pack",
   "modpack.phaseOverrides": "Aplicando las sobrescrituras del pack",
   "modpack.pointAt": "Elige primero un archivo .mrpack.",
-
   "settings.dataDir": "Directorio de datos",
   "settings.dataDirHint": "Contiene instances/, versions/, libraries/ y assets/.",
   "settings.copy": "Copiar",
@@ -449,7 +434,6 @@ const es: Record<string, string> = {
   "settings.noBackground": "Sin imagen de fondo",
   "settings.quitOnLaunch": "Cerrar el lanzador cuando empiece el juego",
   "settings.quitOnLaunchHint": "El juego sigue funcionando; su registro se sigue escribiendo en la instancia.",
-
   "onboarding.title": "Bienvenido a TNTL (TNT Launcher)",
   "onboarding.body": "Descargas oficiales de Mojang, Fabric, Quilt, Forge y NeoForge, mods y packs de Modrinth: sin espejos y sin telemetría.",
   "onboarding.language": "Idioma",
@@ -458,13 +442,11 @@ const es: Record<string, string> = {
   "onboarding.importMc": "Importar .minecraft",
   "onboarding.later": "Mirar primero",
   "onboarding.start": "Empezar",
-
   "console.copy": "Copiar",
   "console.copied": "Copiado",
   "console.export": "Guardar…",
   "console.exported": "Guardado en {file}",
   "console.exportEmpty": "Aún no hay registro que guardar.",
-
   "editor.datapacks": "Paquetes de datos",
   "editor.datapacksHint": "Paquetes de datos del mundo; los desactivados se guardan fuera del mundo.",
   "editor.datapackWorld": "Mundo",
@@ -475,11 +457,9 @@ const es: Record<string, string> = {
   "editor.datapackDeleteConfirm": "¿Eliminar el paquete de datos {file}?",
   "editor.folderPack": "carpeta",
   "editor.runningLocked": "Esta instancia está en ejecución. Detén el juego para cambiar sus archivos.",
-
   "nav.accounts": "Cuentas",
   "app.accounts": "Cuentas",
   "app.accountsSubtitle": "Con quién juegas y cómo te ves",
-
   "accounts.hint": "Las cuentas sin conexión permiten jugar sin iniciar sesión en Microsoft. Una cuenta de Microsoft desbloquea aspectos y capas reales.",
   "accounts.addOffline": "Cuenta sin conexión",
   "accounts.addMicrosoft": "Cuenta de Microsoft",
@@ -489,7 +469,7 @@ const es: Record<string, string> = {
   "accounts.use": "Usar",
   "accounts.skin": "Aspecto",
   "accounts.remove": "Quitar",
-  "accounts.removeConfirm": "¿Quitar la cuenta \"{name}\"? Las instancias que la fijan volverán a la cuenta predeterminada del lanzador.",
+  "accounts.removeConfirm": "¿Quitar la cuenta \"{name}\"? Las instancias fijadas a ella pasarán a la cuenta actual.",
   "accounts.removed": "{name} quitada",
   "accounts.added": "{name} añadida",
   "accounts.switched": "Ahora juegas como {name}",
@@ -584,8 +564,8 @@ const es: Record<string, string> = {
   "settings.curseforgeKeyHint": "Crea una en curseforge.com y pégala aquí. Solo se envía en la cabecera x-api-key; TNTL_CURSEFORGE_API_KEY también sirve.",
   "settings.curseforgePlaceholder": "$2a$10$...",
   "editor.account": "Cuenta",
-  "editor.accountHint": "déjalo vacío para usar la cuenta predeterminada del lanzador",
-  "editor.accountDefault": "Predeterminada del lanzador",
+  "editor.accountCurrent": "Cuenta actual: {name}",
+  "editor.accountHint": "la cuenta con la que inicia esta instancia",
   "editor.ping": "Ping",
   "editor.pinging": "Midiendo…",
   "editor.noMotd": "(sin MOTD)",
@@ -599,8 +579,10 @@ const es: Record<string, string> = {
   "modpack.prev": "Anterior",
   "modpack.next": "Siguiente",
   "editor.installDeps": "Instalar {count} faltantes",
+  "editor.upgradeDeps": "Actualizar dependencias",
   "editor.depsInstalled": "{count} dependencias que faltaban instaladas.",
   "editor.depsUnresolved": "Modrinth no tiene una coincidencia exacta para: {list}",
+  "editor.depsUpToDate": "Todas las dependencias están en su versión más reciente",
   "language.en": "English",
   "language.zh-CN": "简体中文",
   "language.es": "Español",
@@ -610,6 +592,17 @@ const es: Record<string, string> = {
   "language.ru": "Русский",
   "language.ja": "日本語",
   "language.system": "Seguir el sistema",
+  "install.installedFlat": "Instalado, pero ninguna instancia lo usa",
+  "memory.advice": "Zona verde: {min}–{max} MiB; amarillo = justo, rojo = no funcionará",
+  "memory.zoneDanger": "Demasiado poco para una versión moderna, o demasiado para esta máquina",
+  "memory.zoneWarn": "Funciona, pero aprieta el sistema",
+  "memory.zoneOk": "Recomendado",
+  "memory.max": "Memoria máxima",
+  "memory.min": "Memoria inicial",
+  "memory.totalUnknown": "Memoria del sistema desconocida, bandas estándar",
+  "memory.total": "Sistema: {gb} GB",
+  "memory.title": "Memoria",
+  "editor.depsUpgraded": "Se actualizaron {count} dependencias",
 };
 
 export default es;

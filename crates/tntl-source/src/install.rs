@@ -38,6 +38,9 @@ pub struct InstallReport {
     pub downloaded: usize,
     pub skipped: usize,
     pub bytes: u64,
+    /// Instance the caller registered from this install, if any.
+    #[serde(default)]
+    pub instance: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -228,6 +231,7 @@ impl<'a> Installer<'a> {
                 downloaded: downloaded + asset_downloaded,
                 skipped: skipped + asset_skipped,
                 bytes,
+                ..Default::default()
             });
         }
 
@@ -236,6 +240,7 @@ impl<'a> Installer<'a> {
             downloaded,
             skipped,
             bytes,
+            ..Default::default()
         })
     }
 

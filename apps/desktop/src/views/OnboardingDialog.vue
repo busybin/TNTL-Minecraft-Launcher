@@ -99,6 +99,8 @@ async function finish(action: "close" | "install" | "importMc") {
 
 .onboarding {
   width: min(560px, 100%);
+  max-height: calc(100vh - 72px);
+  overflow-y: auto;
   display: flex;
   flex-direction: column;
   gap: 16px;

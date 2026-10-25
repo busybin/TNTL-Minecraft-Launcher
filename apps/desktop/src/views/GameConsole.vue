@@ -217,6 +217,7 @@ header strong {
 
 .body {
   flex: 1;
+  min-height: 0;
   padding: 14px 18px;
   font-size: 11.5px;
   line-height: 1.62;

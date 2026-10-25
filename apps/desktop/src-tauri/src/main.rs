@@ -44,6 +44,8 @@ struct InstallDone {
     downloaded: usize,
     skipped: usize,
     bytes: u64,
+    /// Instance registered with the install, when one was requested.
+    instance: Option<String>,
 }
 
 #[derive(Clone, Serialize)]
@@ -224,6 +226,7 @@ async fn install_version(
                         downloaded: report.downloaded,
                         skipped: report.skipped,
                         bytes: report.bytes,
+                        instance: report.instance,
                     },
                 );
                 Ok(())
@@ -629,6 +632,46 @@ async fn install_projects(
     })
     .await
     .map_err(message)?
+}
+
+#[tauri::command]
+async fn check_dependency_updates(
+    state: State<'_, AppState>,
+    instance: String,
+) -> Result<Vec<tntl_app::ModUpdate>, String> {
+    let launcher = state_launcher(&state);
+    tauri::async_runtime::spawn_blocking(move || {
+        launcher
+            .check_dependency_updates(&instance)
+            .map_err(message)
+    })
+    .await
+    .map_err(message)?
+}
+
+/// Bands the memory slider draws: green = sane, yellow = squeezes the OS,
+/// red = will not run a modern build or would starve the machine.
+#[tauri::command]
+async fn memory_advice() -> Result<tntl_app::MemoryAdvice, String> {
+    Ok(tntl_app::advice_from_total(total_memory_mb()))
+}
+
+#[cfg(target_os = "linux")]
+fn total_memory_mb() -> Option<u64> {
+    tntl_app::system_memory_mb()
+}
+
+#[cfg(target_os = "windows")]
+fn total_memory_mb() -> Option<u64> {
+    use sysinfo::System;
+    let mut system = System::new();
+    system.refresh_memory();
+    Some(system.total_memory() / (1024 * 1024))
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "windows")))]
+fn total_memory_mb() -> Option<u64> {
+    None
 }
 
 #[tauri::command]
@@ -1738,6 +1781,8 @@ fn main() {
             list_content,
             set_content_enabled,
             check_updates,
+            check_dependency_updates,
+            memory_advice,
             update_content,
             check_pack_update,
             update_pack,

@@ -38,6 +38,10 @@ pub struct ModInfo {
     /// Required mod ids that no installed jar provides.
     #[serde(default)]
     pub missing_dependencies: Vec<String>,
+    /// Every mod id this jar requires, satisfied or not. The union across
+    /// enabled jars is the instance's dependency set.
+    #[serde(default)]
+    pub dependency: Vec<String>,
     /// Another installed jar declares the same mod id.
     #[serde(default)]
     pub duplicate: bool,
@@ -96,6 +100,7 @@ pub fn scan(dir: &Path) -> io::Result<Vec<ModInfo>> {
             modified,
             file,
             missing_dependencies: Vec::new(),
+            dependency: Vec::new(),
             duplicate: false,
         };
         mods.push((info, depends, provides));
@@ -118,14 +123,23 @@ pub fn scan(dir: &Path) -> io::Result<Vec<ModInfo>> {
         .collect();
     let fabric_api = installed.iter().any(|id| id == "fabric-api");
     for (info, depends, _) in &mut mods {
-        info.missing_dependencies = depends
+        // Everything this mod requires that the loader itself does not
+        // provide: the frontend unions it into "this instance's
+        // dependencies", while `missing_dependencies` drives the download hint.
+        info.dependency = depends
+            .iter()
+            .filter(|dependency| sane_id(dependency))
+            .cloned()
+            .collect();
+        info.dependency.sort();
+        info.dependency.dedup();
+        info.missing_dependencies = info
+            .dependency
             .iter()
             .filter(|dependency| !installed.iter().any(|id| id == *dependency))
             .filter(|dependency| !(fabric_api && dependency.starts_with("fabric-")))
             .cloned()
             .collect();
-        info.missing_dependencies.sort();
-        info.missing_dependencies.dedup();
     }
     let mut mods: Vec<ModInfo> = mods.into_iter().map(|(info, _, _)| info).collect();
     mods.sort_by_key(|entry| entry.name.to_lowercase());
@@ -465,11 +479,30 @@ impl Dependency {
 
 fn toml_value(value: &str) -> String {
     let value = value.trim();
+    // A quoted value may be followed by an inline comment, e.g.
+    // `modId="forge" #mandatory`. Stop at the quote that closes the value;
+    // everything after it is a comment. Splitting on `#` would have kept the
+    // quote inside the id ("forge" #mandatory) and turned the loader itself
+    // into a missing dependency.
+    if let Some(rest) = value.strip_prefix('"')
+        && let Some(end) = rest.find('"')
+    {
+        return rest[..end].to_string();
+    }
     let unquoted = match value.split_once('#') {
-        Some((head, _)) if !head.contains('"') => head.trim(),
+        Some((head, _)) => head.trim(),
         _ => value,
     };
     unquoted.trim_matches('"').trim().to_string()
+}
+
+/// A dependency id that a loader can ever resolve: letters, digits and the
+/// separators used by real mods.
+fn sane_id(id: &str) -> bool {
+    !id.is_empty()
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == '.')
 }
 
 #[cfg(test)]
@@ -579,6 +612,25 @@ mod tests {
         assert_eq!(enabled.file_name().unwrap(), "example.jar");
         assert!(scan(&dir.join("mods")).unwrap()[0].enabled);
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn mods_toml_inline_comments_stay_out_of_ids() {
+        // A quoted value with a trailing `#comment` used to produce the id
+        // `forge" #mandatory`, so the loader itself showed up as a missing
+        // dependency and the deps button looked up Modrinth for it.
+        let toml = br#"
+[[dependencies."generator"]]
+modId="forge"
+mandatory=true
+versionRange="[41,)"
+
+[[dependencies."generator"]]
+modId="woodenhopper" #mandatory
+versionRange="[1.6,)"
+"#;
+        let metadata = parse_mods_toml(toml, ModLoader::Forge);
+        assert_eq!(metadata.depends, vec!["woodenhopper"]);
     }
 
     #[test]

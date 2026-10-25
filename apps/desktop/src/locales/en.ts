@@ -3,14 +3,12 @@ const en: Record<string, string> = {
   "nav.instances": "Instances",
   "nav.install": "Install",
   "nav.settings": "Settings",
-
   "app.library": "Library",
   "app.librarySubtitle": "Your worlds, one click away",
   "app.install": "Install",
   "app.installSubtitle": "Official Mojang releases, straight from the source",
   "app.settings": "Settings",
   "app.settingsSubtitle": "Runtime, storage and diagnostics",
-  "app.refresh": "Refresh",
   "app.lastLog": "{name} · last log",
   "app.noLog": "(no log yet)",
   "app.deleteConfirm": "Delete instance \"{name}\" and its game directory?",
@@ -26,7 +24,6 @@ const en: Record<string, string> = {
   "app.droppedContent": "Installed resource pack {file}",
   "app.droppedWorld": "Imported world {name}",
   "app.dropUnknown": "{file} is not a world, pack, resource pack or instance archive",
-
   "instances.search": "Search instances",
   "instances.allGroups": "All",
   "instances.noMatches": "No instance matches the current filter.",
@@ -34,7 +31,6 @@ const en: Record<string, string> = {
   "instances.importArchiveTitle": "Import an instance archive",
   "instances.archiveName": "Instance name",
   "instances.openTitle": "Open instance",
-
   "detail.back": "Back to library",
   "detail.play": "Play",
   "detail.stop": "Stop",
@@ -51,7 +47,6 @@ const en: Record<string, string> = {
   "detail.dangerZone": "Danger zone",
   "detail.delete": "Delete instance",
   "detail.deleteHint": "Deletes the instance and its game directory. This cannot be undone.",
-
   "editor.identity": "Identity",
   "editor.group": "Group",
   "editor.groupHint": "optional, used for filtering",
@@ -87,7 +82,6 @@ const en: Record<string, string> = {
   "editor.exportArchive": "Export .zip",
   "editor.exportArchiveTitle": "Export this instance as a zip archive",
   "editor.archived": "Exported {file} · {files} files · {size}",
-
   "settings.launcher": "Launcher",
   "settings.launcherHint": "Downloads and window behaviour.",
   "settings.concurrency": "Parallel downloads",
@@ -129,11 +123,9 @@ const en: Record<string, string> = {
   "editor.hardcore": "hardcore",
   "import.versionPlaceholder": "optional, e.g. 1.20.1",
   "settings.nothingToClean": "Nothing to clean up",
-
   "action.cancel": "Cancel",
   "action.delete": "Delete",
   "action.close": "Close",
-
   "instances.emptyTitle": "Your library is empty",
   "instances.emptyHint": "Grab a version from the official Mojang servers and it will land here, ready to play.",
   "instances.browse": "Browse versions",
@@ -159,18 +151,17 @@ const en: Record<string, string> = {
   "instances.stopTitle": "Stop the game",
   "instances.logsTitle": "Logs",
   "instances.deleteShort": "Delete",
-
   "console.stopGame": "Stop game",
   "console.loading": "Loading…",
   "console.following": "following",
   "console.paused": "paused",
   "console.exit": "exit {code}",
-
   "install.searchPlaceholder": "Search versions",
   "install.releases": "Releases",
   "install.snapshots": "Snapshots",
   "install.reload": "Reload version list",
   "install.installed": "installed",
+  "install.installedOpen": "Installed — open instance",
   "install.noMatch": "No version matches “{query}”.",
   "install.selectedVersion": "Selected version",
   "install.modLoader": "Mod loader",
@@ -201,7 +192,6 @@ const en: Record<string, string> = {
   "install.pickBuild": "Pick a {loader} build first.",
   "install.loaderNoBuild": "{loader} has no build for {game}.",
   "install.loaderUnsupported": "{loader} does not support {game}: it only covers 1.3.2–1.13.2.",
-
   "install.local.title": "Installed on this machine",
   "install.local.empty": "No versions installed yet.",
   "install.local.usedBy": "Used by {names}",
@@ -211,7 +201,6 @@ const en: Record<string, string> = {
   "install.local.deleteConfirm": "Delete the version files of {id}? The game can re-download them, but any instances using it must be removed first.",
   "install.local.cleanup": "Remove {count} unused version(s)",
   "install.local.cleanupConfirm": "Delete the version files of {count} unused version(s)? Shared libraries and assets stay.",
-
   "editor.saving": "Saving…",
   "editor.save": "Save changes",
   "editor.game": "Game",
@@ -328,7 +317,6 @@ const en: Record<string, string> = {
   "editor.export": "Export .mrpack",
   "editor.exportPack": "Export this instance as a modpack",
   "editor.exported": "Exported {file} · {files} files · {size}",
-
   "modrinth.title": "Browse content",
   "modrinth.source.modrinth": "Modrinth",
   "modrinth.source.curseforge": "CurseForge",
@@ -366,7 +354,6 @@ const en: Record<string, string> = {
   "modrinth.installedVersion": "Installed {name} {version}",
   "modrinth.dependency": " (dependency)",
   "modrinth.skipped": "Already installed: {name}",
-
   "import.title": "Import .minecraft",
   "import.subtitle": "A .minecraft folder, another launcher's instance, or a plain game directory",
   "import.path": "Game directory",
@@ -381,7 +368,6 @@ const en: Record<string, string> = {
   "import.pointAt": "Pick a game directory first.",
   "import.browse": "Browse…",
   "import.folderTitle": "Pick a game directory",
-
   "modpack.title": "Install a modpack",
   "modpack.subtitle": "A .mrpack file, Modrinth, or the official FTB catalogue",
   "modpack.sourceModrinth": "Modrinth",
@@ -404,7 +390,6 @@ const en: Record<string, string> = {
   "modpack.phaseArchive": "Downloading the pack archive",
   "modpack.phaseOverrides": "Applying pack overrides",
   "modpack.pointAt": "Pick a .mrpack file first.",
-
   "settings.dataDir": "Data directory",
   "settings.dataDirHint": "Holds instances/, versions/, libraries/ and assets/.",
   "settings.copy": "Copy",
@@ -449,7 +434,6 @@ const en: Record<string, string> = {
   "settings.noBackground": "No background image",
   "settings.quitOnLaunch": "Quit launcher when the game starts",
   "settings.quitOnLaunchHint": "The game keeps running; its log is still written to the instance.",
-
   "onboarding.title": "Welcome to TNTL (TNT Launcher)",
   "onboarding.body": "Official Mojang downloads, Fabric, Quilt, Forge and NeoForge, Modrinth mods and packs — no mirrors and no telemetry.",
   "onboarding.language": "Language",
@@ -458,13 +442,11 @@ const en: Record<string, string> = {
   "onboarding.importMc": "Import .minecraft",
   "onboarding.later": "Look around first",
   "onboarding.start": "Get started",
-
   "console.copy": "Copy",
   "console.copied": "Copied",
   "console.export": "Save…",
   "console.exported": "Saved {file}",
   "console.exportEmpty": "There is no log to save yet.",
-
   "editor.datapacks": "Datapacks",
   "editor.datapacksHint": "World datapacks; switched-off packs are kept outside the world.",
   "editor.datapackWorld": "World",
@@ -475,11 +457,9 @@ const en: Record<string, string> = {
   "editor.datapackDeleteConfirm": "Delete datapack {file}?",
   "editor.folderPack": "folder",
   "editor.runningLocked": "This instance is running. Stop the game to change its files.",
-
   "nav.accounts": "Accounts",
   "app.accounts": "Accounts",
   "app.accountsSubtitle": "Who you play as, and how you look",
-
   "accounts.hint": "Offline accounts play without a Microsoft login. A Microsoft account unlocks real skins and capes.",
   "accounts.addOffline": "Offline account",
   "accounts.addMicrosoft": "Microsoft account",
@@ -489,7 +469,7 @@ const en: Record<string, string> = {
   "accounts.use": "Use",
   "accounts.skin": "Skin",
   "accounts.remove": "Remove",
-  "accounts.removeConfirm": "Remove the account \"{name}\"? Instances that pin it fall back to the launcher default.",
+  "accounts.removeConfirm": "Remove account \"{name}\"? Instances pinned to it fall back to the current one.",
   "accounts.removed": "Removed {name}",
   "accounts.added": "Added {name}",
   "accounts.switched": "Now playing as {name}",
@@ -584,8 +564,8 @@ const en: Record<string, string> = {
   "settings.curseforgeKeyHint": "Create one on curseforge.com and paste it here. It is only sent in the x-api-key header; TNTL_CURSEFORGE_API_KEY also works.",
   "settings.curseforgePlaceholder": "$2a$10$...",
   "editor.account": "Account",
-  "editor.accountHint": "leave empty for the launcher default",
-  "editor.accountDefault": "Launcher default",
+  "editor.accountCurrent": "Current account: {name}",
+  "editor.accountHint": "the account this instance launches with",
   "editor.ping": "Ping",
   "editor.pinging": "Pinging…",
   "editor.noMotd": "(no MOTD)",
@@ -599,8 +579,10 @@ const en: Record<string, string> = {
   "modpack.prev": "Previous",
   "modpack.next": "Next",
   "editor.installDeps": "Install {count} missing",
+  "editor.upgradeDeps": "Upgrade dependencies",
   "editor.depsInstalled": "Installed {count} missing dependencies.",
   "editor.depsUnresolved": "Modrinth has no exact match for: {list}",
+  "editor.depsUpToDate": "All dependencies are on their newest build",
   "language.en": "English",
   "language.zh-CN": "简体中文",
   "language.es": "Español",
@@ -610,6 +592,17 @@ const en: Record<string, string> = {
   "language.ru": "Русский",
   "language.ja": "日本語",
   "language.system": "Follow system",
+  "install.installedFlat": "Installed, but no instance uses it",
+  "memory.advice": "Green band: {min}–{max} MiB; yellow = tight, red = will not run",
+  "memory.zoneDanger": "Too small for a modern build, or too big for this machine",
+  "memory.zoneWarn": "Works, but squeezes the system",
+  "memory.zoneOk": "Recommended",
+  "memory.max": "Maximum memory",
+  "memory.min": "Initial memory",
+  "memory.totalUnknown": "System memory unknown, using standard bands",
+  "memory.total": "System: {gb} GB",
+  "memory.title": "Memory",
+  "editor.depsUpgraded": "Upgraded {count} dependencies",
 };
 
 export default en;

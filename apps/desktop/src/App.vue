@@ -12,6 +12,7 @@ import {
   type UnlistenFn,
 } from "./api";
 import Icon from "./components/Icon.vue";
+import SkinHead from "./components/SkinHead.vue";
 import JavaPrompt from "./components/JavaPrompt.vue";
 import InstancesView from "./views/InstancesView.vue";
 import InstallView from "./views/InstallView.vue";
@@ -57,6 +58,27 @@ const accountName = ref("");
 const accountError = ref<string | null>(null);
 const accountBusy = ref(false);
 const pendingLaunch = ref<string | null>(null);
+
+/** Avatar of the account that will launch games, shown in the rail's foot. */
+const currentAccount = computed(
+  () => bootstrap.value?.accounts.accounts.find((entry) => entry.id === bootstrap.value?.accounts.current) ?? null,
+);
+const currentAccountSkin = ref<ArrayBuffer | null>(null);
+watch(
+  currentAccount,
+  async (account) => {
+    if (!account?.has_skin) {
+      currentAccountSkin.value = null;
+      return;
+    }
+    try {
+      currentAccountSkin.value = await api.accountSkin(account.id);
+    } catch {
+      currentAccountSkin.value = null;
+    }
+  },
+  { immediate: true },
+);
 const modpackOpen = ref(false);
 const modpackPath = ref<string | null>(null);
 const settings = ref<LauncherSettings>({
@@ -225,11 +247,6 @@ async function showLog(name: string) {
   } finally {
     logLoading.value = false;
   }
-}
-
-function refreshAll() {
-  if (detailInstance.value) reloadTick.value += 1;
-  refresh();
 }
 
 function goPage(next: Page) {
@@ -454,7 +471,12 @@ onMounted(async () => {
   onboardingOpen.value = !settings.value.onboarded;
   for (const listen of [
     () => events.onGameLine((line) => pushLine(line)),
-    () => events.onInstallDone(() => void refresh()),
+    () =>
+      events.onInstallDone((done) => {
+        void refresh();
+        // Jump straight to the instance the install just registered.
+        if (done.instance) openDetail(done.instance);
+      }),
     () =>
       getCurrentWindow().onDragDropEvent((event) => {
         if (event.payload.type === "drop") void onDrop(event.payload.paths);
@@ -507,8 +529,12 @@ onUnmounted(() => {
       </nav>
 
       <div class="rail-foot">
-        <button class="icon" :title="t('app.refresh')" @click="refreshAll">
-          <Icon name="refresh" />
+        <button
+          class="account-pill"
+          :title="currentAccount ? currentAccount.name : t('accounts.title')"
+          @click="goPage('accounts')"
+        >
+          <SkinHead :bytes="currentAccountSkin" :size="38" />
         </button>
       </div>
     </aside>
@@ -572,6 +598,7 @@ onUnmounted(() => {
             key="install"
             :installed="bootstrap?.installed_versions ?? []"
             @installed="refresh"
+            @open="(name: string) => { if (name) openDetail(name); }"
             @console="showLog"
           />
 
@@ -783,9 +810,20 @@ nav {
   margin-top: auto;
 }
 
-.rail-foot .icon {
-  width: 38px;
-  height: 38px;
+.account-pill {
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border-radius: 12px;
+  display: grid;
+  place-items: center;
+  border-color: var(--border);
+  background: var(--surface-3);
+  overflow: hidden;
+}
+
+.account-pill:hover {
+  border-color: rgba(92, 224, 140, 0.35);
 }
 
 main {

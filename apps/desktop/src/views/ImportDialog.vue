@@ -125,6 +125,8 @@ async function run() {
 
 .dialog {
   width: min(520px, 100%);
+  max-height: calc(100vh - 56px);
+  overflow-y: auto;
   display: flex;
   flex-direction: column;
   gap: 14px;

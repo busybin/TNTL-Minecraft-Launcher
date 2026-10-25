@@ -844,7 +844,7 @@ fn is_installed(project: &Project, installed_ids: &[String]) -> bool {
     matches_project(&project.slug, installed_ids) || matches_project(&project.id, installed_ids)
 }
 
-fn normalize(value: &str) -> String {
+pub fn normalize(value: &str) -> String {
     value
         .to_ascii_lowercase()
         .chars()

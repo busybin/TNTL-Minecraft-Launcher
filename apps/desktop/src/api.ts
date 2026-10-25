@@ -93,6 +93,8 @@ export interface ModInfo {
   /** Seconds since the Unix epoch, 0 when unknown. */
   modified: number;
   missing_dependencies: string[];
+  /** Every mod id this jar requires, satisfied or not. */
+  dependency: string[];
   duplicate: boolean;
 }
 
@@ -495,6 +497,17 @@ export interface InstallDone {
   downloaded: number;
   skipped: number;
   bytes: number;
+  /** Instance registered with the install, when one was requested. */
+  instance: string | null;
+}
+
+/** Band edges for the memory slider, in MiB. */
+export interface MemoryAdvice {
+  total_mb: number | null;
+  green_min_mb: number;
+  green_max_mb: number;
+  warn_max_mb: number;
+  limit_mb: number;
 }
 
 export type PackProgress =
@@ -683,6 +696,8 @@ export const api = {
     invoke<InstalledMod[]>("install_mods", { instance, projects }),
   installMissingDeps: (instance: string) =>
     invoke<{ installed: InstalledMod[]; unresolved: string[] }>("install_missing_deps", { instance }),
+  checkDeps: (instance: string) => invoke<ModUpdate[]>("check_dependency_updates", { instance }),
+  memoryAdvice: () => invoke<MemoryAdvice>("memory_advice"),
   checkUpdates: (instance: string, kind: ProjectKind) =>
     invoke<ModUpdate[]>("check_updates", { instance, kind }),
   updateContent: (instance: string, kind: ProjectKind, files: string[]) =>
