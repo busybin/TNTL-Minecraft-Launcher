@@ -1803,6 +1803,52 @@ async fn install_modpack_project(
 }
 
 #[tauri::command]
+async fn search_curseforge_packs(
+    state: State<'_, AppState>,
+    query: String,
+    sort: String,
+    limit: u32,
+    offset: u32,
+) -> Result<tntl_app::CursePackPage, String> {
+    let launcher = state_launcher(&state);
+    tauri::async_runtime::spawn_blocking(move || {
+        launcher
+            .search_curseforge_packs(&query, &sort, limit, offset)
+            .map_err(message)
+    })
+    .await
+    .map_err(message)?
+}
+
+#[tauri::command]
+async fn install_curseforge_pack(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    project_id: u64,
+    file_id: Option<u64>,
+    instance_name: Option<String>,
+) -> Result<tntl_app::ModpackReport, String> {
+    let launcher = state_launcher(&state);
+    tauri::async_runtime::spawn_blocking(move || {
+        launcher
+            .install_curseforge_pack(
+                project_id,
+                file_id,
+                instance_name.as_deref(),
+                &|event| {
+                    let _ = app.emit("install-progress", &event);
+                },
+                &|event| {
+                    let _ = app.emit("pack-progress", &event);
+                },
+            )
+            .map_err(message)
+    })
+    .await
+    .map_err(message)?
+}
+
+#[tauri::command]
 async fn search_ftb_packs(
     state: State<'_, AppState>,
     query: String,
@@ -2169,6 +2215,8 @@ fn main() {
             poll_msa_login,
             search_modpacks,
             install_modpack_project,
+            search_curseforge_packs,
+            install_curseforge_pack,
             search_ftb_packs,
             ftb_pack,
             install_ftb_pack,

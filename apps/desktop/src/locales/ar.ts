@@ -382,6 +382,7 @@ const ar: Record<string, string> = {
   "modpack.title": "تثبيت حزمة تعديلات",
   "modpack.subtitle": "ملف .mrpack، أو Modrinth، أو كتالوج FTB الرسمي",
   "modpack.sourceModrinth": "Modrinth",
+  "modpack.sourceCurseforge": "CurseForge",
   "modpack.sourceFtb": "FTB",
   "modpack.installs": "{count} تثبيت",
   "modpack.path": "ملف .mrpack",

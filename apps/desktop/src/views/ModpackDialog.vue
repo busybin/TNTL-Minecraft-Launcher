@@ -4,6 +4,7 @@ import {
   api,
   events,
   formatBytes,
+  type CursePack,
   type FtbPack,
   type InstallEvent,
   type ModpackInfo,
@@ -49,13 +50,62 @@ const packLoading = ref(false);
 const packError = ref<string | null>(null);
 const browsing = ref(false);
 
-const source = ref<"modrinth" | "ftb">("modrinth");
+const source = ref<"modrinth" | "curseforge" | "ftb">("modrinth");
 const sort = ref<SearchIndex>("downloads");
 const SORTS: SearchIndex[] = ["downloads", "follows", "newest", "updated", "relevance"];
 const ftbPacks = ref<FtbPack[]>([]);
 const ftbLoading = ref(false);
 const ftbError = ref<string | null>(null);
 const ftbChoice = ref<Record<number, number>>({});
+
+const cursePacks = ref<CursePack[]>([]);
+const curseTotal = ref(0);
+const curseOffset = ref(0);
+const curseLoading = ref(false);
+const curseError = ref<string | null>(null);
+const curseChoice = ref<Record<number, number>>({});
+
+function curseFile(pack: CursePack): number | null {
+  const chosen = curseChoice.value[pack.project_id];
+  if (chosen && pack.files.some((file) => file.file_id === chosen)) return chosen;
+  return pack.files.length ? pack.files[pack.files.length - 1].file_id : null;
+}
+
+function curseLabel(file: CursePack["files"][number]): string {
+  const game = file.game_versions.filter((version) => version.startsWith("1.") || version.startsWith("26.")).slice(0, 2);
+  const minecraft = game.length ? ` · MC ${game.join("/")}` : "";
+  return `${file.version}${minecraft} · ${["release", "beta", "alpha"][file.release_type - 1] ?? "release"}`;
+}
+
+async function searchCurse(next = 0) {
+  curseLoading.value = true;
+  curseError.value = null;
+  try {
+    const page = await api.searchCurseforgePacks(query.value, sort.value, 20, next);
+    cursePacks.value = page.hits;
+    curseTotal.value = page.total_hits;
+    curseOffset.value = page.offset;
+  } catch (cause) {
+    curseError.value = String(cause);
+  } finally {
+    curseLoading.value = false;
+  }
+}
+
+async function installCurse(pack: CursePack) {
+  if (installing.value) return;
+  installing.value = true;
+  error.value = null;
+  resetProgress();
+  try {
+    const report = await api.installCurseforgePack(pack.project_id, curseFile(pack), name.value.trim() || null);
+    emit("installed", report.instance);
+  } catch (cause) {
+    const message = String(cause);
+    if (!maybePromptJava(message, () => void installCurse(pack))) error.value = message;
+    installing.value = false;
+  }
+}
 
 function ftbVersion(pack: FtbPack): number | null {
   const chosen = ftbChoice.value[pack.id];
@@ -90,10 +140,11 @@ async function installFtb(pack: FtbPack) {
   }
 }
 
-function switchSource(next: "modrinth" | "ftb") {
+function switchSource(next: "modrinth" | "curseforge" | "ftb") {
   if (installing.value) return;
   source.value = next;
   if (next === "ftb" && !ftbPacks.value.length) void searchFtb();
+  if (next === "curseforge" && !cursePacks.value.length) void searchCurse();
 }
 
 function versionLabel(pack: FtbPack, id: number): string {
@@ -329,6 +380,9 @@ onUnmounted(() => {
           <button :class="{ active: source === 'modrinth' }" :disabled="installing" @click="switchSource('modrinth')">
             {{ t("modpack.sourceModrinth") }}
           </button>
+          <button :class="{ active: source === 'curseforge' }" :disabled="installing" @click="switchSource('curseforge')">
+            {{ t("modpack.sourceCurseforge") }}
+          </button>
           <button :class="{ active: source === 'ftb' }" :disabled="installing" @click="switchSource('ftb')">
             {{ t("modpack.sourceFtb") }}
           </button>
@@ -339,14 +393,14 @@ onUnmounted(() => {
             :placeholder="t('modpack.searchPlaceholder')"
             spellcheck="false"
             :disabled="installing"
-            @keyup.enter="source === 'ftb' ? searchFtb() : searchPacks(0)"
+            @keyup.enter="source === 'ftb' ? searchFtb() : source === 'curseforge' ? searchCurse(0) : searchPacks(0)"
           />
           <button
             class="ghost"
-            :disabled="packLoading || ftbLoading || installing"
-            @click="source === 'ftb' ? searchFtb() : searchPacks(0)"
+            :disabled="packLoading || ftbLoading || curseLoading || installing"
+            @click="source === 'ftb' ? searchFtb() : source === 'curseforge' ? searchCurse(0) : searchPacks(0)"
           >
-            {{ packLoading || ftbLoading ? t("modpack.checking") : t("modpack.search") }}
+            {{ packLoading || ftbLoading || curseLoading ? t("modpack.checking") : t("modpack.search") }}
           </button>
         </div>
         <div v-if="source === 'modrinth'" class="row sort-row">
@@ -360,7 +414,7 @@ onUnmounted(() => {
             <option v-for="key in SORTS" :key="key" :value="key">{{ t(`modrinth.sort.${key}`) }}</option>
           </select>
         </div>
-        <p v-if="packError || ftbError" class="error">{{ packError || ftbError }}</p>
+        <p v-if="packError || ftbError || curseError" class="error">{{ packError || ftbError || curseError }}</p>
 
         <template v-if="source === 'modrinth'">
           <div v-if="packs.length" class="pack-list">
@@ -386,6 +440,46 @@ onUnmounted(() => {
             </button>
             <span class="hint">{{ packs.length }} / {{ packTotal }}</span>
             <button class="ghost small" :disabled="packLoading || packOffset + packs.length >= packTotal" @click="searchPacks(packOffset + 20)">
+              {{ t("modpack.next") }}
+            </button>
+          </div>
+        </template>
+
+        <template v-else-if="source === 'curseforge'">
+          <div v-if="cursePacks.length" class="pack-list">
+            <article v-for="pack in cursePacks" :key="pack.project_id" class="pack-card">
+              <img v-if="pack.icon_url" :src="pack.icon_url" alt="" class="pack-icon" @error="hideImage" />
+              <div class="pack-text">
+                <strong>{{ pack.title }}</strong>
+                <small>{{ pack.description }}</small>
+                <span class="pack-meta mono">
+                  {{ t("modpack.downloads", { count: pack.downloads.toLocaleString() }) }}
+                  <template v-if="pack.author"> · {{ pack.author }}</template>
+                </span>
+              </div>
+              <select
+                v-if="pack.files.length"
+                class="version-pick mono"
+                :value="curseFile(pack) ?? undefined"
+                :disabled="installing"
+                @change="curseChoice[pack.project_id] = Number(($event.target as HTMLSelectElement).value)"
+              >
+                <option v-for="file in [...pack.files].reverse()" :key="file.file_id" :value="file.file_id">
+                  {{ curseLabel(file) }}
+                </option>
+              </select>
+              <button class="primary small" :disabled="installing" @click="installCurse(pack)">
+                {{ t("modpack.install") }}
+              </button>
+            </article>
+          </div>
+          <p v-else-if="!curseLoading" class="hint">{{ t("modpack.noResults") }}</p>
+          <div v-if="curseTotal > cursePacks.length" class="pager">
+            <button class="ghost small" :disabled="curseOffset === 0 || curseLoading" @click="searchCurse(Math.max(0, curseOffset - 20))">
+              {{ t("modpack.prev") }}
+            </button>
+            <span class="hint">{{ cursePacks.length }} / {{ curseTotal }}</span>
+            <button class="ghost small" :disabled="curseLoading || curseOffset + cursePacks.length >= curseTotal" @click="searchCurse(curseOffset + 20)">
               {{ t("modpack.next") }}
             </button>
           </div>

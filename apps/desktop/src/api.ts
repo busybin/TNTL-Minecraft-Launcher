@@ -268,6 +268,34 @@ export interface PackPage {
   limit: number;
 }
 
+export interface CursePackFile {
+  file_id: number;
+  name: string;
+  version: string;
+  game_versions: string[];
+  release_type: number;
+  file_date: string;
+  size: number;
+}
+
+export interface CursePack {
+  project_id: number;
+  slug: string;
+  title: string;
+  description: string;
+  icon_url: string | null;
+  downloads: number;
+  author: string;
+  files: CursePackFile[];
+}
+
+export interface CursePackPage {
+  hits: CursePack[];
+  total_hits: number;
+  offset: number;
+  limit: number;
+}
+
 export interface FtbVersion {
   id: number;
   name: string;
@@ -814,6 +842,10 @@ export const api = {
     invoke<PackPage>("search_modpacks", { query, sort, limit, offset }),
   installModpackProject: (project: string, instanceName: string | null) =>
     invoke<ModpackReport>("install_modpack_project", { project, instanceName }),
+  searchCurseforgePacks: (query: string, sort: SearchIndex, limit: number, offset: number) =>
+    invoke<CursePackPage>("search_curseforge_packs", { query, sort, limit, offset }),
+  installCurseforgePack: (projectId: number, fileId: number | null, instanceName: string | null) =>
+    invoke<ModpackReport>("install_curseforge_pack", { projectId, fileId, instanceName }),
   searchFtbPacks: (query: string, limit: number) =>
     invoke<FtbPack[]>("search_ftb_packs", { query, limit }),
   ftbPack: (id: number) => invoke<FtbPack>("ftb_pack", { id }),

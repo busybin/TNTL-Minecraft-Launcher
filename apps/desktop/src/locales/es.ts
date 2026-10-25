@@ -382,6 +382,7 @@ const es: Record<string, string> = {
   "modpack.title": "Instalar un modpack",
   "modpack.subtitle": "Un archivo .mrpack, Modrinth o el catálogo oficial de FTB",
   "modpack.sourceModrinth": "Modrinth",
+  "modpack.sourceCurseforge": "CurseForge",
   "modpack.sourceFtb": "FTB",
   "modpack.installs": "{count} instalaciones",
   "modpack.path": "Archivo .mrpack",

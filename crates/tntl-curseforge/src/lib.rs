@@ -8,6 +8,12 @@
 
 #![forbid(unsafe_code)]
 
+mod pack;
+pub use pack::{
+    MANIFEST_FILE, ManifestFile, PackManifest, PackMinecraft, PackModLoader, content_dir, extract_overrides,
+    open_manifest,
+};
+
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -76,6 +82,8 @@ pub enum CurseForgeError {
     /// The author turned off third-party downloads for this file.
     #[error("{name} does not allow downloads through the CurseForge API; get {file} from curseforge.com")]
     Unavailable { name: String, file: String },
+    #[error("unexpected archive layout: {0}")]
+    Zip(String),
     #[error("{0}")]
     Invalid(String),
 }
@@ -90,6 +98,14 @@ struct Envelope<T> {
 struct Paged<T> {
     data: Vec<T>,
     pagination: Pagination,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct PackSearchPage {
+    pub mods: Vec<Mod>,
+    pub offset: u32,
+    pub limit: u32,
+    pub total: u32,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -314,6 +330,25 @@ impl<'a> CurseForge<'a> {
             offset: page.pagination.index,
             limit: page.pagination.page_size,
             total_hits: page.pagination.total_count,
+        })
+    }
+
+    /// Modpacks, newest or most downloaded first. The pack browser shows each
+    /// project's most recent builds from `latest_files`.
+    pub fn search_packs(
+        &self,
+        query: &str,
+        index: SearchIndex,
+        limit: u32,
+        offset: u32,
+    ) -> Result<PackSearchPage, CurseForgeError> {
+        let url = pack_search_url(query, index, limit, offset);
+        let page: Paged<Mod> = self.get_json(&url)?;
+        Ok(PackSearchPage {
+            mods: page.data,
+            offset: page.pagination.index,
+            limit: page.pagination.page_size,
+            total: page.pagination.total_count,
         })
     }
 
@@ -671,6 +706,20 @@ fn search_url(query: &str, filter: &Filter, kind: ProjectKind, index: SearchInde
     url
 }
 
+fn pack_search_url(query: &str, index: SearchIndex, limit: u32, offset: u32) -> String {
+    let mut url = format!(
+        "{}/mods/search?gameId={GAME}&classId=4471&sortField={}&sortOrder=desc&pageSize={}&index={}",
+        endpoints::CURSEFORGE_API,
+        sort_field(index),
+        limit.clamp(1, 50),
+        offset
+    );
+    if !query.trim().is_empty() {
+        url.push_str(&format!("&searchFilter={}", encode(query.trim())));
+    }
+    url
+}
+
 fn files_url(project: u64, filter: &Filter, index: u32) -> String {
     let mut url = format!(
         "{}/mods/{project}/files?pageSize=50&index={index}",
@@ -705,7 +754,7 @@ fn accepts(kind: ProjectKind, filename: &str) -> bool {
 
 /// The API returns author-controlled file names; only a bare file name may be
 /// joined to a content directory.
-fn valid_file_name(filename: &str) -> bool {
+pub fn valid_file_name(filename: &str) -> bool {
     !filename.is_empty()
         && !filename.contains(['/', '\\', ':'])
         && filename != ".."

@@ -435,8 +435,8 @@ pub fn remove(dir: &Path, file: &str) -> Result<(), ContentError> {
 pub fn apply_default_skin(
     game_dir: &Path,
     game_version: &str,
-    png: &[u8],
-    _slim: bool,
+    wide_png: &[u8],
+    slim_png: &[u8],
 ) -> Result<PathBuf, ContentError> {
     let dir = game_dir.join("resourcepacks");
     fs::create_dir_all(&dir).map_err(|error| io_error(&dir, error))?;
@@ -458,17 +458,18 @@ pub fn apply_default_skin(
         .map_err(|error| io_error(&temporary, error))?;
     // 1.19.3+ picks one of nine default profiles by UUID, so every default
     // skin has to be replaced or the player may still get `makena`. Older
-    // versions read the flat steve/alex paths.
-    let mut entries: Vec<String> = Vec::new();
-    for model in ["wide", "slim"] {
-        for name in ["steve", "alex", "ari", "efe", "kai", "makena", "noor", "sunny", "zuri"] {
-            entries.push(format!("entity/player/{model}/{name}.png"));
-        }
+    // versions read the flat steve/alex paths. The arm UVs differ per model, so
+    // each path gets the matching layout.
+    let mut entries: Vec<(String, &[u8])> = Vec::new();
+    for name in ["steve", "alex", "ari", "efe", "kai", "makena", "noor", "sunny", "zuri"] {
+        entries.push((format!("entity/player/wide/{name}.png"), wide_png));
     }
-    for name in ["steve", "alex"] {
-        entries.push(format!("entity/{name}.png"));
+    for name in ["steve", "alex", "ari", "efe", "kai", "makena", "noor", "sunny", "zuri"] {
+        entries.push((format!("entity/player/slim/{name}.png"), slim_png));
     }
-    for entry in entries {
+    entries.push(("entity/steve.png".to_string(), wide_png));
+    entries.push(("entity/alex.png".to_string(), slim_png));
+    for (entry, png) in entries {
         zip.start_file(format!("assets/minecraft/textures/{entry}"), options)
             .map_err(|error| ContentError::Zip(error.to_string()))?;
         zip.write_all(png).map_err(|error| io_error(&temporary, error))?;
@@ -902,6 +903,40 @@ mod tests {
     fn missing_directory_lists_nothing() {
         let dir = temp_dir("missing");
         assert!(list(&dir.join("resourcepacks")).unwrap().is_empty());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn skin_pack_uses_the_layout_of_each_default_model() {
+        use std::io::Read;
+        let dir = temp_dir("skin-models");
+        apply_default_skin(&dir, "1.20.1", b"wide-layout", b"slim-layout").unwrap();
+        let file = fs::File::open(dir.join("resourcepacks").join(SKIN_PACK)).unwrap();
+        let mut zip = zip::ZipArchive::new(file).unwrap();
+        for (entry, expected) in [
+            (
+                "assets/minecraft/textures/entity/player/wide/steve.png",
+                b"wide-layout".as_slice(),
+            ),
+            (
+                "assets/minecraft/textures/entity/player/wide/alex.png",
+                b"wide-layout".as_slice(),
+            ),
+            (
+                "assets/minecraft/textures/entity/player/slim/alex.png",
+                b"slim-layout".as_slice(),
+            ),
+            (
+                "assets/minecraft/textures/entity/player/slim/steve.png",
+                b"slim-layout".as_slice(),
+            ),
+            ("assets/minecraft/textures/entity/steve.png", b"wide-layout".as_slice()),
+            ("assets/minecraft/textures/entity/alex.png", b"slim-layout".as_slice()),
+        ] {
+            let mut data = Vec::new();
+            zip.by_name(entry).unwrap().read_to_end(&mut data).unwrap();
+            assert_eq!(data, expected, "{entry}");
+        }
         fs::remove_dir_all(dir).unwrap();
     }
 

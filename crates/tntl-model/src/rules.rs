@@ -120,4 +120,15 @@ mod tests {
             &env.clone().with_feature("has_custom_resolution", true)
         ));
     }
+
+    #[test]
+    fn os_version_rules_use_the_system_version() {
+        let json = r#"[{"action":"allow","os":{"version":"^6\\."}}]"#;
+        let rules: Vec<Rule> = serde_json::from_str(json).unwrap();
+        let env = Environment::fixed(OsName::Linux, Arch::X86_64);
+        assert!(allowed(&rules, &env.clone().with_os_version("6.8.0-arch1")));
+        assert!(!allowed(&rules, &env.with_os_version("10.0")));
+        #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+        assert!(Environment::current().os_version.is_some());
+    }
 }

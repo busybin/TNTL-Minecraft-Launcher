@@ -184,6 +184,24 @@ enum Command {
         #[arg(long, default_value_t = 20)]
         limit: u32,
     },
+    /// Browse and install CurseForge modpacks (needs an API key).
+    Cfpack {
+        /// Search term; empty lists the most downloaded packs.
+        query: Option<String>,
+        /// Install this pack (project id).
+        #[arg(long)]
+        install: Option<u64>,
+        /// CurseForge file id to install; defaults to the newest release.
+        #[arg(long)]
+        file: Option<u64>,
+        /// Instance name; defaults to the pack name.
+        #[arg(long)]
+        name: Option<String>,
+        #[arg(long, default_value = "downloads")]
+        sort: String,
+        #[arg(long, default_value_t = 20)]
+        limit: u32,
+    },
     /// Register an existing .minecraft directory as an instance (Prism and
     /// MultiMC instance folders are detected and installed).
     Import {
@@ -581,6 +599,14 @@ fn run(cli: Cli) -> Result<i32> {
             name,
             limit,
         } => cmd_ftb(&launcher, query.as_deref(), pack, install, version, name, limit),
+        Command::Cfpack {
+            query,
+            install,
+            file,
+            name,
+            sort,
+            limit,
+        } => cmd_cfpack(&launcher, query.as_deref(), install, file, name, &sort, limit),
         Command::Skin {
             account,
             set,
@@ -1092,6 +1118,69 @@ fn cmd_ftb(
             pack.id, pack.name, game, loader, pack.installs
         );
     }
+    Ok(0)
+}
+
+fn cmd_cfpack(
+    launcher: &Launcher,
+    query: Option<&str>,
+    install: Option<u64>,
+    file: Option<u64>,
+    name: Option<String>,
+    sort: &str,
+    limit: u32,
+) -> Result<i32> {
+    if let Some(project) = install {
+        let report = launcher.install_curseforge_pack(
+            project,
+            file,
+            name.as_deref(),
+            &|event| {
+                if event.stage == "downloading" || event.stage == "assets" {
+                    print!("\r  {} {}/{}", event.stage, event.done, event.total);
+                    let _ = std::io::Write::flush(&mut std::io::stdout());
+                }
+            },
+            &|event| {
+                if let tntl_app::PackEvent::Downloading {
+                    files_done,
+                    files_total,
+                    ..
+                } = event
+                {
+                    print!("\r  {files_done}/{files_total}");
+                    let _ = std::io::Write::flush(&mut std::io::stdout());
+                }
+            },
+        )?;
+        println!(
+            "\ninstalled {} {} as {} ({} + {})",
+            report.name,
+            report.version_id,
+            report.instance,
+            report.game_version,
+            report.loader.as_deref().unwrap_or("vanilla")
+        );
+        return Ok(0);
+    }
+    let page = launcher.search_curseforge_packs(query.unwrap_or(""), sort, limit, 0)?;
+    for pack in &page.hits {
+        let latest = pack.files.last();
+        let version = latest.map(|file| file.version.as_str()).unwrap_or("-");
+        let game = latest
+            .and_then(|file| {
+                file.game_versions
+                    .iter()
+                    .find(|version| version.starts_with("1.") || version.starts_with("26."))
+            })
+            .map(String::as_str)
+            .unwrap_or("-");
+        println!(
+            "{:<7} {:<40} {:<26} {:<8} {}",
+            pack.project_id, pack.title, version, game, pack.downloads
+        );
+    }
+    println!("{} results", page.total_hits);
     Ok(0)
 }
 

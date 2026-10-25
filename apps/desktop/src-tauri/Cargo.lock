@@ -3854,6 +3854,7 @@ dependencies = [
  "tntl-modrinth",
  "tntl-source",
  "tntl-store",
+ "zip",
 ]
 
 [[package]]

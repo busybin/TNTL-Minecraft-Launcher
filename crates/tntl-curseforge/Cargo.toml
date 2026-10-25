@@ -13,3 +13,4 @@ tntl-store = { path = "../tntl-store" }
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
+zip.workspace = true

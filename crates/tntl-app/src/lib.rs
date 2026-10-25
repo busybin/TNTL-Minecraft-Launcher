@@ -6,7 +6,7 @@
 
 #![forbid(unsafe_code)]
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -31,7 +31,9 @@ use tntl_resolve::{
 };
 pub use tntl_runtime::{InstalledRuntime, RuntimeEvent, RuntimeOffer};
 use tntl_source::endpoints;
-use tntl_source::{DownloadRequest, InstallEvent, InstallOptions, InstallReport, Installer, LoaderKind, LoaderVersion};
+use tntl_source::{
+    DownloadOutcome, DownloadRequest, InstallEvent, InstallOptions, InstallReport, Installer, LoaderKind, LoaderVersion,
+};
 use tntl_store::RootLayout;
 
 pub use tntl_source::Http;
@@ -74,6 +76,9 @@ pub const PACK_SOURCE_FILE: &str = "modpack.source.json";
 
 /// FTB pack an instance was installed from, with the file list of that build.
 pub const FTB_FILE: &str = "ftb.json";
+
+/// CurseForge pack an instance was installed from.
+pub const CURSEFORGE_PACK_FILE: &str = "curseforge.pack.json";
 
 /// `<instance>/modrinth.content.json`: the Modrinth project each resource pack
 /// or shader came from. Modrinth files are otherwise recognised by sha1, but
@@ -255,6 +260,41 @@ pub struct PackSummary {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PackPage {
     pub hits: Vec<PackSummary>,
+    pub total_hits: u32,
+    pub offset: u32,
+    pub limit: u32,
+}
+
+/// One build of a CurseForge modpack as shown in the browser.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CursePackFileView {
+    pub file_id: u64,
+    pub name: String,
+    /// CurseForge display name, falling back to the file name.
+    pub version: String,
+    pub game_versions: Vec<String>,
+    /// 1 release, 2 beta, 3 alpha.
+    pub release_type: u32,
+    pub file_date: String,
+    pub size: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CursePackView {
+    pub project_id: u64,
+    pub slug: String,
+    pub title: String,
+    pub description: String,
+    pub icon_url: Option<String>,
+    pub downloads: u64,
+    pub author: String,
+    /// Builds the search result already carried; the newest comes last.
+    pub files: Vec<CursePackFileView>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CursePackPage {
+    pub hits: Vec<CursePackView>,
     pub total_hits: u32,
     pub offset: u32,
     pub limit: u32,
@@ -532,6 +572,48 @@ pub struct FtbSource {
     /// Files this build wrote into the game directory.
     #[serde(default)]
     pub files: Vec<FtbFileEntry>,
+}
+
+/// One file a CurseForge pack wrote, kept so repair and updates can find it
+/// without re-reading the manifest.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CursePackFileEntry {
+    pub path: String,
+    pub project_id: u64,
+    pub file_id: u64,
+    #[serde(default)]
+    pub sha1: Option<String>,
+    #[serde(default)]
+    pub size: u64,
+}
+
+/// CurseForge pack an instance was installed from.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CursePackSource {
+    pub project_id: u64,
+    pub pack_name: String,
+    /// CurseForge file id of the installed build.
+    pub version_id: u64,
+    pub version_name: String,
+    pub file_date: String,
+    #[serde(default)]
+    pub release_type: u32,
+    pub game_version: String,
+    pub loader: Option<String>,
+    pub loader_version: Option<String>,
+    #[serde(default)]
+    pub files: Vec<CursePackFileEntry>,
+}
+
+/// Download one CurseForge file into the game directory.
+#[derive(Debug, Clone)]
+struct CursePackDownload {
+    path: String,
+    project_id: u64,
+    file_id: u64,
+    url: String,
+    sha1: Option<String>,
+    size: u64,
 }
 
 /// What a `.mrpack` asks for, readable before anything is downloaded.
@@ -1057,13 +1139,16 @@ impl Launcher {
         let account = account.expect("checked above");
         match read_skin(&self.root, &account.id) {
             Some(png) => {
-                if let Err(error) = tntl_instance::content::apply_default_skin(
-                    &game_dir,
-                    &instance.version_id,
-                    &png,
-                    account.skin_model == SkinModel::Slim,
-                ) {
-                    eprintln!("cannot apply the offline skin: {error}");
+                let variants = tntl_auth::arm_variants(&png, account.skin_model == SkinModel::Slim);
+                match variants {
+                    Ok((wide, slim)) => {
+                        if let Err(error) =
+                            tntl_instance::content::apply_default_skin(&game_dir, &instance.version_id, &wide, &slim)
+                        {
+                            eprintln!("cannot apply the offline skin: {error}");
+                        }
+                    }
+                    Err(error) => eprintln!("cannot prepare the offline skin: {error}"),
                 }
             }
             None => tntl_instance::content::remove_default_skin(&game_dir)?,
@@ -1095,6 +1180,20 @@ impl Launcher {
                 })
                 .collect(),
             total_hits: page.total_hits,
+            offset: page.offset,
+            limit: page.limit,
+        })
+    }
+
+    /// CurseForge modpacks. Needs the user's own API key, like every other
+    /// CurseForge call.
+    pub fn search_curseforge_packs(&self, query: &str, sort: &str, limit: u32, offset: u32) -> Result<CursePackPage> {
+        let http = Http::new()?;
+        let curseforge = self.curseforge(&http)?;
+        let page = curseforge.search_packs(query, parse_index(sort)?, limit, offset)?;
+        Ok(CursePackPage {
+            hits: page.mods.into_iter().map(curse_pack_view).collect(),
+            total_hits: page.total,
             offset: page.offset,
             limit: page.limit,
         })
@@ -1242,6 +1341,414 @@ impl Launcher {
             let _ = fs::remove_dir_all(&instance_dir);
         }
         result
+    }
+
+    /// Install a CurseForge modpack by project and file id. `file` omitted
+    /// picks the newest release the API lists for the project.
+    pub fn install_curseforge_pack(
+        &self,
+        project_id: u64,
+        file_id: Option<u64>,
+        instance: Option<&str>,
+        version_progress: &(dyn Fn(InstallEvent) + Send + Sync),
+        pack_progress: &(dyn Fn(PackEvent) + Send + Sync),
+    ) -> Result<ModpackReport> {
+        let http = Http::new()?;
+        let curseforge = self.curseforge(&http)?;
+        let file = self.curseforge_pack_file(&curseforge, project_id, file_id)?;
+        let archive = self.download_curseforge_pack(&http, &curseforge, &file, pack_progress)?;
+        let manifest = tntl_curseforge::open_manifest(&archive)?;
+        let game = manifest
+            .game_version()
+            .with_context(|| format!("{} does not name a Minecraft version", manifest.display_name()))?
+            .to_string();
+        let name = match instance {
+            Some(name) => {
+                validate_name(name)?;
+                name.to_string()
+            }
+            None => sanitize_name(&manifest.display_name()),
+        };
+        let mut request = InstallRequest::new(&game);
+        request.instance = Some(name.clone());
+        self.apply_manifest_loader(&mut request, &manifest)?;
+        let _report = self.install(&request, version_progress)?;
+
+        let instance_dir = self.instance_dir(&name)?;
+        let result = (|| -> Result<ModpackReport> {
+            let instance = self.load_instance(&name)?;
+            let game_dir = instance.game_dir(&instance_dir);
+            let plans = self.curseforge_plan(&curseforge, &manifest)?;
+            let mut files = self.curseforge_download(&http, &game_dir, &plans, pack_progress)?;
+            files.overrides =
+                tntl_curseforge::extract_overrides(&archive, &manifest, &game_dir, &mut |prefix, entries| {
+                    pack_progress(PackEvent::Extracting {
+                        prefix: prefix.to_string(),
+                        entries,
+                    })
+                })?;
+            let source = CursePackSource {
+                project_id,
+                pack_name: manifest.display_name(),
+                version_id: file.id,
+                version_name: curseforge_version(&file),
+                file_date: file.file_date.clone(),
+                release_type: file.release_type.max(1),
+                game_version: game.clone(),
+                loader: request.loader.map(|kind| kind.key().to_string()),
+                loader_version: request.loader_version.clone(),
+                files: plans.iter().map(curse_pack_entry).collect(),
+            };
+            tntl_store::atomic_write_json(&instance_dir.join(CURSEFORGE_PACK_FILE), &source)?;
+            Ok(ModpackReport {
+                instance: name.clone(),
+                name: manifest.display_name(),
+                game_version: game,
+                loader: request.loader.map(|kind| kind.key().to_string()),
+                version_id: if manifest.version.trim().is_empty() {
+                    curseforge_version(&file)
+                } else {
+                    manifest.version.clone()
+                },
+                files,
+            })
+        })();
+        if result.is_err() {
+            let _ = fs::remove_dir_all(&instance_dir);
+        }
+        result
+    }
+
+    /// Newest release of a CurseForge modpack, or one specific file.
+    fn curseforge_pack_file(
+        &self,
+        curseforge: &CurseForge<'_>,
+        project: u64,
+        file: Option<u64>,
+    ) -> Result<tntl_curseforge::File> {
+        if let Some(file) = file {
+            return Ok(curseforge.file(project, file)?);
+        }
+        let files = curseforge.files(project, &Filter::any_loader(""))?;
+        files
+            .iter()
+            .find(|file| file.release_type == 1)
+            .or_else(|| files.first())
+            .cloned()
+            .with_context(|| format!("CurseForge project {project} publishes no downloadable file"))
+    }
+
+    fn download_curseforge_pack(
+        &self,
+        http: &Http,
+        curseforge: &CurseForge<'_>,
+        file: &tntl_curseforge::File,
+        progress: &(dyn Fn(PackEvent) + Send + Sync),
+    ) -> Result<PathBuf> {
+        let dir = self.root.join("tmp");
+        fs::create_dir_all(&dir)?;
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|duration| duration.as_millis())
+            .unwrap_or_default();
+        let archive = dir.join(format!("{stamp}-{}.zip", file.id));
+        let url = curseforge.download_url(file)?;
+        let mut request = DownloadRequest::new(&url, &archive);
+        if let Some(sha1) = file.hashes.iter().find(|hash| hash.algo == 1) {
+            request = request.with_sha1(sha1.value.clone());
+        }
+        if file.file_length > 0 {
+            request = request.with_size(file.file_length);
+        }
+        let total = (file.file_length > 0).then_some(file.file_length);
+        http.download(&request, &mut |done| progress(PackEvent::Archive { done, total }))?;
+        Ok(archive)
+    }
+
+    fn apply_manifest_loader(
+        &self,
+        request: &mut InstallRequest,
+        manifest: &tntl_curseforge::PackManifest,
+    ) -> Result<()> {
+        if let Some((kind, version)) = manifest.loader() {
+            let loader = LoaderKind::from_key(&kind).with_context(|| format!("unsupported pack loader {kind}"))?;
+            request.loader = Some(loader);
+            request.loader_version = Some(normalize_loader_version(loader, &request.version, &version));
+        }
+        Ok(())
+    }
+
+    /// Ask the API about every file in the manifest and work out where it goes.
+    fn curseforge_plan(
+        &self,
+        curseforge: &CurseForge<'_>,
+        manifest: &tntl_curseforge::PackManifest,
+    ) -> Result<Vec<CursePackDownload>> {
+        let mut classes: HashMap<u64, u32> = HashMap::new();
+        let mut seen = HashSet::new();
+        let mut plans = Vec::new();
+        for entry in &manifest.files {
+            if entry.project_id == 0 || entry.file_id == 0 {
+                if entry.required {
+                    bail!("the pack manifest names a file without project and file ids");
+                }
+                continue;
+            }
+            let file = curseforge.file(entry.project_id, entry.file_id)?;
+            if !file.is_available {
+                if entry.required {
+                    bail!("{} is no longer downloadable on CurseForge", file.file_name);
+                }
+                continue;
+            }
+            let class = match classes.get(&entry.project_id) {
+                Some(class) => *class,
+                None => {
+                    let class = curseforge.project(entry.project_id)?.class_id;
+                    classes.insert(entry.project_id, class);
+                    class
+                }
+            };
+            let Some(dir) = tntl_curseforge::content_dir(class) else {
+                if entry.required {
+                    bail!(
+                        "{} ships {}, which the launcher cannot place",
+                        manifest.display_name(),
+                        file.file_name
+                    );
+                }
+                continue;
+            };
+            if !tntl_curseforge::valid_file_name(&file.file_name) {
+                bail!("the pack ships a file with an unusable name: {}", file.file_name);
+            }
+            let path = format!("{dir}/{}", file.file_name);
+            if !seen.insert(path.clone()) {
+                continue;
+            }
+            plans.push(CursePackDownload {
+                path,
+                project_id: entry.project_id,
+                file_id: entry.file_id,
+                url: curseforge.download_url(&file)?,
+                sha1: file
+                    .hashes
+                    .iter()
+                    .find(|hash| hash.algo == 1)
+                    .map(|hash| hash.value.clone()),
+                size: file.file_length,
+            });
+        }
+        Ok(plans)
+    }
+
+    /// The same plan for an archived sidecar, used by repair.
+    fn curseforge_source_plan(
+        &self,
+        curseforge: &CurseForge<'_>,
+        source: &CursePackSource,
+    ) -> Result<Vec<CursePackDownload>> {
+        let mut plans = Vec::new();
+        for entry in &source.files {
+            let file = curseforge.file(entry.project_id, entry.file_id)?;
+            plans.push(CursePackDownload {
+                path: entry.path.clone(),
+                project_id: entry.project_id,
+                file_id: entry.file_id,
+                url: curseforge.download_url(&file)?,
+                sha1: entry.sha1.clone().or_else(|| {
+                    file.hashes
+                        .iter()
+                        .find(|hash| hash.algo == 1)
+                        .map(|hash| hash.value.clone())
+                }),
+                size: if entry.size > 0 { entry.size } else { file.file_length },
+            });
+        }
+        Ok(plans)
+    }
+
+    fn curseforge_download(
+        &self,
+        http: &Http,
+        game_dir: &Path,
+        plans: &[CursePackDownload],
+        progress: &(dyn Fn(PackEvent) + Send + Sync),
+    ) -> Result<PackReport> {
+        fs::create_dir_all(game_dir)?;
+        let files_total = plans.len();
+        let bytes_total: u64 = plans.iter().map(|plan| plan.size).sum();
+        let mut report = PackReport::default();
+        let mut bytes_done = 0_u64;
+        for (files_done, plan) in plans.iter().enumerate() {
+            let relative = tntl_store::safe_relative(&plan.path)
+                .with_context(|| format!("unsafe pack file path: {}", plan.path))?;
+            let dest = tntl_store::target_respecting_disabled(&game_dir.join(&relative));
+            if !dest.starts_with(game_dir) {
+                bail!("unsafe pack file path: {}", plan.path);
+            }
+            let mut request = DownloadRequest::new(&plan.url, &dest);
+            if let Some(sha1) = &plan.sha1 {
+                request = request.with_sha1(sha1.clone());
+            }
+            if plan.size > 0 {
+                request = request.with_size(plan.size);
+            }
+            let total = (plan.size > 0).then_some(plan.size);
+            let base = bytes_done;
+            let mut sink = |done: u64| {
+                progress(PackEvent::Downloading {
+                    path: plan.path.clone(),
+                    done,
+                    total,
+                    files_done,
+                    files_total,
+                    bytes_done: base + done.min(plan.size),
+                    bytes_total,
+                });
+            };
+            let outcome = http.download(&request, &mut sink)?;
+            report.files += 1;
+            bytes_done += plan.size;
+            if matches!(outcome, DownloadOutcome::AlreadyValid) {
+                report.skipped += 1;
+                progress(PackEvent::Skipped {
+                    path: plan.path.clone(),
+                });
+            } else {
+                report.downloaded += 1;
+                report.bytes += plan.size;
+                progress(PackEvent::Installed {
+                    path: plan.path.clone(),
+                    bytes: plan.size,
+                });
+            }
+        }
+        Ok(report)
+    }
+
+    /// Newer CurseForge build for the instance's game version; other versions
+    /// are not offered because that would replace the whole game.
+    fn check_curseforge_update(&self, instance: &Instance, source: &CursePackSource) -> Result<PackUpdate> {
+        let http = Http::new()?;
+        let curseforge = self.curseforge(&http)?;
+        let files = curseforge.files(source.project_id, &Filter::any_loader(""))?;
+        let allow = source.release_type.max(1);
+        let newer = files.iter().find(|file| {
+            file.file_date > source.file_date
+                && file.release_type <= allow
+                && file.game_versions.iter().any(|game| game == &source.game_version)
+        });
+        let targets = newer
+            .map(|file| PackTarget {
+                version_id: file.id.to_string(),
+                version_number: curseforge_version(file),
+                version_type: release_kind(file.release_type).to_string(),
+                game_version: source.game_version.clone(),
+                loader: source.loader.clone(),
+                in_place: true,
+                url: String::new(),
+                sha1: None,
+                size: file.file_length,
+            })
+            .into_iter()
+            .collect();
+        Ok(PackUpdate {
+            instance: instance.name.clone(),
+            name: source.pack_name.clone(),
+            project_id: format!("curseforge:{}", source.project_id),
+            current_version: source.version_name.clone(),
+            current_game_version: source.game_version.clone(),
+            targets,
+        })
+    }
+
+    /// Replace a CurseForge pack with another build of the same project.
+    fn update_curseforge_pack(
+        &self,
+        instance: &Instance,
+        source: &CursePackSource,
+        version_id: &str,
+        version_progress: &(dyn Fn(InstallEvent) + Send + Sync),
+        pack_progress: &(dyn Fn(PackEvent) + Send + Sync),
+    ) -> Result<PackUpdateReport> {
+        let file_id: u64 = version_id
+            .trim()
+            .parse()
+            .with_context(|| format!("{version_id} is not a CurseForge file id"))?;
+        let http = Http::new()?;
+        let curseforge = self.curseforge(&http)?;
+        let file = curseforge.file(source.project_id, file_id)?;
+        let archive = self.download_curseforge_pack(&http, &curseforge, &file, pack_progress)?;
+        let manifest = tntl_curseforge::open_manifest(&archive)?;
+        let game = manifest
+            .game_version()
+            .with_context(|| format!("{} does not name a Minecraft version", manifest.display_name()))?
+            .to_string();
+        let mut install = InstallRequest::new(&game);
+        self.apply_manifest_loader(&mut install, &manifest)?;
+        let report = self.install(&install, version_progress)?;
+
+        let dir = self.instance_dir(&instance.name)?;
+        let game_dir = instance.game_dir(&dir);
+        let plans = self.curseforge_plan(&curseforge, &manifest)?;
+        let mut files = self.curseforge_download(&http, &game_dir, &plans, pack_progress)?;
+        // Install first, then drop files the new build no longer ships.
+        let keep: HashSet<&str> = plans.iter().map(|plan| plan.path.as_str()).collect();
+        let mut removed = 0;
+        for entry in &source.files {
+            if keep.contains(entry.path.as_str()) {
+                continue;
+            }
+            let Some(relative) = tntl_store::safe_relative(&entry.path) else {
+                continue;
+            };
+            let path = tntl_store::target_respecting_disabled(&game_dir.join(relative));
+            if !path.is_file() {
+                continue;
+            }
+            // Leave files the user changed alone.
+            if let Some(sha1) = &entry.sha1
+                && !tntl_store::sha1_file(&path).is_ok_and(|actual| actual.eq_ignore_ascii_case(sha1))
+            {
+                continue;
+            }
+            if fs::remove_file(&path).is_ok() {
+                removed += 1;
+            }
+        }
+        files.overrides =
+            tntl_curseforge::extract_overrides(&archive, &manifest, &game_dir, &mut |prefix, entries| {
+                pack_progress(PackEvent::Extracting {
+                    prefix: prefix.to_string(),
+                    entries,
+                })
+            })?;
+        let updated = CursePackSource {
+            project_id: source.project_id,
+            pack_name: manifest.display_name(),
+            version_id: file.id,
+            version_name: curseforge_version(&file),
+            file_date: file.file_date.clone(),
+            release_type: file.release_type.max(1),
+            game_version: game.clone(),
+            loader: install.loader.map(|kind| kind.key().to_string()),
+            loader_version: install.loader_version.clone(),
+            files: plans.iter().map(curse_pack_entry).collect(),
+        };
+        tntl_store::atomic_write_json(&dir.join(CURSEFORGE_PACK_FILE), &updated)?;
+        self.set_instance_version(&instance.name, &report.version_id)?;
+
+        Ok(PackUpdateReport {
+            instance: instance.name.clone(),
+            name: manifest.display_name(),
+            version_number: curseforge_version(&file),
+            version_id: report.version_id,
+            game_version: game,
+            loader: install.loader.map(|kind| kind.key().to_string()),
+            removed,
+            files,
+        })
     }
 
     /// Add one finished game run to the instance's play time.
@@ -2398,6 +2905,9 @@ impl Launcher {
         if let Some(source) = read_ftb_source(&dir) {
             return self.check_ftb_update(&instance, &source);
         }
+        if let Some(source) = read_curseforge_source(&dir) {
+            return self.check_curseforge_update(&instance, &source);
+        }
         let index = read_pack_index(&dir)?;
         let environment = self.environment(name)?;
         let http = Http::new()?;
@@ -2482,6 +2992,9 @@ impl Launcher {
         let dir = self.instance_dir(name)?;
         if let Some(source) = read_ftb_source(&dir) {
             return self.update_ftb_pack(&instance, &source, version_id, version_progress, pack_progress);
+        }
+        if let Some(source) = read_curseforge_source(&dir) {
+            return self.update_curseforge_pack(&instance, &source, version_id, version_progress, pack_progress);
         }
         let old_index = read_pack_index(&dir)?;
         let http = Http::new()?;
@@ -2587,6 +3100,14 @@ impl Launcher {
             let ftb = tntl_ftb::Ftb::new(&http);
             let version = ftb.version(source.pack_id, source.version_id)?;
             let pack = ftb.install(&version, &game_dir, self.settings().concurrency, pack_progress)?;
+            report.pack_downloaded = pack.downloaded;
+            report.pack_skipped = pack.skipped;
+            report.bytes += pack.bytes;
+            report.pack = Some(source.pack_name);
+        } else if let Some(source) = read_curseforge_source(&dir) {
+            let curseforge = self.curseforge(&http)?;
+            let plans = self.curseforge_source_plan(&curseforge, &source)?;
+            let pack = self.curseforge_download(&http, &game_dir, &plans, pack_progress)?;
             report.pack_downloaded = pack.downloaded;
             report.pack_skipped = pack.skipped;
             report.bytes += pack.bytes;
@@ -4368,6 +4889,77 @@ fn modpack_name(instance_dir: &Path) -> Option<String> {
 }
 
 /// FTB marker of an instance, when it was installed from the FTB catalogue.
+fn curse_pack_view(entry: tntl_curseforge::Mod) -> CursePackView {
+    let mut files: Vec<CursePackFileView> = entry
+        .latest_files
+        .into_iter()
+        .filter(|file| file.is_available)
+        .map(|file| CursePackFileView {
+            file_id: file.id,
+            name: file.file_name.clone(),
+            version: curseforge_version(&file),
+            game_versions: file.game_versions.clone(),
+            release_type: file.release_type,
+            file_date: file.file_date.clone(),
+            size: file.file_length,
+        })
+        .collect();
+    files.sort_by(|left, right| left.file_date.cmp(&right.file_date));
+    CursePackView {
+        project_id: entry.id,
+        slug: entry.slug,
+        title: entry.name,
+        description: entry.summary,
+        icon_url: entry.logo.map(|logo| logo.url).filter(|url| !url.is_empty()),
+        downloads: entry.download_count,
+        author: entry
+            .authors
+            .first()
+            .map(|author| author.name.clone())
+            .unwrap_or_default(),
+        files,
+    }
+}
+
+fn curseforge_version(file: &tntl_curseforge::File) -> String {
+    if file.display_name.trim().is_empty() {
+        file.file_name.clone()
+    } else {
+        file.display_name.clone()
+    }
+}
+
+fn release_kind(release_type: u32) -> &'static str {
+    match release_type {
+        2 => "beta",
+        3 => "alpha",
+        _ => "release",
+    }
+}
+
+fn curse_pack_entry(plan: &CursePackDownload) -> CursePackFileEntry {
+    CursePackFileEntry {
+        path: plan.path.clone(),
+        project_id: plan.project_id,
+        file_id: plan.file_id,
+        sha1: plan.sha1.clone(),
+        size: plan.size,
+    }
+}
+
+/// Forge and NeoForge 1.20.1 builds carry the game version in their maven
+/// version; CurseForge manifests leave it out.
+fn normalize_loader_version(loader: LoaderKind, game: &str, version: &str) -> String {
+    tntl_modpack::PackLoader::from_key(loader.key())
+        .map(|kind| kind.install_version(game, version))
+        .unwrap_or_else(|| version.to_string())
+}
+
+fn read_curseforge_source(instance_dir: &Path) -> Option<CursePackSource> {
+    let bytes = fs::read(instance_dir.join(CURSEFORGE_PACK_FILE)).ok()?;
+    serde_json::from_slice(&bytes).ok()
+}
+
 fn read_ftb_source(instance_dir: &Path) -> Option<FtbSource> {
     let bytes = fs::read(instance_dir.join(FTB_FILE)).ok()?;
     serde_json::from_slice(&bytes).ok()

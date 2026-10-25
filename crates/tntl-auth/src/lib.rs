@@ -25,8 +25,8 @@ pub use online::{
     GalleryFilter, GalleryPage, GallerySkin, OnlineSkin, SkinSource, ely_skin, gallery, mojang_skin, online_skin,
 };
 pub use skin::{
-    PreparedSkin, png_dimensions, prepare_skin, read_cape, read_skin, remove_skin, validate_skin, write_cape,
-    write_skin,
+    PreparedSkin, arm_variants, png_dimensions, prepare_skin, read_cape, read_skin, remove_skin, validate_skin,
+    write_cape, write_skin,
 };
 pub use store::{
     ACCOUNTS_FILE, AccountKind, AccountStore, AccountViews, SkinModel, StoredAccount, cape_path, skin_path, skins_dir,

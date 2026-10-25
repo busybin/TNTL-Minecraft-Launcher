@@ -382,6 +382,7 @@ const zh: Record<string, string> = {
   "modpack.title": "安装整合包",
   "modpack.subtitle": "支持 .mrpack 文件、Modrinth 与 FTB 官方目录",
   "modpack.sourceModrinth": "Modrinth",
+  "modpack.sourceCurseforge": "CurseForge",
   "modpack.sourceFtb": "FTB",
   "modpack.installs": "{count} 次安装",
   "modpack.path": ".mrpack 文件",

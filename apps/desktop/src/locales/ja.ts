@@ -382,6 +382,7 @@ const ja: Record<string, string> = {
   "modpack.title": "モッドパックをインストール",
   "modpack.subtitle": ".mrpack ファイル、Modrinth、または公式 FTB カタログ",
   "modpack.sourceModrinth": "Modrinth",
+  "modpack.sourceCurseforge": "CurseForge",
   "modpack.sourceFtb": "FTB",
   "modpack.installs": "インストール {count} 件",
   "modpack.path": ".mrpack ファイル",
