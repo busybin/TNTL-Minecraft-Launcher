@@ -63,7 +63,12 @@ enum Command {
         client_id: Option<String>,
     },
     /// Install missing mod dependencies from Modrinth.
-    Deps { instance: String },
+    Deps {
+        instance: String,
+        /// Replace installed dependencies that sit outside a required range.
+        #[arg(long)]
+        fix_versions: bool,
+    },
     /// Query a server's status page.
     Ping {
         /// `host` or `host:port`.
@@ -583,7 +588,7 @@ fn run(cli: Cli) -> Result<i32> {
         } => cmd_accounts(&launcher, add_offline, use_account, remove, json),
         Command::Login { client_id } => cmd_login(&launcher, client_id.as_deref()),
         Command::Ping { address } => cmd_ping(&address),
-        Command::Deps { instance } => cmd_deps(&launcher, &instance),
+        Command::Deps { instance, fix_versions } => cmd_deps(&launcher, &instance, fix_versions),
         Command::Packs {
             query,
             install,
@@ -994,7 +999,7 @@ fn cmd_accounts(
     Ok(0)
 }
 
-fn cmd_deps(launcher: &Launcher, instance: &str) -> Result<i32> {
+fn cmd_deps(launcher: &Launcher, instance: &str, fix_versions: bool) -> Result<i32> {
     let report = launcher.install_missing_dependencies(instance, &|event| {
         if let ModEvent::Installed { title, .. } = &event {
             println!("  installed {title}");
@@ -1003,6 +1008,21 @@ fn cmd_deps(launcher: &Launcher, instance: &str) -> Result<i32> {
     println!("installed {} dependency project(s)", report.installed.len());
     if !report.unresolved.is_empty() {
         println!("no exact Modrinth match: {}", report.unresolved.join(", "));
+    }
+    if fix_versions {
+        let fixed = launcher.fix_dependency_versions(instance, &|event| {
+            if let ModEvent::Installed { title, version, .. } = &event {
+                println!("  replaced {title} {version}");
+            }
+        })?;
+        for update in &fixed.updated {
+            println!("{}: {} -> {} ({})", update.name, update.from, update.to, update.file);
+        }
+        println!("replaced {} dependency build(s)", fixed.updated.len());
+        if !fixed.unresolved.is_empty() {
+            println!("no matching build: {}", fixed.unresolved.join(", "));
+        }
+        return Ok(if fixed.unresolved.is_empty() { 0 } else { 1 });
     }
     Ok(0)
 }

@@ -6,7 +6,7 @@
 
 #![forbid(unsafe_code)]
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -243,6 +243,26 @@ pub enum MsaPoll {
 pub struct MissingDepsReport {
     pub installed: Vec<InstalledMod>,
     /// Dependency ids Modrinth has no exact project for.
+    pub unresolved: Vec<String>,
+}
+
+/// One dependency replaced because the installed build sat outside a range the
+/// game enforces.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DependencyUpdate {
+    /// Dependency mod id.
+    pub dep: String,
+    /// Name of the jar that supplied the wrong build.
+    pub name: String,
+    pub file: String,
+    pub from: String,
+    pub to: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct DependencyFixReport {
+    pub updated: Vec<DependencyUpdate>,
+    /// Dependency ids no matching build was found for.
     pub unresolved: Vec<String>,
 }
 
@@ -4082,6 +4102,7 @@ impl Launcher {
         let game_dir = self.load_instance(name)?.game_dir(&self.instance_dir(name)?);
         let target_dir = tntl_instance::mods::mods_dir(&game_dir);
         let mut installed_ids = self.installed_ids(name, ProjectKind::Mod)?;
+        let ranges = self.dependency_ranges(&self.mods(name)?, Some(loader_from_key(&loader)));
         let mut projects = Vec::new();
         let mut unresolved = Vec::new();
         for id in missing {
@@ -4130,17 +4151,34 @@ impl Launcher {
             }
         }
         // Install each project on its own so one unavailable dependency does
-        // not block the rest.
+        // not block the rest. A build that satisfies the ranges other jars
+        // declare for this dependency wins over the newest one.
         let mut installed = Vec::new();
         for (id, project) in projects {
-            match modrinth.install(
-                &target_dir,
-                &[project],
-                &installed_ids,
-                &filter,
-                ProjectKind::Mod,
-                &mut |event| progress(event),
-            ) {
+            let predicates = ranges.get(&id.to_ascii_lowercase()).cloned().unwrap_or_default();
+            let chosen = self
+                .compatible_build(&modrinth, &project, &filter, &predicates)
+                .unwrap_or_default();
+            let outcome = match chosen {
+                Some(version_id) => modrinth.install_version(
+                    &target_dir,
+                    &project,
+                    &version_id,
+                    &installed_ids,
+                    &filter,
+                    ProjectKind::Mod,
+                    &mut |event| progress(event),
+                ),
+                None => modrinth.install(
+                    &target_dir,
+                    &[project],
+                    &installed_ids,
+                    &filter,
+                    ProjectKind::Mod,
+                    &mut |event| progress(event),
+                ),
+            };
+            match outcome {
                 Ok(entries) => {
                     installed_ids.extend(entries.iter().map(|entry| entry.project_id.clone()));
                     installed.extend(entries);
@@ -4149,6 +4187,159 @@ impl Launcher {
             }
         }
         Ok(MissingDepsReport { installed, unresolved })
+    }
+
+    /// Version ranges every enabled jar places on each dependency id, using the
+    /// metadata the instance's loader actually reads.
+    fn dependency_ranges(
+        &self,
+        mods: &[tntl_instance::mods::ModInfo],
+        loader: Option<ModLoader>,
+    ) -> BTreeMap<String, Vec<Vec<String>>> {
+        let mut ranges: BTreeMap<String, Vec<Vec<String>>> = BTreeMap::new();
+        for module in mods.iter().filter(|module| module.enabled) {
+            for (dependency, predicates) in tntl_doctor::mods::dependency_requirements(module, loader) {
+                if predicates.is_empty() {
+                    continue;
+                }
+                ranges
+                    .entry(dependency.to_ascii_lowercase())
+                    .or_default()
+                    .push(predicates);
+            }
+        }
+        ranges
+    }
+
+    /// Newest build of `project` that satisfies every dependent's range. A
+    /// predicate that cannot be parsed never rejects a build.
+    fn compatible_build(
+        &self,
+        modrinth: &Modrinth,
+        project: &str,
+        filter: &Filter,
+        predicates: &[Vec<String>],
+    ) -> Result<Option<String>> {
+        if predicates.is_empty() {
+            return Ok(None);
+        }
+        let mut versions = modrinth.project_versions(project)?;
+        versions.sort_by(|left, right| right.date_published.cmp(&left.date_published));
+        Ok(versions
+            .iter()
+            .filter(|version| filter.accepts(version))
+            .find(|version| ranges_match(&version.version_number, predicates))
+            .map(|version| version.id.clone()))
+    }
+
+    /// Modrinth project that published a jar, looked up by its hash. Jar mod
+    /// ids differ from project slugs more often than not (`supermartijn642corelib`
+    /// vs `supermartijn642s-core-lib`), so the hash is the reliable link.
+    fn modrinth_project_of(&self, modrinth: &Modrinth, path: &Path) -> Result<Option<String>> {
+        let Ok(sha1) = tntl_store::sha1_file(path) else {
+            return Ok(None);
+        };
+        Ok(modrinth
+            .version_by_hash(&sha1)?
+            .map(|version| version.project_id)
+            .filter(|project| !project.is_empty()))
+    }
+
+    /// Replace dependency builds that sit outside a range another jar enforces.
+    /// The replacement is installed through the normal Modrinth path (guard and
+    /// superseded-file cleanup included), then the out-of-range jar is removed
+    /// so `mods/` never holds two copies of one mod id.
+    pub fn fix_dependency_versions(
+        &self,
+        name: &str,
+        progress: &(dyn Fn(tntl_modrinth::InstallEvent) + Send + Sync),
+    ) -> Result<DependencyFixReport> {
+        self.ensure_not_running(name)?;
+        let environment = self.environment(name)?;
+        let loader_key = environment
+            .loader
+            .clone()
+            .with_context(|| format!("instance {name} has no mod loader"))?;
+        let loader = loader_from_key(&loader_key);
+        let filter = mod_filter(&environment.game_version, &loader_key);
+        let mods = self.mods(name)?;
+        let ranges = self.dependency_ranges(&mods, Some(loader));
+        let mut report = DependencyFixReport::default();
+        if ranges.is_empty() {
+            return Ok(report);
+        }
+        let nested: HashSet<String> = mods
+            .iter()
+            .flat_map(|module| module.nested.iter().map(|id| id.to_ascii_lowercase()))
+            .collect();
+        let mut providers: BTreeMap<String, usize> = BTreeMap::new();
+        for (index, module) in mods.iter().enumerate().filter(|(_, module)| module.enabled) {
+            for id in std::iter::once(&module.id).chain(module.provides.iter()) {
+                providers.entry(id.to_ascii_lowercase()).or_insert(index);
+            }
+        }
+        let game_dir = self.load_instance(name)?.game_dir(&self.instance_dir(name)?);
+        let dir = tntl_instance::mods::mods_dir(&game_dir);
+        let http = Http::new()?;
+        let modrinth = Modrinth::new(&http);
+        for (dependency, predicates) in ranges {
+            if nested.contains(&dependency) {
+                continue;
+            }
+            let Some(index) = providers.get(&dependency).copied() else {
+                continue;
+            };
+            if ranges_match(&mods[index].version, &predicates) {
+                continue;
+            }
+            let id = mods[index].id.clone();
+            let from = mods[index].version.clone();
+            let file = mods[index].file.clone();
+            let Some(project) = self.modrinth_project_of(&modrinth, &dir.join(&file))? else {
+                report.unresolved.push(dependency);
+                continue;
+            };
+            let Some(version_id) = self.compatible_build(&modrinth, &project, &filter, &predicates)? else {
+                report.unresolved.push(dependency);
+                continue;
+            };
+            let installed = self.install_project_version(
+                name,
+                ProjectKind::Mod,
+                &project,
+                &version_id,
+                ContentSource::Modrinth,
+                progress,
+            );
+            if installed.is_err() {
+                report.unresolved.push(dependency);
+                continue;
+            }
+            let entries = installed.unwrap_or_default();
+            if entries.iter().all(|entry| entry.file != file) {
+                let path = dir.join(&file);
+                if path.is_file() {
+                    fs::remove_file(&path).with_context(|| format!("failed to delete {}", path.display()))?;
+                }
+            }
+            match self
+                .mods(name)?
+                .into_iter()
+                .find(|module| module.id.eq_ignore_ascii_case(&id))
+            {
+                Some(module) if ranges_match(&module.version, &predicates) => {
+                    report.updated.push(DependencyUpdate {
+                        dep: dependency,
+                        name: module.name,
+                        file: module.file,
+                        from,
+                        to: module.version,
+                    });
+                }
+                _ => report.unresolved.push(dependency),
+            }
+        }
+        Ok(report)
     }
 
     /// Install Modrinth mods and their required dependencies.
@@ -5020,6 +5211,14 @@ fn parse_index(sort: &str) -> Result<SearchIndex> {
 /// Instance loader as catalogue filter. NeoForge 1.20.1 is a Forge fork and
 /// runs Forge mods, which Modrinth tags `forge` only; without the fallback the
 /// newest compatible build would be an old one tagged `neoforge`.
+/// True when `version` satisfies every dependent's set of predicates. A set
+/// whose predicates are not understood does not reject the version.
+fn ranges_match(version: &str, predicates: &[Vec<String>]) -> bool {
+    predicates
+        .iter()
+        .all(|ranges| tntl_doctor::version::any_matches(version, ranges) != Some(false))
+}
+
 fn mod_filter(game_version: &str, loader: &str) -> Filter {
     let filter = Filter::new(game_version, loader);
     if filter.loader == "neoforge" && filter.game_version.trim() == "1.20.1" {
@@ -5827,6 +6026,21 @@ impl LauncherSettings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn range_sets_reject_builds_one_dependent_cannot_load() {
+        let pinned = vec![vec!["[1.1.20,1.2.0)".to_string()]];
+        assert!(ranges_match("1.1.25a", &pinned));
+        assert!(!ranges_match("1.1.12a", &pinned));
+        assert!(!ranges_match("1.2.0", &pinned));
+        // No predicates, or ones the parser does not know, never reject.
+        assert!(ranges_match("0.1", &[]));
+        assert!(ranges_match("0.1", &[vec!["nonsense-predicate".to_string()]]));
+        // Every dependent has to be satisfied.
+        let two = vec![vec!["[1.1.20,1.2.0)".to_string()], vec![">=1.1.24".to_string()]];
+        assert!(!ranges_match("1.1.21", &two));
+        assert!(ranges_match("1.1.25a", &two));
+    }
 
     #[test]
     fn refuses_to_touch_a_running_instance() {

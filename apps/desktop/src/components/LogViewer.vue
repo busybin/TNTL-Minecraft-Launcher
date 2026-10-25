@@ -12,7 +12,7 @@ const props = defineProps<{
   loading: boolean;
   running: boolean;
 }>();
-defineEmits<{ fix: [] }>();
+defineEmits<{ fix: [kind: "deps" | "versions"] }>();
 
 type Tab = "all" | "problems" | "diagnosis";
 const tab = ref<Tab>("all");
@@ -197,7 +197,7 @@ watch(tab, async (next) => {
           :key="`${finding.code}-${finding.subject}-${finding.line}`"
           :finding="finding"
           @jump="jump"
-          @fix="$emit('fix')"
+          @fix="$emit('fix', $event)"
         />
       </div>
     </div>

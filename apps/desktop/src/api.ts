@@ -458,6 +458,19 @@ export interface InstalledMod {  project_id: string;
   skipped: boolean;
 }
 
+export interface DependencyUpdate {
+  dep: string;
+  name: string;
+  file: string;
+  from: string;
+  to: string;
+}
+
+export interface DependencyFixReport {
+  updated: DependencyUpdate[];
+  unresolved: string[];
+}
+
 export type ModProgress =
   | { stage: "resolving"; project: string }
   | { stage: "downloading"; project: string; file: string; done: number; total: number | null }
@@ -816,6 +829,8 @@ export const api = {
     invoke<InstalledMod[]>("install_mods", { instance, projects }),
   installMissingDeps: (instance: string) =>
     invoke<{ installed: InstalledMod[]; unresolved: string[] }>("install_missing_deps", { instance }),
+  fixDependencyVersions: (instance: string) =>
+    invoke<DependencyFixReport>("fix_dependency_versions", { instance }),
   projectVersions: (instance: string, kind: ProjectKind, project: string) =>
     invoke<VersionChoice[]>("project_versions", { instance, kind, project }),
   installProjectVersion: (

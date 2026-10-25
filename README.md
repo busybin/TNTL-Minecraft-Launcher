@@ -62,6 +62,7 @@ cargo run -p tntl-cli -- mods 1.20.1-fabric               # list, --disable / --
 cargo run -p tntl-cli -- search sodium --instance 1.20.1-fabric
 cargo run -p tntl-cli -- add iris 1.20.1-fabric           # also installs required dependencies
 cargo run -p tntl-cli -- deps 1.20.1-fabric               # install missing deps by exact Modrinth slug
+cargo run -p tntl-cli -- deps 1.20.1-fabric --fix-versions # replace deps outside a required range
 cargo run -p tntl-cli -- updates 1.20.1-fabric            # mods; --kind resourcepack|shader for the rest
 cargo run -p tntl-cli -- content 1.20.1-fabric --kind resourcepack   # list, --enable / --disable one
 cargo run -p tntl-cli -- modpack ./pack.mrpack            # new instance from a .mrpack

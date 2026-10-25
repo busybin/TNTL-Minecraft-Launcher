@@ -70,7 +70,7 @@ fn effective_loader_version(
 
 /// Forge reads a bare version (`1.20.1-1.2.7`) as a recommendation, so only
 /// bracketed Maven ranges can stop the game from loading.
-fn enforced_ranges(loader: ModLoader, ranges: &[String]) -> Vec<String> {
+pub fn enforced_ranges(loader: ModLoader, ranges: &[String]) -> Vec<String> {
     ranges
         .iter()
         .filter(|range| {
@@ -219,6 +219,34 @@ pub fn check(mods: &[ModInfo], context: &ModContext<'_>) -> Vec<Finding> {
     tidy(findings)
 }
 
+/// Dependency ids and ranges from the metadata the instance's loader reads: a
+/// universal jar that ships Fabric metadata may declare a different set.
+fn dependency_sets(module: &ModInfo, loader: Option<ModLoader>) -> (&[String], &BTreeMap<String, Vec<String>>) {
+    let use_fabric = matches!(loader, Some(ModLoader::Fabric | ModLoader::Quilt))
+        && module.loader == ModLoader::Universal
+        && !module.fabric_dependency.is_empty();
+    if use_fabric {
+        (&module.fabric_dependency[..], &module.fabric_dependency_ranges)
+    } else {
+        (&module.dependency[..], &module.dependency_ranges)
+    }
+}
+
+/// Required dependency ids with the version ranges the game enforces, applying
+/// the same rules as [`check`]. The dependency updater selects builds from it.
+pub fn dependency_requirements(module: &ModInfo, loader: Option<ModLoader>) -> Vec<(String, Vec<String>)> {
+    let (dependencies, ranges_by_id) = dependency_sets(module, loader);
+    dependencies
+        .iter()
+        .map(|dependency| {
+            let ranges = ranges_by_id
+                .get(dependency)
+                .map_or_else(Vec::new, |ranges| enforced_ranges(module.loader, ranges));
+            (dependency.clone(), ranges)
+        })
+        .collect()
+}
+
 fn dependencies(
     module: &ModInfo,
     enabled_by_id: &BTreeMap<String, Vec<&ModInfo>>,
@@ -229,14 +257,7 @@ fn dependencies(
     let mut findings = Vec::new();
     let mut missing = Vec::new();
     let mut disabled = Vec::new();
-    let use_fabric = matches!(loader, Some(ModLoader::Fabric | ModLoader::Quilt))
-        && module.loader == ModLoader::Universal
-        && !module.fabric_dependency.is_empty();
-    let (dependencies, ranges_by_id) = if use_fabric {
-        (&module.fabric_dependency, &module.fabric_dependency_ranges)
-    } else {
-        (&module.dependency, &module.dependency_ranges)
-    };
+    let (dependencies, ranges_by_id) = dependency_sets(module, loader);
     for dependency in dependencies {
         let key = dependency.to_ascii_lowercase();
         if let Some(providers) = enabled_by_id.get(&key)

@@ -58,17 +58,28 @@ function flash(message: string) {
 
 const fixing = ref(false);
 
-async function fixDependencies() {
+async function fixDependencies(kind: "deps" | "versions") {
   if (!props.instance || props.running || fixing.value) return;
   fixing.value = true;
   flash(t("doctor.working"));
   try {
-    const report = await api.installMissingDeps(props.instance);
-    flash(
-      report.unresolved.length
-        ? t("editor.depsUnresolved", { list: report.unresolved.join(", ") })
-        : t("editor.depsInstalled", { count: report.installed.length }),
-    );
+    if (kind === "versions") {
+      const fixed = await api.fixDependencyVersions(props.instance);
+      flash(
+        fixed.unresolved.length
+          ? t("editor.versionsUnresolved", { list: fixed.unresolved.join(", ") })
+          : fixed.updated.length
+            ? t("editor.versionsFixed", { count: fixed.updated.length })
+            : t("editor.versionsNone"),
+      );
+    } else {
+      const report = await api.installMissingDeps(props.instance);
+      flash(
+        report.unresolved.length
+          ? t("editor.depsUnresolved", { list: report.unresolved.join(", ") })
+          : t("editor.depsInstalled", { count: report.installed.length }),
+      );
+    }
   } catch (cause) {
     flash(String(cause));
   } finally {

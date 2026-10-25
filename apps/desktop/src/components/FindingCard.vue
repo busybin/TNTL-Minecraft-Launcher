@@ -6,12 +6,17 @@ import { findingDetail, findingHint, findingTitle, severityLabel } from "../find
 import { t } from "../i18n";
 
 const props = defineProps<{ finding: Finding }>();
-defineEmits<{ jump: [line: number]; fix: [] }>();
+defineEmits<{ jump: [line: number]; fix: [kind: "deps" | "versions"] }>();
 
 const title = computed(() => findingTitle(props.finding));
 const detail = computed(() => findingDetail(props.finding));
 const hint = computed(() => findingHint(props.finding));
-const canFix = computed(() => props.finding.code === "missing_dependency");
+const fixKind = computed<"deps" | "versions" | null>(() => {
+  if (props.finding.code === "missing_dependency") return "deps";
+  if (props.finding.code === "dependency_version") return "versions";
+  return null;
+});
+const fixLabel = computed(() => (fixKind.value === "versions" ? t("editor.fixVersions") : t("editor.fixDeps")));
 </script>
 
 <template>
@@ -19,8 +24,8 @@ const canFix = computed(() => props.finding.code === "missing_dependency");
     <header>
       <span class="severity">{{ severityLabel(finding.severity) }}</span>
       <strong>{{ title }}</strong>
-      <button v-if="canFix" class="fix" type="button" @click="$emit('fix')">
-        <Icon name="download" :size="12" />{{ t("editor.fixDeps") }}
+      <button v-if="fixKind" class="fix" type="button" @click="$emit('fix', fixKind)">
+        <Icon name="download" :size="12" />{{ fixLabel }}
       </button>
       <button
         v-if="finding.line !== null"

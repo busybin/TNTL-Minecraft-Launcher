@@ -692,6 +692,25 @@ async fn install_missing_deps(
 }
 
 #[tauri::command]
+async fn fix_dependency_versions(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    instance: String,
+) -> Result<tntl_app::DependencyFixReport, String> {
+    ensure_stopped(&state, &instance)?;
+    let launcher = state_launcher(&state);
+    tauri::async_runtime::spawn_blocking(move || {
+        launcher
+            .fix_dependency_versions(&instance, &|event| {
+                let _ = app.emit("mod-progress", event);
+            })
+            .map_err(message)
+    })
+    .await
+    .map_err(message)?
+}
+
+#[tauri::command]
 async fn list_content(
     state: State<'_, AppState>,
     name: String,
@@ -2130,6 +2149,7 @@ fn main() {
             search_mods,
             install_mods,
             install_missing_deps,
+            fix_dependency_versions,
             search_projects,
             mod_game_versions,
             install_projects,

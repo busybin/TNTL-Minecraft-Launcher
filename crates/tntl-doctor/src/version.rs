@@ -189,8 +189,21 @@ impl Version {
             }
             if let Ok(number) = chunk.parse::<u64>() {
                 parts.push(Part::Number(number));
-            } else {
-                parts.push(Part::Text(chunk.to_ascii_lowercase()));
+                continue;
+            }
+            // Suffixes glued to a number (`1.1.25a`, `2.3.4b`) are the same
+            // release with a letter, not a pre-release of zero: split the
+            // digits so `1.1.25a` still sorts above `1.1.20`.
+            let digits: String = chunk.chars().take_while(char::is_ascii_digit).collect();
+            match digits.parse::<u64>() {
+                Ok(number) if !digits.is_empty() => {
+                    parts.push(Part::Number(number));
+                    let rest: String = chunk[digits.len()..].to_ascii_lowercase();
+                    if !rest.is_empty() {
+                        parts.push(Part::Text(rest));
+                    }
+                }
+                _ => parts.push(Part::Text(chunk.to_ascii_lowercase())),
             }
         }
         // A predicate such as `banana` is not a version; reporting it as
@@ -322,6 +335,20 @@ mod tests {
         yes("1.20", "(,1.20]");
         yes("1.20.1", "[1.20.1]");
         no("1.20.2", "[1.20.1]");
+    }
+
+    #[test]
+    fn letter_suffixes_are_not_pre_releases() {
+        // Real mod builds such as `1.1.25a` are `1.1.25` plus a letter; reading
+        // the whole chunk as text made them sort below `1.1.20`.
+        yes("1.1.25a", "[1.1.20,1.2.0)");
+        yes("1.1.25a", ">=1.1.20");
+        no("1.1.19a", ">=1.1.20");
+        yes("2.0.0b", ">=1.9.9");
+        no("1.1.25a", "[1.1.25,)");
+        yes("1.1.25a", "[1.1.25a,)");
+        // A dotted pre-release keeps sorting below the release itself.
+        no("1.20-pre1", ">=1.20");
     }
 
     #[test]

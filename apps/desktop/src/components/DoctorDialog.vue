@@ -16,7 +16,7 @@ const props = defineProps<{
 defineEmits<{
   close: [];
   rerun: [];
-  action: [kind: "deps" | "repair" | "mods" | "log"];
+  action: [kind: "deps" | "versions" | "repair" | "mods" | "log"];
 }>();
 
 const errors = computed(() => props.report?.findings.filter((f) => f.severity === "error").length ?? 0);
@@ -26,6 +26,9 @@ const hasMissing = computed(
     props.report?.findings.some((f) =>
       f.code === "missing_dependency",
     ) ?? false,
+);
+const hasVersionMismatch = computed(
+  () => props.report?.findings.some((f) => f.code === "dependency_version") ?? false,
 );
 const hasFiles = computed(() => props.report?.findings.some((f) => f.code === "files_missing") ?? false);
 const summary = computed(() =>
@@ -83,7 +86,7 @@ function copy() {
               v-for="(finding, index) in report.findings"
               :key="index"
               :finding="finding"
-              @fix="$emit('action', 'deps')"
+              @fix="$emit('action', $event)"
             />
           </div>
           <p class="note">{{ t("doctor.offlineHint") }}</p>
@@ -100,6 +103,16 @@ function copy() {
         >
           <Icon name="download" :size="13" />
           {{ actionBusy === "deps" ? t("doctor.working") : t("doctor.installDeps") }}
+        </button>
+        <button
+          v-if="hasVersionMismatch"
+          class="ghost small"
+          type="button"
+          :disabled="busy || actionBusy !== null"
+          @click="$emit('action', 'versions')"
+        >
+          <Icon name="refresh" :size="13" />
+          {{ actionBusy === "versions" ? t("doctor.working") : t("doctor.fixVersions") }}
         </button>
         <button
           v-if="hasFiles"

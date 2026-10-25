@@ -1197,7 +1197,7 @@ function openDoctor() {
   void runDoctor();
 }
 
-async function onDoctorAction(kind: "deps" | "repair" | "mods" | "log") {
+async function onDoctorAction(kind: "deps" | "versions" | "repair" | "mods" | "log") {
   if (kind === "mods") {
     openInGameDir("mods");
     return;
@@ -1209,6 +1209,7 @@ async function onDoctorAction(kind: "deps" | "repair" | "mods" | "log") {
   doctorAction.value = kind;
   try {
     if (kind === "deps") await installMissingDeps();
+    else if (kind === "versions") await fixDependencyVersions();
     else await repairInstance();
     await runDoctor();
   } finally {
@@ -1331,6 +1332,30 @@ async function installMissingDeps() {
   } finally {
     depsBusy.value = false;
   }
+}
+
+async function fixDependencyVersions() {
+  if (props.running) return;
+  depsBusy.value = true;
+  depsStatus.value = null;
+  resetMod();
+  try {
+    const report = await api.fixDependencyVersions(props.name);
+    mods.value = await api.listMods(props.name);
+    depsStatus.value = report.updated.length
+      ? t("editor.versionsFixed", { count: report.updated.length })
+      : report.unresolved.length
+        ? t("editor.versionsUnresolved", { list: report.unresolved.join(", ") })
+        : t("editor.versionsNone");
+  } catch (cause) {
+    error.value = String(cause);
+  } finally {
+    depsBusy.value = false;
+  }
+}
+
+function fixFinding(kind: "deps" | "versions") {
+  void (kind === "versions" ? fixDependencyVersions() : installMissingDeps());
 }
 
 async function toggleContent(kind: "resourcepack" | "shader", file: ContentFile) {
@@ -2049,7 +2074,7 @@ async function save() {
                 v-for="(finding, index) in crashAnalysis.findings"
                 :key="index"
                 :finding="finding"
-                @fix="installMissingDeps"
+                @fix="fixFinding"
               />
             </div>
           </div>
