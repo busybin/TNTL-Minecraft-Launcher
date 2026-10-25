@@ -428,7 +428,7 @@ const ja: Record<string, string> = {
   "settings.javaInstalled": "{component} {version} をインストールしました",
   "settings.javaAlready": "{component} {version} は既にインストールされています",
   "settings.about": "このアプリについて",
-  "settings.aboutText": "TNTL（TNT Launcher）2 · GPL-3.0-or-later",
+  "settings.aboutText": "TNTL（TNT Launcher）3 · GPL-3.0-or-later",
   "settings.instances": "インスタンス",
   "settings.gameFiles": "ゲームファイル",
   "settings.platforms": "プラットフォーム",

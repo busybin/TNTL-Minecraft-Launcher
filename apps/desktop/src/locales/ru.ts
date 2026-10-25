@@ -428,7 +428,7 @@ const ru: Record<string, string> = {
   "settings.javaInstalled": "Установлено {component} {version}",
   "settings.javaAlready": "{component} {version} уже установлена",
   "settings.about": "О программе",
-  "settings.aboutText": "TNTL (TNT Launcher) 2 · GPL-3.0-or-later",
+  "settings.aboutText": "TNTL (TNT Launcher) 3 · GPL-3.0-or-later",
   "settings.instances": "Сборки",
   "settings.gameFiles": "Игровые файлы",
   "settings.platforms": "Платформы",
