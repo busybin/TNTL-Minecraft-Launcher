@@ -4081,6 +4081,13 @@ impl Launcher {
         Ok(backups)
     }
 
+    /// Delete one archive under `<instance>/backups/worlds/`.
+    pub fn delete_world_backup(&self, name: &str, file: &str) -> Result<Vec<WorldBackup>> {
+        let dir = self.instance_dir(name)?.join("backups").join("worlds");
+        tntl_instance::worlds::delete_backup(&dir, file)?;
+        self.world_backups(name)
+    }
+
     pub fn delete_world(&self, name: &str, world: &str) -> Result<()> {
         let instance = self.load_instance(name)?;
         let game_dir = instance.game_dir(&self.instance_dir(name)?);

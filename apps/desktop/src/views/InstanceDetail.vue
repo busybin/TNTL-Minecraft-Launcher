@@ -974,6 +974,20 @@ async function restoreWorld(backup: WorldBackup) {
   }
 }
 
+async function deleteBackup(backup: WorldBackup) {
+  if (!window.confirm(t("editor.backupDeleteConfirm", { name: backup.file }))) return;
+  worldBusy.value = backup.file;
+  worldStatus.value = null;
+  try {
+    worldBackups.value = await api.deleteWorldBackup(config.value?.name ?? props.name, backup.file);
+    worldStatus.value = t("editor.backupDeleted", { file: backup.file });
+  } catch (cause) {
+    error.value = String(cause);
+  } finally {
+    worldBusy.value = null;
+  }
+}
+
 function openSaves() {
   openInGameDir("saves");
 }
@@ -1931,6 +1945,14 @@ async function save() {
                 <button class="ghost small" :disabled="worldBusy !== null" @click="restoreWorld(backup)">
                   {{ t("editor.restore") }}
                 </button>
+                <button
+                  class="icon danger"
+                  :title="t('editor.deleteBackup')"
+                  :disabled="worldBusy !== null"
+                  @click="deleteBackup(backup)"
+                >
+                  <Icon name="trash" :size="14" />
+                </button>
               </li>
             </ul>
           </template>
@@ -2183,7 +2205,7 @@ async function save() {
                 {{ mod.enabled ? t("editor.enabled") : t("editor.disabled") }}
               </button>
               <button
-                class="remove-mod"
+                class="icon danger"
                 type="button"
                 :title="t('editor.removeMod')"
                 :disabled="toggling === mod.file || removing === mod.file || running"
@@ -2275,7 +2297,7 @@ async function save() {
                 {{ pack.enabled ? t("editor.enabled") : t("editor.disabled") }}
               </button>
               <button
-                class="remove-mod"
+                class="icon danger"
                 type="button"
                 :title="t('editor.removeMod')"
                 :disabled="props.running || togglingContent === pack.file"
@@ -2341,7 +2363,7 @@ async function save() {
                 {{ shader.enabled ? t("editor.enabled") : t("editor.disabled") }}
               </button>
               <button
-                class="remove-mod"
+                class="icon danger"
                 type="button"
                 :title="t('editor.removeMod')"
                 :disabled="props.running || togglingContent === shader.file"
@@ -2909,24 +2931,6 @@ textarea {
   color: var(--accent);
   border-color: rgba(92, 224, 140, 0.4);
   background: rgba(92, 224, 140, 0.12);
-}
-
-.remove-mod {
-  flex: none;
-  display: grid;
-  place-items: center;
-  width: 27px;
-  height: 27px;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  background: transparent;
-  color: var(--muted);
-}
-
-.remove-mod:hover:not(:disabled) {
-  color: var(--danger);
-  border-color: rgba(255, 111, 111, 0.35);
-  background: var(--danger-soft);
 }
 
 .pack-icon {

@@ -277,6 +277,9 @@ enum Command {
         /// Copy this world inside the instance.
         #[arg(long, value_name = "WORLD")]
         duplicate: Option<String>,
+        /// Delete one backup archive.
+        #[arg(long, value_name = "FILE")]
+        delete_backup: Option<String>,
         /// List world backups instead of worlds.
         #[arg(long)]
         backups: bool,
@@ -658,11 +661,21 @@ fn run(cli: Cli) -> Result<i32> {
             import,
             delete,
             duplicate,
+            delete_backup,
             backups,
             yes,
             json,
         } => cmd_worlds(
-            &launcher, &instance, backup, import, delete, duplicate, backups, yes, json,
+            &launcher,
+            &instance,
+            backup,
+            import,
+            delete,
+            duplicate,
+            delete_backup,
+            backups,
+            yes,
+            json,
         ),
         Command::Datapacks {
             instance,
@@ -1946,6 +1959,7 @@ fn cmd_worlds(
     import: Option<PathBuf>,
     delete: Option<String>,
     duplicate: Option<String>,
+    delete_backup: Option<String>,
     backups: bool,
     yes: bool,
     json: bool,
@@ -1978,6 +1992,14 @@ fn cmd_worlds(
     if let Some(world) = duplicate {
         let copy = launcher.duplicate_world(instance, &world)?;
         println!("copied {world} to {}", copy.dir);
+    }
+    if let Some(file) = delete_backup {
+        if !yes && !confirm(&format!("delete backup {file}?"))? {
+            println!("cancelled");
+            return Ok(0);
+        }
+        let left = launcher.delete_world_backup(instance, &file)?;
+        println!("deleted {file}; {} backup(s) left", left.len());
     }
     if backups {
         let list = launcher.world_backups(instance)?;

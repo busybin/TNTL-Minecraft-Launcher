@@ -728,6 +728,8 @@ export const api = {
   exportLog: (name: string, path: string) => invoke<void>("export_log", { name, path }),
   listWorldBackups: (name: string) => invoke<WorldBackup[]>("list_world_backups", { name }),
   backupWorld: (name: string, world: string) => invoke<string>("backup_world", { name, world }),
+  deleteWorldBackup: (name: string, file: string) =>
+    invoke<WorldBackup[]>("delete_world_backup", { name, file }),
   deleteWorld: (name: string, world: string) => invoke<void>("delete_world", { name, world }),
   duplicateWorld: (name: string, world: string) => invoke<WorldInfo>("duplicate_world", { name, world }),
   importWorld: (name: string, path: string) => invoke<WorldInfo>("import_world", { name, path }),

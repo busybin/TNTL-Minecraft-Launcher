@@ -268,6 +268,18 @@ pub fn delete(game_dir: &Path, world: &str) -> Result<(), WorldError> {
     fs::remove_dir_all(&path).map_err(|error| io_err(&path, error))
 }
 
+/// Delete one world backup archive.
+pub fn delete_backup(backup_dir: &Path, file: &str) -> Result<(), WorldError> {
+    if !valid_name(file) || !file.ends_with(".zip") {
+        return Err(WorldError::Invalid(format!("invalid backup {file}")));
+    }
+    let path = backup_dir.join(file);
+    if !path.is_file() {
+        return Err(WorldError::Invalid(format!("backup {file} does not exist")));
+    }
+    fs::remove_file(&path).map_err(|error| io_err(&path, error))
+}
+
 /// Copy a world under a new directory name. The copy keeps its `level.dat`, so
 /// the game lists it under the same display name with a `-2` suffix.
 pub fn duplicate(game_dir: &Path, world: &str, new_dir: &str) -> Result<WorldInfo, WorldError> {
@@ -716,6 +728,22 @@ mod tests {
         let restored = import(&game, &archive).unwrap();
         assert_eq!(restored.name, "My World");
         assert!(saves_dir(&game).join("Survival/region/r.0.0.mca").exists());
+        fs::remove_dir_all(&game).unwrap();
+    }
+
+    #[test]
+    fn deletes_one_backup_and_rejects_escapes() {
+        let game = temp_dir("dropbackup");
+        write_world(&game, "Survival", "My World");
+        let backups = game.join("backups/worlds");
+        let archive = backup(&game, "Survival", &backups).unwrap();
+        let name = archive.file_name().unwrap().to_string_lossy().to_string();
+
+        assert!(delete_backup(&backups, "../worlds.zip").is_err());
+        assert!(delete_backup(&backups, "missing.zip").is_err());
+        delete_backup(&backups, &name).unwrap();
+        assert!(!archive.exists());
+        assert!(saves_dir(&game).join("Survival/level.dat").is_file());
         fs::remove_dir_all(&game).unwrap();
     }
 

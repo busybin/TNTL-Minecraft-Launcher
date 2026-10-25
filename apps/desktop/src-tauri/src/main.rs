@@ -1197,6 +1197,19 @@ async fn delete_world(state: State<'_, AppState>, name: String, world: String) -
 }
 
 #[tauri::command]
+async fn delete_world_backup(
+    state: State<'_, AppState>,
+    name: String,
+    file: String,
+) -> Result<Vec<tntl_app::WorldBackup>, String> {
+    ensure_stopped(&state, &name)?;
+    let launcher = state_launcher(&state);
+    tauri::async_runtime::spawn_blocking(move || launcher.delete_world_backup(&name, &file).map_err(message))
+        .await
+        .map_err(message)?
+}
+
+#[tauri::command]
 async fn import_world(
     state: State<'_, AppState>,
     name: String,
@@ -2098,6 +2111,7 @@ fn main() {
             export_log,
             list_world_backups,
             backup_world,
+            delete_world_backup,
             delete_world,
             import_world,
             add_local_mod,
