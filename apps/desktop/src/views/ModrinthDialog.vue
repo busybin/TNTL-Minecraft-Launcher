@@ -219,11 +219,13 @@ async function install(hit: ModSearchHit) {
       const entry = hits.value.find((item) => item.project_id === mod.project_id);
       if (entry) entry.installed = true;
     }
-    emit("installed");
   } catch (cause) {
     error.value = String(cause);
   } finally {
     installing.value = null;
+    // Refresh the instance even when the guard switched the jar off: the
+    // reason is shown in the mod list.
+    emit("installed");
   }
 }
 
@@ -266,11 +268,11 @@ async function installVersion(hit: ModSearchHit, choice: VersionChoice) {
       : t("modrinth.alreadyInstalled", { name: hit.title });
     hit.installed = true;
     versionsFor.value = null;
-    emit("installed");
   } catch (cause) {
     error.value = String(cause);
   } finally {
     installing.value = null;
+    emit("installed");
   }
 }
 

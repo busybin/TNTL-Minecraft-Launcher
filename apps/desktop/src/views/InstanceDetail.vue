@@ -987,6 +987,10 @@ async function addLocal(kind: ProjectKind) {
     await reloadContent();
   } catch (cause) {
     error.value = String(cause);
+    // The install guard may have switched the jar off before failing.
+    if (kind === "mod") {
+      mods.value = await api.listMods(config.value?.name ?? props.name).catch(() => mods.value);
+    }
   } finally {
     localBusy.value = null;
   }
@@ -1191,6 +1195,17 @@ async function onDoctorAction(kind: "deps" | "repair" | "mods" | "log") {
 }
 
 const modsEnabled = computed(() => mods.value.filter((mod) => mod.enabled).length);
+
+const blockedMods = computed(() => mods.value.filter((mod) => mod.blocked));
+
+function blockedText(blocked: ModInfo["blocked"]): string {
+  if (!blocked) return "";
+  return t("editor.blockedMod", {
+    loader: blocked.loader,
+    required: blocked.required.join(" / "),
+    actual: blocked.actual,
+  });
+}
 
 type SortKey = "name" | "size" | "modified";
 
@@ -2087,6 +2102,10 @@ async function save() {
               }}
             </button>
           </div>
+          <p v-if="blockedMods.length" class="warn-note">
+            <Icon name="alert" :size="15" />
+            {{ t("editor.blockedBanner", { count: blockedMods.length }) }}
+          </p>
           <p v-if="missingDeps.length" class="warn-note fix-banner">
             <Icon name="alert" :size="15" />
             {{ t("editor.missingDepsBanner", { list: missingDeps.join(", ") }) }}
@@ -2135,6 +2154,7 @@ async function save() {
               <div class="mod-text">
                 <strong>{{ mod.name }}</strong>
                 <small class="mono">{{ mod.version }} · {{ mod.loader }} · {{ formatBytes(mod.size) }}</small>
+                <small v-if="mod.blocked" class="missing-deps">{{ blockedText(mod.blocked) }}</small>
                 <small v-if="mod.missing_dependencies.length" class="missing-deps">
                   {{ t("editor.missingDeps", { list: mod.missing_dependencies.join(", ") }) }}
                 </small>

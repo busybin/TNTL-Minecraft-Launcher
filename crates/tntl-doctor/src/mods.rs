@@ -87,6 +87,21 @@ pub fn check(mods: &[ModInfo], context: &ModContext<'_>) -> Vec<Finding> {
     let enabled: Vec<&ModInfo> = mods.iter().filter(|module| module.enabled).collect();
     let mut findings = Vec::new();
 
+    // Jars the installer switched off because the instance can never load
+    // them: they sit in `mods/` looking installed, so say why they are dead.
+    for module in mods.iter().filter(|module| !module.enabled) {
+        if let Some(blocked) = &module.blocked {
+            findings.push(
+                Finding::new(Severity::Warning, "blocked_mod")
+                    .subject(&module.name)
+                    .param("loader", &blocked.loader)
+                    .param("required", blocked.required.join(" / "))
+                    .param("actual", &blocked.actual)
+                    .param("file", &module.file),
+            );
+        }
+    }
+
     if enabled.is_empty() {
         findings.extend(memory_findings(&enabled, context));
         return tidy(findings);
@@ -462,6 +477,7 @@ mod tests {
             dependency_ranges: BTreeMap::new(),
             fabric_dependency: Vec::new(),
             fabric_dependency_ranges: BTreeMap::new(),
+            blocked: None,
         }
     }
 
@@ -478,6 +494,30 @@ mod tests {
 
     fn codes(mods: &[ModInfo], ctx: &ModContext<'_>) -> Vec<String> {
         check(mods, ctx).into_iter().map(|finding| finding.code).collect()
+    }
+
+    #[test]
+    fn reports_disabled_jars_the_instance_can_never_load() {
+        let mut example = module("epicfight", "Epic Fight", "20.14.17", ModLoader::Forge);
+        example.enabled = false;
+        example.file = "epic-fight.jar.disabled".to_string();
+        example.loader_versions = vec!["[47.4.0,)".to_string()];
+        example.blocked = Some(tntl_instance::mods::BlockedReason {
+            kind: "loader".to_string(),
+            loader: "NeoForge".to_string(),
+            required: vec!["[47.4.0,)".to_string()],
+            actual: "47.1.106".to_string(),
+        });
+        let mut ctx = context();
+        ctx.game_version = "1.20.1";
+        ctx.loader_version = Some("1.20.1-47.1.106");
+        let findings = check(&[example], &ctx);
+        let blocked: Vec<&Finding> = findings
+            .iter()
+            .filter(|finding| finding.code == "blocked_mod")
+            .collect();
+        assert_eq!(blocked.len(), 1);
+        assert_eq!(blocked[0].params.get("actual").map(String::as_str), Some("47.1.106"));
     }
 
     #[test]

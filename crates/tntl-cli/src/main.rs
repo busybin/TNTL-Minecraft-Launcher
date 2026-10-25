@@ -1678,7 +1678,19 @@ fn cmd_mods(
     }
     for entry in mods {
         let state = if entry.enabled { "on" } else { "off" };
-        println!("{state:<4} {:<28} {:<12} {}", entry.name, entry.version, entry.file);
+        let blocked = match &entry.blocked {
+            Some(blocked) => format!(
+                "  [needs {} {}; instance has {}]",
+                blocked.loader,
+                blocked.required.join(" / "),
+                blocked.actual
+            ),
+            None => String::new(),
+        };
+        println!(
+            "{state:<4} {:<28} {:<12} {}{blocked}",
+            entry.name, entry.version, entry.file
+        );
     }
     Ok(0)
 }

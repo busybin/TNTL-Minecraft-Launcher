@@ -2847,15 +2847,30 @@ impl Launcher {
     pub fn mods(&self, name: &str) -> Result<Vec<tntl_instance::mods::ModInfo>> {
         let instance = self.load_instance(name)?;
         let dir = tntl_instance::mods::mods_dir(&instance.game_dir(&self.instance_dir(name)?));
-        let environment = self.environment(name).ok();
-        let loader = environment
-            .as_ref()
-            .and_then(|environment| environment.loader.as_deref().map(loader_from_key));
-        let game_version = environment
-            .as_ref()
-            .map(|environment| environment.game_version.as_str())
-            .unwrap_or_default();
-        Ok(tntl_instance::mods::scan_for(&dir, loader, game_version)?)
+        let (loader, game_version, status) = match self.loader_status(name) {
+            Ok(status) => (
+                status.kind.as_deref().map(loader_from_key),
+                status.game_version.clone(),
+                Some(status),
+            ),
+            Err(_) => {
+                let environment = self.environment(name).ok();
+                (
+                    environment
+                        .as_ref()
+                        .and_then(|environment| environment.loader.as_deref().map(loader_from_key)),
+                    environment
+                        .map(|environment| environment.game_version)
+                        .unwrap_or_default(),
+                    None,
+                )
+            }
+        };
+        let mut mods = tntl_instance::mods::scan_for(&dir, loader, &game_version)?;
+        if let Some(status) = status {
+            mark_blocked(&mut mods, &status);
+        }
+        Ok(mods)
     }
 
     /// Check an instance without starting it and without touching the network.
@@ -2938,11 +2953,20 @@ impl Launcher {
             findings.push(tntl_doctor::Finding::new(tntl_doctor::Severity::Error, "no_account"));
         }
 
-        let mods = tntl_instance::mods::scan_for(
+        let mut mods = tntl_instance::mods::scan_for(
             &tntl_instance::mods::mods_dir(&game_dir),
             loader.as_deref().map(loader_from_key),
             &game_version,
         )?;
+        mark_blocked(
+            &mut mods,
+            &LoaderStatus {
+                game_version: game_version.clone(),
+                kind: loader.clone(),
+                version: loader_version.clone(),
+                version_id: instance.version_id.clone(),
+            },
+        );
         let enabled_mods = mods.iter().filter(|module| module.enabled).count();
         let context = tntl_doctor::mods::ModContext {
             loader: loader.as_deref().map(loader_from_key),
@@ -2997,6 +3021,26 @@ impl Launcher {
     pub fn set_mod_enabled(&self, name: &str, file: &str, enabled: bool) -> Result<Vec<tntl_instance::mods::ModInfo>> {
         self.ensure_not_running(name)?;
         let path = self.mod_path(name, file)?;
+        if enabled {
+            // Switching on a jar the loader can never satisfy only produces a
+            // crash on the next launch, so refuse it here.
+            let target = path.file_name().map(|file| file.to_string_lossy().to_string());
+            if let Some(module) = self
+                .mods(name)?
+                .iter()
+                .find(|module| Some(&module.file) == target.as_ref())
+                && let Some(blocked) = &module.blocked
+            {
+                bail!(
+                    "{} {} needs {} {}, but this instance runs {}. Use a build that matches.",
+                    module.name,
+                    module.version,
+                    blocked.loader,
+                    blocked.required.join(" / "),
+                    blocked.actual
+                );
+            }
+        }
         tntl_instance::mods::set_enabled(&path, enabled)?;
         self.mods(name)
     }
@@ -3420,55 +3464,40 @@ impl Launcher {
             return Ok(());
         }
         let status = self.loader_status(name)?;
-        let kind = status.kind.as_deref().unwrap_or_default();
-        let label = match kind {
-            "forge" => "Forge",
-            "neoforge" => "NeoForge",
-            "fabric" => "Fabric",
-            "quilt" => "Quilt",
-            _ => "",
-        };
-        // Forge-family mods declare the loader's own build number; other
-        // loaders only ever need the game version.
-        let forge_family = matches!(kind, "forge" | "neoforge");
-        let actual =
-            tntl_doctor::mods::loader_build_number(status.version.as_deref().unwrap_or_default(), &status.game_version)
-                .to_string();
         let files: std::collections::BTreeSet<&str> = installed.iter().map(String::as_str).collect();
-        let mut rejected: Vec<(tntl_instance::mods::ModInfo, String)> = Vec::new();
-        for module in self
+        let rejected: Vec<tntl_instance::mods::ModInfo> = self
             .mods(name)?
             .into_iter()
-            .filter(|module| files.contains(module.file.as_str()))
-        {
-            if forge_family && tntl_doctor::version::any_matches(&actual, &module.loader_versions) == Some(false) {
-                rejected.push((
-                    module.clone(),
-                    format!("needs {label} {}", module.loader_versions.join(" / ")),
-                ));
-            } else if tntl_doctor::version::any_matches(&status.game_version, &module.game_versions) == Some(false) {
-                rejected.push((
-                    module.clone(),
-                    format!("needs Minecraft {}", module.game_versions.join(" / ")),
-                ));
-            }
-        }
+            .filter(|module| files.contains(module.file.as_str()) && module.blocked.is_some())
+            .collect();
         if rejected.is_empty() {
             return Ok(());
         }
         let dir = tntl_instance::mods::mods_dir(&self.load_instance(name)?.game_dir(&self.instance_dir(name)?));
-        for (module, _) in &rejected {
+        for module in &rejected {
             tntl_instance::mods::set_enabled(&dir.join(&module.file), false)?;
         }
         let detail = rejected
             .iter()
-            .map(|(module, reason)| format!("{} {} {reason}", module.name, module.version))
+            .filter_map(|module| module.blocked.as_ref().map(|blocked| (module, blocked)))
+            .map(|(module, blocked)| {
+                format!(
+                    "{} {} needs {} {}",
+                    module.name,
+                    module.version,
+                    blocked.loader,
+                    blocked.required.join(" / ")
+                )
+            })
             .collect::<Vec<_>>()
             .join("; ");
-        let runs = if forge_family && !label.is_empty() {
-            format!("{label} {actual}")
-        } else {
-            format!("Minecraft {}", status.game_version)
+        let label = loader_label(status.kind.as_deref().unwrap_or_default());
+        let runs = match (status.kind.as_deref(), status.version.as_deref()) {
+            (Some(_), Some(version)) if !label.is_empty() => format!(
+                "{label} {}",
+                tntl_doctor::mods::loader_build_number(version, &status.game_version)
+            ),
+            _ => format!("Minecraft {}", status.game_version),
         };
         bail!(
             "{detail}, but this instance runs {runs}. The files are switched off in mods/; install a build that matches."
@@ -4781,6 +4810,48 @@ fn loader_from_key(key: &str) -> ModLoader {
         "forge" => ModLoader::Forge,
         "neoforge" => ModLoader::NeoForge,
         _ => ModLoader::Unknown,
+    }
+}
+
+fn loader_label(key: &str) -> &'static str {
+    match key {
+        "fabric" | "legacyfabric" => "Fabric",
+        "quilt" => "Quilt",
+        "forge" => "Forge",
+        "neoforge" => "NeoForge",
+        _ => "",
+    }
+}
+
+/// Mark every jar the instance cannot satisfy. The mod list, the install
+/// guard and the doctor all read this field, so the three never disagree.
+fn mark_blocked(mods: &mut [tntl_instance::mods::ModInfo], status: &LoaderStatus) {
+    let kind = status.kind.as_deref().unwrap_or_default();
+    // Forge-family mods declare the loader's own build number, e.g.
+    // `[47.4.0,)` against `1.20.1-47.1.106`.
+    let forge_family = matches!(kind, "forge" | "neoforge");
+    let label = loader_label(kind);
+    let build =
+        tntl_doctor::mods::loader_build_number(status.version.as_deref().unwrap_or_default(), &status.game_version);
+    for module in mods {
+        module.blocked =
+            if forge_family && tntl_doctor::version::any_matches(build, &module.loader_versions) == Some(false) {
+                Some(tntl_instance::mods::BlockedReason {
+                    kind: "loader".to_string(),
+                    loader: label.to_string(),
+                    required: module.loader_versions.clone(),
+                    actual: build.to_string(),
+                })
+            } else if tntl_doctor::version::any_matches(&status.game_version, &module.game_versions) == Some(false) {
+                Some(tntl_instance::mods::BlockedReason {
+                    kind: "game".to_string(),
+                    loader: "Minecraft".to_string(),
+                    required: module.game_versions.clone(),
+                    actual: status.game_version.clone(),
+                })
+            } else {
+                None
+            };
     }
 }
 

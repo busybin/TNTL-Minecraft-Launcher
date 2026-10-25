@@ -25,6 +25,20 @@ pub enum ModLoader {
     Unknown,
 }
 
+/// Why a jar cannot run on the instance it sits in. The instance's loader
+/// version or game version is outside what the jar declares.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BlockedReason {
+    /// `loader` or `game`.
+    pub kind: String,
+    /// Human readable loader name, `Forge`/`NeoForge`/... or `Minecraft`.
+    pub loader: String,
+    /// Version predicates the jar declares.
+    pub required: Vec<String>,
+    /// What the instance actually runs.
+    pub actual: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ModInfo {
     /// File name as it is on disk, including the `.disabled` suffix.
@@ -85,6 +99,9 @@ pub struct ModInfo {
     /// Version predicates for [`Self::fabric_dependency`].
     #[serde(default)]
     pub fabric_dependency_ranges: BTreeMap<String, Vec<String>>,
+    /// Set when the instance's loader or game version cannot satisfy this jar.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blocked: Option<BlockedReason>,
 }
 
 pub fn mods_dir(game_dir: &Path) -> PathBuf {
@@ -166,6 +183,7 @@ pub fn scan_for(dir: &Path, loader: Option<ModLoader>, game_version: &str) -> io
             dependency_ranges: metadata.dependency_ranges,
             fabric_dependency: fabric_depends.clone(),
             fabric_dependency_ranges: fabric_ranges.clone(),
+            blocked: None,
         };
         mods.push((info, metadata.depends.clone(), fabric_depends, fabric_ranges, provides));
     }

@@ -97,6 +97,16 @@ export interface ModInfo {
   /** Every mod id this jar requires, satisfied or not. */
   dependency: string[];
   duplicate: boolean;
+  /** Set when the instance's loader or game version cannot satisfy this jar. */
+  blocked?: BlockedReason;
+}
+
+export interface BlockedReason {
+  kind: "loader" | "game";
+  /** Loader name (`Forge`, `NeoForge`, ...) or `Minecraft`. */
+  loader: string;
+  required: string[];
+  actual: string;
 }
 
 export type FindingSeverity = "error" | "warning" | "info";
