@@ -453,6 +453,14 @@ watch(
   },
 );
 
+// The game writes new worlds behind our back, so re-read the folder whenever
+// the saves tab is opened instead of trusting the list from page load.
+watch(tab, (next) => {
+  if (next === "worlds" && config.value) {
+    reloadWorlds().catch((cause) => (error.value = String(cause)));
+  }
+});
+
 onBeforeUnmount(() => {
   unlisten.forEach((off) => off());
   revokeIcon();
@@ -1877,6 +1885,9 @@ async function save() {
             </button>
             <button class="ghost small" @click="openSaves">
               <Icon name="folder" :size="13" /> {{ t("editor.openFolder") }}
+            </button>
+            <button class="ghost small" @click="reloadWorlds">
+              <Icon name="refresh" :size="13" /> {{ t("editor.refreshMedia") }}
             </button>
           </div>
           <p v-if="worldStatus" class="hint">{{ worldStatus }}</p>

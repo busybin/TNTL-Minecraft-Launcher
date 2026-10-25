@@ -534,6 +534,9 @@ onMounted(async () => {
         await getCurrentWindow().show();
         await getCurrentWindow().setFocus().catch(() => undefined);
         refresh();
+        // A finished session changes saves, screenshots and crash reports, so
+        // the open instance page has to reload its lists.
+        reloadTick.value += 1;
       }),
   ]) {
     try {

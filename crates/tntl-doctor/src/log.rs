@@ -261,12 +261,20 @@ fn collect(lines: &[&str], lower: &[String], counts: &Counts) -> Vec<Finding> {
             text.starts_with("java.") && (text.contains("Exception") || text.contains("Error"))
         })
     {
-        findings.push(
-            Finding::new(Severity::Error, "mod_crash")
-                .param("exception", lines[index].trim().to_string())
-                .evidence(lines[index])
-                .line(index),
-        );
+        let culprit = failing_mod(lines);
+        let message = culprit
+            .as_ref()
+            .map(|(_, _, message)| message.trim())
+            .filter(|message| !message.is_empty())
+            .unwrap_or_else(|| lines[index].trim());
+        let mut finding = Finding::new(Severity::Error, "mod_crash")
+            .param("exception", message.to_string())
+            .evidence(lines[index])
+            .line(index);
+        if let Some((_, id, _)) = culprit {
+            finding = finding.subject(id);
+        }
+        findings.push(finding);
     }
 
     if let Some(index) = first(
@@ -339,14 +347,15 @@ fn collect(lines: &[&str], lower: &[String], counts: &Counts) -> Vec<Finding> {
         );
     }
 
-    if lower.iter().any(|line| line.contains("optifine")) {
+    // Mods mention OptiFine in compatibility probes ("No Optifine!",
+    // "Skipping mod compatibility accessor for: [optifine]"), so only a real
+    // install (jar name or version header) counts as evidence.
+    if let Some(index) = first(lower, &["optifine_", "optifine version"]) {
         let others: Vec<&str> = ["sodium", "iris", "embeddium", "rubidium", "oculus"]
             .into_iter()
             .filter(|name| lower.iter().any(|line| line.contains(name)))
             .collect();
-        if !others.is_empty()
-            && let Some(index) = first(lower, &["optifine"])
-        {
+        if !others.is_empty() {
             findings.push(
                 Finding::new(Severity::Warning, "optifine_conflict")
                     .param("mods", others.join(" + "))
@@ -646,6 +655,30 @@ fn mod_runtime_findings(lines: &[&str], lower: &[String]) -> Vec<Finding> {
     findings
 }
 
+/// Forge/NeoForge crash reports put the offending mod in a `-- MOD id --`
+/// section, directly above the failure message.
+fn failing_mod(lines: &[&str]) -> Option<(usize, String, String)> {
+    let start = lines.iter().position(|line| {
+        let text = line.trim();
+        text.starts_with("-- MOD ") && text.ends_with("--")
+    })?;
+    let id = lines[start]
+        .trim()
+        .trim_start_matches("-- MOD ")
+        .trim_end_matches("--")
+        .trim()
+        .to_string();
+    let message = lines
+        .iter()
+        .skip(start)
+        .take(12)
+        .find_map(|line| line.trim().strip_prefix("Failure message:"))
+        .map(str::trim)
+        .unwrap_or_default()
+        .to_string();
+    Some((start, id, message))
+}
+
 fn first(lower: &[String], needles: &[&str]) -> Option<usize> {
     lower
         .iter()
@@ -778,6 +811,56 @@ mod tests {
             codes("java.lang.NoSuchMethodError: net.minecraft.client.Main.run()V")
                 .contains(&"version_mismatch".to_string())
         );
+    }
+
+    #[test]
+    fn crash_report_names_the_failing_mod() {
+        let text = "---- Minecraft Crash Report ----\n\
+                    Description: Mod loading error has occurred\n\
+                    java.lang.Exception: Mod Loading has failed\n\
+                    \tat net.minecraftforge.logging.CrashReportExtender.dump(CrashReportExtender.java:60)\n\
+                    \n\
+                    -- MOD kacchi --\n\
+                    Details:\n\
+                    \tMod File: /home/x/mods/kacchi-2.0.0-1.20.1.jar\n\
+                    \tFailure message: Farmer's Delight: Kacchi (kacchi) has failed to load correctly\n\
+                    \t\tjava.lang.RuntimeException: Could not find mod constructor.";
+        let analysis = analyze(text);
+        let finding = analysis
+            .findings
+            .iter()
+            .find(|finding| finding.code == "mod_crash")
+            .expect("expected a mod crash");
+        assert_eq!(finding.subject.as_deref(), Some("kacchi"));
+        assert!(
+            finding
+                .params
+                .get("exception")
+                .is_some_and(|value| value.contains("failed to load correctly"))
+        );
+    }
+
+    #[test]
+    fn optifine_mentions_are_not_a_conflict() {
+        // Distant Horizons and Xaero probe for OptiFine on every start.
+        let text = "[12:00:00] [Worker/INFO] [DistantHorizons/]: Skipping mod compatibility accessor for: [optifine]\n\
+                    [12:00:01] [Render thread/INFO] [xaero.map.WorldMap/]: No Optifine!\n\
+                    [12:00:02] [Render thread/INFO] [embeddium/]: Embeddium loaded\n\
+                    [12:00:03] [Render thread/INFO] [oculus/]: Oculus loaded";
+        assert!(!codes(text).contains(&"optifine_conflict".to_string()));
+    }
+
+    #[test]
+    fn optifine_jar_next_to_oculus_is_a_conflict() {
+        let text = "OptiFine_1.20.1_HD_U_I6.jar |OptiFine|optifine|1.20.1_HD_U_I6|COMMON_SET\n\
+                    oculus-mc1.20.1-1.8.0.jar |Oculus|oculus|1.8.0|COMMON_SET";
+        let analysis = analyze(text);
+        let finding = analysis
+            .findings
+            .iter()
+            .find(|finding| finding.code == "optifine_conflict")
+            .expect("expected an OptiFine conflict");
+        assert_eq!(finding.params.get("mods"), Some(&"oculus".to_string()));
     }
 
     #[test]
