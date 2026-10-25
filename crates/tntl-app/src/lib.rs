@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use tntl_auth::Account;
 pub use tntl_auth::{AccountKind, DeviceCode, MsaProfile, SkinModel, StoredAccount};
 use tntl_auth::{AccountStore, MsaSession, cape_path, read_skin, skin_path};
-use tntl_curseforge::{ContentSources, CurseForge, SourceEntry};
+use tntl_curseforge::{ContentSources, CurseForge, SourceEntry, strip_disabled};
 use tntl_instance::Instance;
 pub use tntl_instance::datapacks::DatapackInfo;
 use tntl_instance::mods::ModLoader;
@@ -3591,6 +3591,10 @@ impl Launcher {
         self.ensure_not_running(name)?;
         let path = self.mod_path(name, file)?;
         fs::remove_file(&path).with_context(|| format!("failed to delete {}", path.display()))?;
+        let mut record = ModrinthContent::load(&self.modrinth_content_path(name)?);
+        if record.remove(ProjectKind::Mod, file) {
+            record.save(&self.modrinth_content_path(name)?)?;
+        }
         self.mods(name)
     }
 
@@ -3755,10 +3759,15 @@ impl Launcher {
                 .unwrap_or_default();
             // A switched-off jar still occupies its mod id: offering the same
             // project again would put two jars with one id in `mods/`.
-            return Ok(tntl_instance::mods::scan_for(&dir, loader, game_version)?
+            let mut installed: Vec<String> = tntl_instance::mods::scan_for(&dir, loader, game_version)?
                 .into_iter()
                 .map(|module| module.id)
-                .collect());
+                .collect();
+            // A re-install is matched by project id when the mod id differs
+            // from the project slug (corelib vs its slug).
+            let record = ModrinthContent::load(&self.modrinth_content_path(name)?);
+            installed.extend(record.projects_present(kind, &dir));
+            return Ok(installed);
         }
         let mut installed: Vec<String> = content_files(&game_dir.join(kind.dir()))
             .iter()
@@ -3818,17 +3827,13 @@ impl Launcher {
                 Modrinth::new(&http).install(&target_dir, projects, &installed, &filter, kind, &mut |event| {
                     progress(event)
                 })?;
+            // Remember where the files came from: the browser marks installed
+            // projects from this, and a replacement of the same project is
+            // recognised even when its mod id differs from the project slug.
+            self.record_modrinth_content(name, kind, &entries)?;
             if kind == ProjectKind::Mod {
                 let files: Vec<String> = entries.iter().map(|entry| entry.file.clone()).collect();
                 self.reject_unsatisfied_mods(name, &files)?;
-            } else {
-                // Remember where the packs came from so the browser can mark
-                // them installed instead of offering a second copy.
-                let mut record = ModrinthContent::load(&self.modrinth_content_path(name)?);
-                for entry in &entries {
-                    record.record(kind, &entry.file, &entry.project_id);
-                }
-                record.save(&self.modrinth_content_path(name)?)?;
             }
             return Ok(entries);
         }
@@ -3933,6 +3938,7 @@ impl Launcher {
             &mut |event| progress(event),
         )?;
         if kind == ProjectKind::Mod {
+            self.record_modrinth_content(name, kind, &entries)?;
             let files: Vec<String> = entries.iter().map(|entry| entry.file.clone()).collect();
             self.reject_unsatisfied_mods(name, &files)?;
             self.drop_superseded_mods(name, &entries)?;
@@ -3957,15 +3963,44 @@ impl Launcher {
             })
             .filter(|id| !id.is_empty())
             .collect();
+        let projects: std::collections::HashSet<&str> = entries
+            .iter()
+            .map(|entry| entry.project_id.as_str())
+            .filter(|project| !project.is_empty())
+            .collect();
         let dir = tntl_instance::mods::mods_dir(&self.load_instance(name)?.game_dir(&self.instance_dir(name)?));
+        let mut record = ModrinthContent::load(&self.modrinth_content_path(name)?);
         for module in self.mods(name)? {
-            if keep.contains(module.file.as_str()) || !ids.contains(&tntl_modrinth::normalize(&module.id)) {
+            if keep.contains(module.file.as_str()) {
+                continue;
+            }
+            // The mod id is what the loader sees; the recorded project catches
+            // jars whose id does not match the slug (`supermartijn642corelib`
+            // vs `supermartijn642s-core-lib`), which the old name check missed.
+            let same_id = ids.contains(&tntl_modrinth::normalize(&module.id));
+            let same_project = record
+                .project_of(ProjectKind::Mod, &module.file)
+                .is_some_and(|project| projects.contains(project));
+            if !same_id && !same_project {
                 continue;
             }
             let path = dir.join(&module.file);
             fs::remove_file(&path).with_context(|| format!("failed to delete {}", path.display()))?;
+            record.remove(ProjectKind::Mod, &module.file);
         }
-        Ok(())
+        record.save(&self.modrinth_content_path(name)?)
+    }
+
+    /// Remember which project published each freshly installed file.
+    fn record_modrinth_content(&self, name: &str, kind: ProjectKind, entries: &[InstalledMod]) -> Result<()> {
+        if entries.is_empty() {
+            return Ok(());
+        }
+        let mut record = ModrinthContent::load(&self.modrinth_content_path(name)?);
+        for entry in entries {
+            record.record(kind, &entry.file, &entry.project_id);
+        }
+        record.save(&self.modrinth_content_path(name)?)
     }
 
     /// Record packs and shaders installed from Modrinth and delete the file of
@@ -4186,6 +4221,7 @@ impl Launcher {
                 Err(_) => unresolved.push(id),
             }
         }
+        self.record_modrinth_content(name, ProjectKind::Mod, &installed)?;
         Ok(MissingDepsReport { installed, unresolved })
     }
 
@@ -5003,8 +5039,18 @@ impl ModrinthContent {
 
     fn record(&mut self, kind: ProjectKind, file: &str, project: &str) {
         if !project.is_empty() {
-            self.files.insert(Self::key(kind, file), project.to_string());
+            // Keys ignore the `.disabled` suffix so a toggled mod keeps its
+            // source: the file is back under its plain name when enabled.
+            self.files
+                .insert(Self::key(kind, strip_disabled(file)), project.to_string());
         }
+    }
+
+    /// Project that published a file, by its on-disk name.
+    fn project_of(&self, kind: ProjectKind, file: &str) -> Option<&str> {
+        self.files
+            .get(&Self::key(kind, strip_disabled(file)))
+            .map(String::as_str)
     }
 
     /// Forget one file; returns whether anything was recorded for it.
@@ -5016,6 +5062,16 @@ impl ModrinthContent {
         if let Some(project) = self.files.remove(&Self::key(kind, from)) {
             self.files.insert(Self::key(kind, to), project);
         }
+    }
+
+    /// Project ids of one kind whose file is still on disk.
+    fn projects_present(&self, kind: ProjectKind, dir: &Path) -> Vec<String> {
+        let prefix = format!("{}/", kind.dir());
+        self.files
+            .iter()
+            .filter(|(key, _)| key.starts_with(&prefix) && dir.join(&key[prefix.len()..]).is_file())
+            .map(|(_, project)| project.clone())
+            .collect()
     }
 
     /// Project ids of one kind, for the "installed" marks in the browser.
