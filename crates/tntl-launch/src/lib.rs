@@ -26,6 +26,8 @@ pub enum LaunchError {
     },
     #[error("natives extraction failed: {0}")]
     Natives(String),
+    #[error("legacy asset tree failed: {0}")]
+    Assets(String),
     #[error("could not spawn {path}: {source}")]
     Spawn {
         path: PathBuf,
@@ -192,6 +194,7 @@ impl GameProcess {
 }
 
 pub fn launch(plan: &LaunchPlan, options: &LaunchOptions) -> Result<GameProcess, LaunchError> {
+    prepare_legacy_assets(plan)?;
     prepare_natives(plan, options.clean_natives)?;
     fs::create_dir_all(&plan.working_dir).map_err(|source| LaunchError::Io {
         path: plan.working_dir.clone(),
@@ -326,6 +329,18 @@ fn pump<R: Read + Send + 'static>(
     })
 }
 
+/// Pre-1.7 versions read a plain tree of asset names instead of the object
+/// store. Installers build the shared one, but `mapToResources` indexes need it
+/// inside the instance's game directory, which only the launch knows.
+fn prepare_legacy_assets(plan: &LaunchPlan) -> Result<(), LaunchError> {
+    let Some(tree) = &plan.legacy_assets else {
+        return Ok(());
+    };
+    tntl_store::materialize_asset_index(&tntl_store::RootLayout::new(&tree.root), &tree.index, &tree.dir, false)
+        .map_err(|error| LaunchError::Assets(error.to_string()))?;
+    Ok(())
+}
+
 fn prepare_natives(plan: &LaunchPlan, clean: bool) -> Result<(), LaunchError> {
     if clean {
         match fs::remove_dir_all(&plan.natives_dir) {
@@ -452,6 +467,48 @@ pub fn diagnose(exit_code: Option<i32>, log: &str) -> Option<CrashReport> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn legacy_assets_are_materialized_into_the_game_directory() {
+        let dir = std::env::temp_dir().join(format!("tntl-launch-legacy-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let roots = tntl_store::RootLayout::new(&dir);
+        let object = roots.asset_object("aa11");
+        fs::create_dir_all(object.parent().unwrap()).unwrap();
+        fs::write(&object, b"sound").unwrap();
+        let index = roots.asset_index("pre-1.6");
+        fs::create_dir_all(index.parent().unwrap()).unwrap();
+        fs::write(
+            &index,
+            r#"{"map_to_resources":true,"objects":{"sound/one.ogg":{"hash":"aa11","size":5}}}"#,
+        )
+        .unwrap();
+        let game_dir = dir.join("instances/one/minecraft");
+        let plan = LaunchPlan {
+            version_id: "1.5.2".to_string(),
+            java: PathBuf::from("/bin/true"),
+            jvm_args: Vec::new(),
+            main_class: "net.minecraft.client.main.Main".to_string(),
+            classpath: Vec::new(),
+            natives_dir: dir.join("natives"),
+            natives: Vec::new(),
+            game_args: Vec::new(),
+            working_dir: game_dir.clone(),
+            env: Default::default(),
+            asset_index: Some(index.clone()),
+            asset_dir: game_dir.join("resources"),
+            legacy_assets: Some(tntl_resolve::LegacyAssetTree {
+                index,
+                dir: game_dir.join("resources"),
+                root: dir.clone(),
+            }),
+            warnings: Vec::new(),
+            missing: Vec::new(),
+        };
+        prepare_legacy_assets(&plan).unwrap();
+        assert_eq!(fs::read(game_dir.join("resources/sound/one.ogg")).unwrap(), b"sound");
+        fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn clean_exit_is_not_a_crash() {

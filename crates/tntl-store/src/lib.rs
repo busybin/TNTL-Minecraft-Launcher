@@ -22,6 +22,8 @@ pub enum StoreError {
     UnsafeEntry(String),
     #[error("invalid archive: {0}")]
     Zip(String),
+    #[error("invalid asset index: {0}")]
+    Index(String),
 }
 
 fn io_err(path: &Path, source: io::Error) -> StoreError {
@@ -292,6 +294,70 @@ pub fn target_respecting_disabled(path: &Path) -> PathBuf {
     }
 }
 
+/// Marker file inside a materialized asset tree, holding the index stamp.
+const TREE_STAMP: &str = ".tntl-tree";
+
+/// Materialize an asset index as a plain tree of names.
+///
+/// Two Mojang formats need this: pre-1.6 indexes (`map_to_resources`) are read
+/// by the game from `resources/`, and pre-1.7 "virtual" indexes need the same
+/// kind of tree under `assets/virtual/<id>`. Objects are hard linked, so a
+/// second tree costs no disk space; filesystems without hard links fall back to
+/// copying.
+///
+/// `stamp` identifies the index (its SHA-1). A matching marker means the tree
+/// is complete and the call returns without touching anything. `force` relinks
+/// every entry, which a repair pass needs after re-downloading a corrupt
+/// object: an existing hard link still points at the old inode.
+pub fn materialize_asset_tree(
+    roots: &RootLayout,
+    index: &tntl_model::AssetIndex,
+    dest: &Path,
+    stamp: &str,
+    force: bool,
+) -> Result<usize, StoreError> {
+    let marker = dest.join(TREE_STAMP);
+    if !force && fs::read_to_string(&marker).is_ok_and(|text| text.trim() == stamp) {
+        return Ok(0);
+    }
+    let mut written = 0usize;
+    for (name, object) in &index.objects {
+        let Some(relative) = safe_relative(name) else {
+            continue;
+        };
+        let target = dest.join(relative);
+        if !force && target.metadata().is_ok_and(|meta| meta.len() == object.size) {
+            continue;
+        }
+        let source = roots.asset_object(&object.hash);
+        if let Some(parent) = target.parent() {
+            fs::create_dir_all(parent).map_err(|error| io_err(parent, error))?;
+        }
+        if target.is_file() {
+            fs::remove_file(&target).map_err(|error| io_err(&target, error))?;
+        }
+        if fs::hard_link(&source, &target).is_err() {
+            fs::copy(&source, &target).map_err(|error| io_err(&target, error))?;
+        }
+        written += 1;
+    }
+    atomic_write(&marker, stamp.as_bytes())?;
+    Ok(written)
+}
+
+/// Read an asset index from disk and materialize its name tree.
+pub fn materialize_asset_index(
+    roots: &RootLayout,
+    index_path: &Path,
+    dest: &Path,
+    force: bool,
+) -> Result<usize, StoreError> {
+    let bytes = fs::read(index_path).map_err(|error| io_err(index_path, error))?;
+    let index: tntl_model::AssetIndex = serde_json::from_slice(&bytes)
+        .map_err(|error| StoreError::Index(format!("{}: {error}", index_path.display())))?;
+    materialize_asset_tree(roots, &index, dest, &sha1_bytes(&bytes), force)
+}
+
 /// Extract a natives jar into `dest`, skipping excluded prefixes.
 const MAX_NATIVE_BYTES: u64 = 256 * 1024 * 1024;
 
@@ -432,6 +498,45 @@ mod tests {
             safe_relative("META-INF/MANIFEST.MF"),
             Some(PathBuf::from("META-INF/MANIFEST.MF"))
         );
+    }
+
+    #[test]
+    fn materializes_an_asset_tree_once_and_relinks_it_on_repair() {
+        let dir = std::env::temp_dir().join(format!("tntl-tree-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let roots = RootLayout::new(&dir);
+        let object = roots.asset_object("aa11");
+        fs::create_dir_all(object.parent().unwrap()).unwrap();
+        fs::write(&object, b"sound").unwrap();
+        let index = tntl_model::AssetIndex {
+            objects: [(
+                "sound/one.ogg".to_string(),
+                tntl_model::AssetObject {
+                    hash: "aa11".to_string(),
+                    size: 5,
+                },
+            )]
+            .into_iter()
+            .collect(),
+            ..Default::default()
+        };
+        let dest = dir.join("resources");
+        assert_eq!(
+            materialize_asset_tree(&roots, &index, &dest, "stamp-1", false).unwrap(),
+            1
+        );
+        assert_eq!(fs::read(dest.join("sound/one.ogg")).unwrap(), b"sound");
+        // Same stamp: nothing to do, even when a file was deleted behind our back.
+        fs::remove_file(dest.join("sound/one.ogg")).unwrap();
+        assert_eq!(
+            materialize_asset_tree(&roots, &index, &dest, "stamp-1", false).unwrap(),
+            0
+        );
+        // A repair pass rewrites every entry, so a replaced object is visible.
+        fs::write(&object, b"fixd").unwrap();
+        assert!(materialize_asset_tree(&roots, &index, &dest, "stamp-1", true).unwrap() >= 1);
+        assert_eq!(fs::read(dest.join("sound/one.ogg")).unwrap(), b"fixd");
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

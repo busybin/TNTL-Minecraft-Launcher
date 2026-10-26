@@ -235,7 +235,7 @@ impl Http {
             }
             crate::cancel::check()?;
             match self.fetch_to_file(&request.url, &temp, progress) {
-                Ok(()) => {
+                Ok(declared) => {
                     if let Some(size) = request.size {
                         let actual = fs::metadata(&temp).map(|meta| meta.len()).unwrap_or_default();
                         if actual != size {
@@ -246,6 +246,18 @@ impl Http {
                             )));
                             continue;
                         }
+                    } else if let Some(declared) = declared
+                        && fs::metadata(&temp).map(|meta| meta.len()).unwrap_or_default() != declared
+                    {
+                        // Sources that publish no hash often still send a
+                        // length; a clean early close would otherwise keep a
+                        // truncated file.
+                        let _ = fs::remove_file(&temp);
+                        last_error = Some(SourceError::Body(format!(
+                            "{} ended early, expected {declared} bytes",
+                            request.url
+                        )));
+                        continue;
                     }
                     let actual = tntl_store::sha1_file(&temp).map_err(|error| io_error(&temp, error))?;
                     if let Some(expected) = &request.sha1
@@ -296,7 +308,7 @@ impl Http {
         }))
     }
 
-    fn fetch_to_file(&self, url: &str, dest: &Path, progress: &mut dyn FnMut(u64)) -> Result<(), SourceError> {
+    fn fetch_to_file(&self, url: &str, dest: &Path, progress: &mut dyn FnMut(u64)) -> Result<Option<u64>, SourceError> {
         let mut response = self.client.get(url).send()?;
         let status = response.status();
         if !status.is_success() {
@@ -305,6 +317,7 @@ impl Http {
                 url: url.to_string(),
             });
         }
+        let declared = response.content_length();
         let mut file = File::create(dest).map_err(|error| io_error(dest, error))?;
         let mut buffer = [0u8; 64 * 1024];
         let mut total = 0u64;
@@ -322,7 +335,7 @@ impl Http {
             progress(total);
         }
         file.flush().map_err(|error| io_error(dest, error))?;
-        Ok(())
+        Ok(declared)
     }
 }
 

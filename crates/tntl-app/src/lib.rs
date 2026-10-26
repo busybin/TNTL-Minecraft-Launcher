@@ -392,6 +392,10 @@ pub struct RepairReport {
     pub bytes: u64,
     /// Pack name when the instance came from a modpack.
     pub pack: Option<String>,
+    /// True when the loader had to be installed again because its patched
+    /// jars no longer matched the record written at install time.
+    #[serde(default)]
+    pub loader_rebuilt: bool,
 }
 
 /// Result of the offline instance check.
@@ -2487,6 +2491,7 @@ impl Launcher {
         options.extra_game_args = instance.game_args.clone();
         options.width = instance.width;
         options.height = instance.height;
+        options.demo = instance.demo;
         options.env = instance.env.clone();
         if let Some(server) = &instance.server {
             options.server = Some((server.host.clone(), server.port));
@@ -2494,6 +2499,10 @@ impl Launcher {
             options.quick_play = supports_quick_play(&game);
         }
         let mut env = Environment::current();
+        if instance.demo {
+            // Modern version JSONs only add `--demo` when this feature is on.
+            env = env.with_feature("is_demo_user", true);
+        }
         if instance.width.is_some() || instance.height.is_some() {
             // The `--width/--height` arguments in modern version JSON are gated
             // on this feature; without it the requested window size is ignored.
@@ -3099,7 +3108,8 @@ impl Launcher {
             concurrency: self.settings().concurrency,
             verify_assets: true,
         };
-        let installer = Installer::new(&http, instance.layout(&self.root), Environment::current());
+        let layout = instance.layout(&self.root);
+        let installer = Installer::new(&http, layout.clone(), Environment::current());
         let installed = installer.install(&instance.version_id, &options, version_progress)?;
         let mut report = RepairReport {
             game_downloaded: installed.downloaded,
@@ -3107,6 +3117,17 @@ impl Launcher {
             bytes: installed.bytes,
             ..RepairReport::default()
         };
+        // Patch-based loaders leave jars that the version JSON does not hash.
+        // Check the record the installer wrote and rebuild when it disagrees.
+        let status = self.loader_status(name)?;
+        if let Some(kind) = status.kind.as_deref().and_then(LoaderKind::from_key)
+            && tntl_forge::ForgeKind::from_loader(kind).is_some()
+            && let Some(version) = status.version.as_deref()
+            && !tntl_forge::broken_outputs(&layout, &instance.version_id)?.is_empty()
+        {
+            self.install_loader(name, kind, Some(version), version_progress)?;
+            report.loader_rebuilt = true;
+        }
         let game_dir = instance.game_dir(&dir);
         if dir.join(PACK_FILE).exists() {
             let index = read_pack_index(&dir)?;

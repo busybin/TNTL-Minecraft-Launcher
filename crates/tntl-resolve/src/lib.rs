@@ -137,8 +137,23 @@ pub struct LaunchPlan {
     pub env: BTreeMap<String, String>,
     pub asset_index: Option<PathBuf>,
     pub asset_dir: PathBuf,
+    /// Plain name tree some pre-1.7 versions read instead of the object store.
+    /// The launcher builds it right before spawning.
+    #[serde(default)]
+    pub legacy_assets: Option<LegacyAssetTree>,
     pub warnings: Vec<Diagnostic>,
     pub missing: Vec<MissingObject>,
+}
+
+/// A tree of asset names linked out of the object store.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LegacyAssetTree {
+    /// Index the tree is built from.
+    pub index: PathBuf,
+    /// Directory the game reads.
+    pub dir: PathBuf,
+    /// Launcher root that holds `assets/objects`.
+    pub root: PathBuf,
 }
 
 impl LaunchPlan {
@@ -580,12 +595,20 @@ pub fn plan(input: &ResolveInput) -> Result<LaunchPlan, ResolveError> {
         .collect::<Vec<_>>()
         .join(classpath_separator);
 
-    let virtual_assets = virtual_assets_dir(
+    let parsed_index = asset_index
+        .as_deref()
+        .and_then(|path| std::fs::read(path).ok())
+        .and_then(|bytes| serde_json::from_slice::<AssetIndex>(&bytes).ok());
+    let legacy_tree = legacy_asset_layout(
         &input.roots,
         planner.merged.asset_index.as_ref(),
-        asset_index.as_deref(),
+        parsed_index.as_ref(),
+        &input.options.game_dir,
     );
-    let assets_root = virtual_assets.clone().unwrap_or_else(|| input.roots.assets_dir());
+    let assets_root = legacy_tree
+        .as_deref()
+        .map(|dir| dir.to_path_buf())
+        .unwrap_or_else(|| input.roots.assets_dir());
 
     // A legacy parent can contribute `minecraftArguments` while a child adds
     // modern `arguments.game`; using the legacy string alone would drop the
@@ -625,7 +648,13 @@ pub fn plan(input: &ResolveInput) -> Result<LaunchPlan, ResolveError> {
             game_args.push(port.to_string());
         }
     }
-    if features("is_demo_user") {
+    // Modern version JSONs gate `--demo` on the `is_demo_user` feature, so the
+    // argument is already in the list. `minecraftArguments` builds (1.5 and
+    // older) never mention it and need it appended.
+    if (input.options.demo || features("is_demo_user"))
+        && planner.merged.legacy_args.is_some()
+        && !game_args.iter().any(|arg| arg == "--demo")
+    {
         game_args.push("--demo".to_string());
     }
     game_args.extend(input.options.extra_game_args.iter().cloned());
@@ -678,7 +707,7 @@ pub fn plan(input: &ResolveInput) -> Result<LaunchPlan, ResolveError> {
     // FML 1.6 and older check the certificate of the client jar. JDK builds
     // that refuse SHA-1 signed jars report no certificates at all, so the
     // check has to be relaxed or Forge refuses to start.
-    if virtual_assets.is_some()
+    if legacy_tree.is_some()
         && planner.merged.main_class.as_deref() == Some("net.minecraft.launchwrapper.Launch")
         && planner
             .merged
@@ -700,6 +729,11 @@ pub fn plan(input: &ResolveInput) -> Result<LaunchPlan, ResolveError> {
         game_args,
         working_dir: input.options.game_dir.clone(),
         env: input.options.env.clone(),
+        legacy_assets: legacy_tree.map(|dir| LegacyAssetTree {
+            index: asset_index.clone().unwrap_or_default(),
+            dir,
+            root: input.roots.root.clone(),
+        }),
         asset_index,
         asset_dir: assets_root,
         warnings: planner.warnings,
@@ -714,15 +748,23 @@ fn logging_config(input: &ResolveInput, logging: &Logging) -> Option<LoggingInfo
     Some((id, path, file.sha1.clone(), file.size, file.url.clone()))
 }
 
-/// Directory the game reads assets from. Pre-1.7 indexes are virtual: the game
-/// wants a plain name tree, which the installer unpacks next to the objects.
-fn virtual_assets_dir(roots: &RootLayout, index: Option<&AssetRef>, index_path: Option<&Path>) -> Option<PathBuf> {
-    let (Some(reference), Some(path)) = (index, index_path) else {
-        return None;
-    };
-    let bytes = std::fs::read(path).ok()?;
-    let parsed: AssetIndex = serde_json::from_slice(&bytes).ok()?;
-    (parsed.r#virtual == Some(true)).then(|| roots.assets_virtual_dir(&reference.id))
+/// Directory the game reads assets from, when the index is a plain name tree.
+///
+/// 1.6 and older (`virtual`) read a tree next to the object store. 1.5 and
+/// older (`mapToResources`) read `<gameDir>/resources`, which is why the
+/// launcher packs it there instead of into the shared root.
+fn legacy_asset_layout(
+    roots: &RootLayout,
+    reference: Option<&AssetRef>,
+    index: Option<&AssetIndex>,
+    game_dir: &Path,
+) -> Option<PathBuf> {
+    let reference = reference?;
+    let index = index?;
+    if index.map_to_resources == Some(true) {
+        return Some(game_dir.join("resources"));
+    }
+    (index.r#virtual == Some(true)).then(|| roots.assets_virtual_dir(&reference.id))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -882,24 +924,76 @@ mod tests {
     }
 
     #[test]
-    fn virtual_asset_index_points_the_game_at_the_name_tree() {
+    fn legacy_asset_indexes_point_the_game_at_a_name_tree() {
         let dir = std::env::temp_dir().join(format!("tntl-virtual-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let roots = RootLayout::new(&dir);
-        std::fs::create_dir_all(roots.assets_dir().join("indexes")).unwrap();
-        let index = roots.asset_index("legacy");
-        std::fs::write(&index, r#"{"virtual":true,"objects":{}}"#).unwrap();
         let reference = AssetRef {
             id: "legacy".to_string(),
             ..AssetRef::default()
         };
+        let virtual_index = AssetIndex {
+            r#virtual: Some(true),
+            ..AssetIndex::default()
+        };
         assert_eq!(
-            virtual_assets_dir(&roots, Some(&reference), Some(&index)),
+            legacy_asset_layout(&roots, Some(&reference), Some(&virtual_index), Path::new("/game")),
             Some(roots.assets_virtual_dir("legacy"))
         );
-        std::fs::write(&index, r#"{"objects":{}}"#).unwrap();
-        assert_eq!(virtual_assets_dir(&roots, Some(&reference), Some(&index)), None);
-        std::fs::remove_dir_all(&dir).unwrap();
+        // 1.5 and older read the tree from their own game directory.
+        let resources = AssetIndex {
+            map_to_resources: Some(true),
+            ..AssetIndex::default()
+        };
+        assert_eq!(
+            legacy_asset_layout(&roots, Some(&reference), Some(&resources), Path::new("/game")),
+            Some(PathBuf::from("/game/resources"))
+        );
+        assert_eq!(
+            legacy_asset_layout(
+                &roots,
+                Some(&reference),
+                Some(&AssetIndex::default()),
+                Path::new("/game")
+            ),
+            None
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn demo_mode_reaches_legacy_arguments_once() {
+        let legacy: VersionJson = serde_json::from_str(
+            r#"{"id":"1.5.2","mainClass":"net.minecraft.client.main.Main",
+                "minecraftArguments":"--username ${auth_player_name}"}"#,
+        )
+        .unwrap();
+        let mut plan_input = input(OsName::Linux);
+        plan_input.chain = vec![legacy];
+        plan_input.options.demo = true;
+        let plan = super::plan(&plan_input).unwrap();
+        assert_eq!(
+            plan.game_args.iter().filter(|arg| *arg == "--demo").count(),
+            1,
+            "args: {:?}",
+            plan.game_args
+        );
+        let plain = super::plan(&input(OsName::Linux)).unwrap();
+        assert!(!plain.game_args.iter().any(|arg| arg == "--demo"));
+        // Modern version JSONs gate `--demo` on `is_demo_user`; the plan must
+        // not append a second copy.
+        let modern: VersionJson = serde_json::from_str(
+            r#"{"id":"1.20.1","mainClass":"net.minecraft.client.main.Main",
+                "arguments":{"game":["--username","${auth_player_name}",
+                  {"rules":[{"action":"allow","features":{"is_demo_user":true}}],"value":"--demo"}]}}"#,
+        )
+        .unwrap();
+        let mut modern_input = input(OsName::Linux);
+        modern_input.chain = vec![modern];
+        modern_input.options.demo = true;
+        modern_input.env = modern_input.env.clone().with_feature("is_demo_user", true);
+        let plan = super::plan(&modern_input).unwrap();
+        assert_eq!(plan.game_args.iter().filter(|arg| *arg == "--demo").count(), 1);
     }
 
     #[test]
@@ -986,6 +1080,7 @@ mod tests {
             env: BTreeMap::from([("LAUNCHER_TOKEN".to_string(), "secret-token".to_string())]),
             asset_index: None,
             asset_dir: PathBuf::from("/tmp/assets"),
+            legacy_assets: None,
             warnings: Vec::new(),
             missing: Vec::new(),
         };

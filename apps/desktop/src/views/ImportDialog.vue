@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { onMounted, onUnmounted, ref } from "vue";
-import { api, events, type InstallEvent, type UnlistenFn } from "../api";
+import { api, events, jobTag, type InstallEvent, type UnlistenFn } from "../api";
 import Icon from "../components/Icon.vue";
 import { t } from "../i18n";
 
@@ -26,7 +26,11 @@ async function browse() {
 
 onMounted(async () => {
   try {
-    unlisteners.push(await events.onInstallProgress((event) => (stage.value = event)));
+    unlisteners.push(
+      await events.onInstallProgress(({ job, event }) => {
+        if (job === jobTag.import) stage.value = event;
+      }),
+    );
   } catch (cause) {
     error.value = String(cause);
   }

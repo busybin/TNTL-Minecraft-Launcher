@@ -1,5 +1,5 @@
 import { ref } from "vue";
-import { events, formatBytes, type InstallEvent } from "./api";
+import { events, formatBytes, jobTag, type InstallEvent } from "./api";
 import { t } from "./i18n";
 import { useTransfer } from "./progress";
 
@@ -29,7 +29,8 @@ export async function startInstallListeners() {
   listening = true;
   for (const listen of [
     () =>
-      events.onInstallProgress((event) => {
+      events.onInstallProgress(({ job, event }) => {
+        if (job !== jobTag.install) return;
         installState.stage.value = event;
         const total = event.bytes_total && event.bytes_total > 0 ? event.bytes_total : event.total;
         const done = event.bytes_total && event.bytes_total > 0 ? event.bytes : event.done;

@@ -165,6 +165,7 @@ pub(super) fn run(
         installer_jar: installer_path.clone(),
         profile,
         variables: BTreeMap::new(),
+        outputs: BTreeMap::new(),
     };
     pipeline.collect_variables()?;
     let processors = pipeline.run_processors(installer.java(), progress)?;
@@ -183,6 +184,13 @@ pub(super) fn run(
     let target_jar = roots.client_jar(&json.id);
     fs::copy(&patched, &target_jar).map_err(|source| io(&target_jar, source))?;
     atomic_write(&target_json, &version_bytes)?;
+    // Version JSONs of patched installs rarely hash the client jar, so record
+    // it next to whatever the processors reported to make repair possible.
+    pipeline.outputs.insert(
+        target_jar.clone(),
+        sha1_file(&target_jar).map_err(|source| io(&target_jar, source))?,
+    );
+    write_outputs(roots, &json.id, &pipeline.outputs)?;
 
     Ok(ForgeInstall {
         version_id: json.id,
@@ -191,6 +199,25 @@ pub(super) fn run(
         processors,
         libraries: pipeline.profile.libraries.len(),
     })
+}
+
+/// Persist the processor output record next to the installed version.
+fn write_outputs(roots: &RootLayout, version_id: &str, outputs: &BTreeMap<PathBuf, String>) -> Result<(), ForgeError> {
+    let mut record = crate::ProcessorOutputs::default();
+    for (path, sha1) in outputs {
+        let Ok(relative) = path.strip_prefix(&roots.root) else {
+            continue;
+        };
+        record
+            .files
+            .insert(relative.to_string_lossy().replace('\\', "/"), sha1.clone());
+    }
+    let bytes = serde_json::to_vec_pretty(&record).map_err(|error| ForgeError::Profile {
+        version: version_id.to_string(),
+        message: format!("outputs: {error}"),
+    })?;
+    atomic_write(&roots.version_dir(version_id).join(crate::OUTPUTS_FILE), &bytes)?;
+    Ok(())
 }
 
 /// Version JSON the profile describes: an installer entry, or the inline
@@ -454,6 +481,9 @@ struct Pipeline<'i> {
     installer_jar: PathBuf,
     profile: InstallProfile,
     variables: BTreeMap<String, String>,
+    /// Files the processor chain produced, keyed by absolute path with the
+    /// SHA-1 they had right after the processors finished.
+    outputs: BTreeMap<PathBuf, String>,
 }
 
 impl Pipeline<'_> {
@@ -534,33 +564,44 @@ impl Pipeline<'_> {
     }
 
     fn run_processors(
-        &self,
+        &mut self,
         java: &Path,
         progress: &(dyn Fn(InstallEvent) + Send + Sync),
     ) -> Result<usize, ForgeError> {
-        let processors: Vec<&Processor> = self.profile.processors.iter().filter(|p| p.runs_on_client()).collect();
-        for (index, processor) in processors.iter().enumerate() {
-            progress(event("processors", index, processors.len(), 0));
-            let jar = self.coordinate(&processor.jar)?;
-            // The processor jar is not always listed in its own classpath.
-            let mut classpath = vec![jar.clone()];
-            for entry in &processor.classpath {
-                classpath.push(self.coordinate(entry)?);
-            }
-            let main = manifest_main_class(&jar)?;
-            let args = processor
-                .args
-                .iter()
-                .map(|arg| expand(arg, &self.variables, &mut |raw| self.coordinate(raw)))
-                .collect::<Result<Vec<_>, _>>()?;
+        let indexes: Vec<usize> = self
+            .profile
+            .processors
+            .iter()
+            .enumerate()
+            .filter(|(_, processor)| processor.runs_on_client())
+            .map(|(index, _)| index)
+            .collect();
+        for (step, &index) in indexes.iter().enumerate() {
+            progress(event("processors", step, indexes.len(), 0));
+            let (classpath, main, args, outputs) = {
+                let processor = &self.profile.processors[index];
+                let jar = self.coordinate(&processor.jar)?;
+                // The processor jar is not always listed in its own classpath.
+                let mut classpath = vec![jar.clone()];
+                for entry in &processor.classpath {
+                    classpath.push(self.coordinate(entry)?);
+                }
+                let main = manifest_main_class(&jar)?;
+                let args = processor
+                    .args
+                    .iter()
+                    .map(|arg| expand(arg, &self.variables, &mut |raw| self.coordinate(raw)))
+                    .collect::<Result<Vec<_>, _>>()?;
+                (classpath, main, args, processor.outputs.clone())
+            };
             run_java(java, &classpath, &main, &args, &self.work_dir)?;
-            self.check_outputs(processor.outputs.as_ref())?;
+            self.check_outputs(outputs.as_ref())?;
         }
-        progress(event("processors", processors.len(), processors.len(), 0));
-        Ok(processors.len())
+        progress(event("processors", indexes.len(), indexes.len(), 0));
+        Ok(indexes.len())
     }
 
-    fn check_outputs(&self, outputs: Option<&BTreeMap<String, String>>) -> Result<(), ForgeError> {
+    fn check_outputs(&mut self, outputs: Option<&BTreeMap<String, String>>) -> Result<(), ForgeError> {
         let Some(outputs) = outputs else {
             return Ok(());
         };
@@ -580,6 +621,7 @@ impl Pipeline<'_> {
                     actual,
                 });
             }
+            self.outputs.insert(path, actual);
         }
         Ok(())
     }

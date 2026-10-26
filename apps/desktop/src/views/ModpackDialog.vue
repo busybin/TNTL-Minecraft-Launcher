@@ -7,6 +7,8 @@ import {
   type CursePack,
   type FtbPack,
   type InstallEvent,
+  type JobEvent,
+  jobTag,
   type ModpackInfo,
   type PackSummary,
   type PackProgress,
@@ -298,7 +300,8 @@ async function run() {
   }
 }
 
-function onPack(event: PackProgress) {
+function onPack({ job, event }: JobEvent<PackProgress>) {
+  if (job !== jobTag.modpack) return;
   switch (event.stage) {
     case "archive":
       phase.value = "archive";
@@ -325,7 +328,8 @@ function onPack(event: PackProgress) {
   }
 }
 
-function onInstall(event: InstallEvent) {
+function onInstall({ job, event }: JobEvent<InstallEvent>) {
+  if (job !== jobTag.modpack) return;
   if (phase.value === "idle" || phase.value === "archive") phase.value = "version";
   if (event.stage !== stageName) {
     stageName = event.stage;

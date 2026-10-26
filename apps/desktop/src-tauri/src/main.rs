@@ -6,13 +6,13 @@
 use std::path::PathBuf;
 use std::sync::Mutex;
 
+use serde::Serialize;
+use tauri::{Emitter, Manager, State};
 use tntl_app::{InstalledMod, InstalledVersion, InstanceView, JavaView, Launcher, ModSearchPage, VersionView};
 use tntl_instance::Instance;
 use tntl_launch::{GameHandle, GameProcess, LaunchOptions};
 use tntl_resolve::{MissingKind, VerifyMode};
 use tntl_source::InstallEvent;
-use serde::Serialize;
-use tauri::{Emitter, Manager, State};
 
 struct AppState {
     /// The launcher data directory; the header lets the user switch it.
@@ -28,6 +28,13 @@ struct RunningGame {
     /// this instead of the name alone.
     game_dir: PathBuf,
     handle: GameHandle,
+}
+
+/// Progress payloads carry the operation that produced them. Two commands can
+/// run at once (a repair while a loader installs), and without the tag the
+/// install page would show the other one's stage.
+fn emit_tagged<T: Serialize>(app: &tauri::AppHandle, channel: &str, job: &str, event: &T) {
+    let _ = app.emit(channel, serde_json::json!({ "job": job, "event": event }));
 }
 
 #[derive(Serialize)]
@@ -71,11 +78,7 @@ struct CrashInfo {
 }
 
 fn state_launcher(state: &State<'_, AppState>) -> Launcher {
-    let root = state
-        .root
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner())
-        .clone();
+    let root = state.root.lock().unwrap_or_else(|poison| poison.into_inner()).clone();
     Launcher::from_root(Some(root))
 }
 
@@ -122,12 +125,7 @@ fn roots(state: State<'_, AppState>) -> RootsResponse {
 
 #[tauri::command]
 fn set_root(state: State<'_, AppState>, path: String) -> Result<RootsResponse, String> {
-    if state
-        .game
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner())
-        .is_some()
-    {
+    if state.game.lock().unwrap_or_else(|poison| poison.into_inner()).is_some() {
         return Err("close the running game before switching directories".to_string());
     }
     let path = PathBuf::from(path);
@@ -151,10 +149,7 @@ fn set_root(state: State<'_, AppState>, path: String) -> Result<RootsResponse, S
     if !config.roots.contains(&current) {
         config.roots.push(current.clone());
     }
-    *state
-        .root
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner()) = path;
+    *state.root.lock().unwrap_or_else(|poison| poison.into_inner()) = path;
     config.current = Some(current.clone());
     save_root_config(&config);
     Ok(RootsResponse {
@@ -168,14 +163,8 @@ fn forget_root(state: State<'_, AppState>, path: String) -> RootsResponse {
     let target = std::fs::canonicalize(&path).unwrap_or_else(|_| PathBuf::from(&path));
     let target_text = target.display().to_string();
     let mut config = load_root_config();
-    config
-        .roots
-        .retain(|entry| entry != &path && entry != &target_text);
-    let mut current = state
-        .root
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner())
-        .clone();
+    config.roots.retain(|entry| entry != &path && entry != &target_text);
+    let mut current = state.root.lock().unwrap_or_else(|poison| poison.into_inner()).clone();
     if current == target {
         current = config
             .roots
@@ -187,10 +176,7 @@ fn forget_root(state: State<'_, AppState>, path: String) -> RootsResponse {
             config.roots.push(text.clone());
         }
         config.current = Some(text);
-        *state
-            .root
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner()) = current.clone();
+        *state.root.lock().unwrap_or_else(|poison| poison.into_inner()) = current.clone();
     }
     save_root_config(&config);
     RootsResponse {
@@ -264,9 +250,10 @@ async fn install_loader(
     ensure_stopped(&state, &name)?;
     let launcher = state_launcher(&state);
     let kind = tntl_source::LoaderKind::from_key(&loader).ok_or_else(|| format!("unknown loader {loader}"))?;
+    let job = format!("loader:{name}");
     tauri::async_runtime::spawn_blocking(move || {
         let progress = |event: InstallEvent| {
-            let _ = app.emit("install-progress", &event);
+            emit_tagged(&app, "install-progress", &job, &event);
         };
         launcher
             .install_loader(&name, kind, version.as_deref(), &progress)
@@ -315,6 +302,7 @@ async fn install_version(
     } else if loader_version.is_some() {
         return Err("a loader version was given without a loader".to_string());
     }
+    let job = "install".to_string();
     tauri::async_runtime::spawn_blocking(move || {
         let _ = app.emit(
             "install-start",
@@ -325,7 +313,7 @@ async fn install_version(
             }),
         );
         let progress = |event: InstallEvent| {
-            let _ = app.emit("install-progress", &event);
+            emit_tagged(&app, "install-progress", &job, &event);
         };
         let result = launcher.install(&request, &progress);
         match result {
@@ -378,6 +366,8 @@ struct RepairDone {
     fetched: usize,
     bytes: u64,
     pack: Option<String>,
+    /// Set when the loader had to be installed again.
+    loader_rebuilt: bool,
 }
 
 /// Stop a running download. The install command then fails with "cancelled".
@@ -395,26 +385,25 @@ async fn repair_instance(
     let _cancel = tntl_source::cancel::begin();
     ensure_stopped(&state, &name)?;
     let launcher = state_launcher(&state);
+    let job = format!("repair:{name}");
     tauri::async_runtime::spawn_blocking(move || {
         let report = launcher
             .repair_instance(
                 &name,
                 &|event| {
-                    let _ = app.emit("install-progress", &event);
+                    emit_tagged(&app, "install-progress", &job, &event);
                 },
                 &|event| {
-                    let _ = app.emit("pack-progress", &event);
+                    emit_tagged(&app, "pack-progress", &job, &event);
                 },
             )
             .map_err(message)?;
         Ok(RepairDone {
-            checked: report.game_downloaded
-                + report.game_skipped
-                + report.pack_downloaded
-                + report.pack_skipped,
+            checked: report.game_downloaded + report.game_skipped + report.pack_downloaded + report.pack_skipped,
             fetched: report.game_downloaded + report.pack_downloaded,
             bytes: report.bytes,
             pack: report.pack,
+            loader_rebuilt: report.loader_rebuilt,
         })
     })
     .await
@@ -430,16 +419,17 @@ async fn install_modpack(
 ) -> Result<tntl_app::ModpackReport, String> {
     let _cancel = tntl_source::cancel::begin();
     let launcher = state_launcher(&state);
+    let job = "modpack".to_string();
     tauri::async_runtime::spawn_blocking(move || {
         launcher
             .install_modpack(
                 std::path::Path::new(&path),
                 instance_name.as_deref(),
                 &|event| {
-                    let _ = app.emit("install-progress", &event);
+                    emit_tagged(&app, "install-progress", &job, &event);
                 },
                 &|event| {
-                    let _ = app.emit("pack-progress", &event);
+                    emit_tagged(&app, "pack-progress", &job, &event);
                 },
             )
             .map_err(message)
@@ -518,11 +508,7 @@ fn load_instance(state: State<'_, AppState>, name: String) -> Result<Instance, S
 }
 
 #[tauri::command]
-fn delete_instance(
-    state: State<'_, AppState>,
-    name: String,
-    cleanup: Option<bool>,
-) -> Result<Vec<String>, String> {
+fn delete_instance(state: State<'_, AppState>, name: String, cleanup: Option<bool>) -> Result<Vec<String>, String> {
     ensure_stopped(&state, &name)?;
     state_launcher(&state)
         .delete_instance_with_cleanup(&name, cleanup.unwrap_or(false))
@@ -563,10 +549,7 @@ fn rename_instance(state: State<'_, AppState>, name: String, new_name: String) -
 }
 
 #[tauri::command]
-async fn diagnose_instance(
-    state: State<'_, AppState>,
-    name: String,
-) -> Result<tntl_app::DiagnosticReport, String> {
+async fn diagnose_instance(state: State<'_, AppState>, name: String) -> Result<tntl_app::DiagnosticReport, String> {
     let launcher = state_launcher(&state);
     let total = total_memory_mb();
     tauri::async_runtime::spawn_blocking(move || launcher.diagnose_instance(&name, total).map_err(message))
@@ -622,6 +605,7 @@ async fn import_instance(
 ) -> Result<String, String> {
     let launcher = state_launcher(&state);
     let path = PathBuf::from(path);
+    let job = "import".to_string();
     tauri::async_runtime::spawn_blocking(move || {
         let _cancel = tntl_source::cancel::begin();
         if path.join("mmc-pack.json").is_file() || path.join("instances").is_dir() {
@@ -629,13 +613,13 @@ async fn import_instance(
             // the loader have to be installed rather than just registered.
             launcher
                 .import_prism_instance(&path, name.as_deref(), &|event| {
-                    let _ = app.emit("install-progress", &event);
+                    emit_tagged(&app, "install-progress", &job, &event);
                 })
                 .map(|instance| instance.name)
         } else {
             launcher
                 .import_instance(&path, name.as_deref(), version.as_deref(), &|event| {
-                    let _ = app.emit("install-progress", &event);
+                    emit_tagged(&app, "install-progress", &job, &event);
                 })
                 .map(|instance| instance.name)
         }
@@ -910,13 +894,9 @@ async fn check_dependency_updates(
     instance: String,
 ) -> Result<Vec<tntl_app::ModUpdate>, String> {
     let launcher = state_launcher(&state);
-    tauri::async_runtime::spawn_blocking(move || {
-        launcher
-            .check_dependency_updates(&instance)
-            .map_err(message)
-    })
-    .await
-    .map_err(message)?
+    tauri::async_runtime::spawn_blocking(move || launcher.check_dependency_updates(&instance).map_err(message))
+        .await
+        .map_err(message)?
 }
 
 /// Bands the memory slider draws: green = sane, yellow = squeezes the OS,
@@ -998,16 +978,17 @@ async fn update_pack(
     let _cancel = tntl_source::cancel::begin();
     ensure_stopped(&state, &instance)?;
     let launcher = state_launcher(&state);
+    let job = format!("update:{instance}");
     tauri::async_runtime::spawn_blocking(move || {
         launcher
             .update_pack(
                 &instance,
                 &version_id,
                 &|event| {
-                    let _ = app.emit("install-progress", &event);
+                    emit_tagged(&app, "install-progress", &job, &event);
                 },
                 &|event| {
-                    let _ = app.emit("pack-progress", &event);
+                    emit_tagged(&app, "pack-progress", &job, &event);
                 },
             )
             .map_err(message)
@@ -1024,10 +1005,7 @@ async fn launch_instance(app: tauri::AppHandle, state: State<'_, AppState>, name
             return Err(format!("instance {} is already running", game.name));
         }
     }
-    if state
-        .launching
-        .swap(true, std::sync::atomic::Ordering::SeqCst)
-    {
+    if state.launching.swap(true, std::sync::atomic::Ordering::SeqCst) {
         return Err("another instance is already starting".to_string());
     }
     let launcher = state_launcher(&state);
@@ -1089,9 +1067,7 @@ async fn launch_instance(app: tauri::AppHandle, state: State<'_, AppState>, name
         .await
         .map_err(message)
     };
-    state
-        .launching
-        .store(false, std::sync::atomic::Ordering::SeqCst);
+    state.launching.store(false, std::sync::atomic::Ordering::SeqCst);
     let (process, quit_on_launch, game_dir) = prepared??;
     let pid = process.id();
     let handle = process.handle();
@@ -1186,7 +1162,10 @@ fn read_instance_log(state: State<'_, AppState>, name: String) -> Result<String,
 }
 
 #[tauri::command]
-async fn list_worlds(state: State<'_, AppState>, name: String) -> Result<Vec<tntl_instance::worlds::WorldInfo>, String> {
+async fn list_worlds(
+    state: State<'_, AppState>,
+    name: String,
+) -> Result<Vec<tntl_instance::worlds::WorldInfo>, String> {
     let launcher = state_launcher(&state);
     tauri::async_runtime::spawn_blocking(move || launcher.worlds(&name).map_err(message))
         .await
@@ -1688,9 +1667,7 @@ fn default_skins(state: State<'_, AppState>) -> Vec<&'static str> {
 
 #[tauri::command]
 fn default_skin_image(state: State<'_, AppState>, key: String) -> Result<tauri::ipc::Response, String> {
-    let bytes = state_launcher(&state)
-        .default_skin_image(&key)
-        .map_err(message)?;
+    let bytes = state_launcher(&state).default_skin_image(&key).map_err(message)?;
     Ok(tauri::ipc::Response::new(bytes))
 }
 
@@ -1793,10 +1770,7 @@ async fn start_msa_login(state: State<'_, AppState>) -> Result<tntl_app::DeviceC
 }
 
 #[tauri::command]
-async fn poll_msa_login(
-    state: State<'_, AppState>,
-    device_code: String,
-) -> Result<tntl_app::MsaPoll, String> {
+async fn poll_msa_login(state: State<'_, AppState>, device_code: String) -> Result<tntl_app::MsaPoll, String> {
     let launcher = state_launcher(&state);
     tauri::async_runtime::spawn_blocking(move || launcher.poll_msa_login(&device_code).map_err(message))
         .await
@@ -1827,6 +1801,7 @@ async fn install_modpack_project(
     instance_name: Option<String>,
 ) -> Result<tntl_app::ModpackReport, String> {
     let launcher = state_launcher(&state);
+    let job = "modpack".to_string();
     tauri::async_runtime::spawn_blocking(move || {
         let _cancel = tntl_source::cancel::begin();
         launcher
@@ -1834,10 +1809,10 @@ async fn install_modpack_project(
                 &project,
                 instance_name.as_deref(),
                 &|event| {
-                    let _ = app.emit("install-progress", &event);
+                    emit_tagged(&app, "install-progress", &job, &event);
                 },
                 &|event| {
-                    let _ = app.emit("pack-progress", &event);
+                    emit_tagged(&app, "pack-progress", &job, &event);
                 },
             )
             .map_err(message)
@@ -1873,6 +1848,7 @@ async fn install_curseforge_pack(
     instance_name: Option<String>,
 ) -> Result<tntl_app::ModpackReport, String> {
     let launcher = state_launcher(&state);
+    let job = "modpack".to_string();
     tauri::async_runtime::spawn_blocking(move || {
         let _cancel = tntl_source::cancel::begin();
         launcher
@@ -1881,10 +1857,10 @@ async fn install_curseforge_pack(
                 file_id,
                 instance_name.as_deref(),
                 &|event| {
-                    let _ = app.emit("install-progress", &event);
+                    emit_tagged(&app, "install-progress", &job, &event);
                 },
                 &|event| {
-                    let _ = app.emit("pack-progress", &event);
+                    emit_tagged(&app, "pack-progress", &job, &event);
                 },
             )
             .map_err(message)
@@ -1922,6 +1898,7 @@ async fn install_ftb_pack(
     instance_name: Option<String>,
 ) -> Result<tntl_app::ModpackReport, String> {
     let launcher = state_launcher(&state);
+    let job = "modpack".to_string();
     tauri::async_runtime::spawn_blocking(move || {
         let _cancel = tntl_source::cancel::begin();
         launcher
@@ -1930,10 +1907,10 @@ async fn install_ftb_pack(
                 version_id,
                 instance_name.as_deref(),
                 &|event| {
-                    let _ = app.emit("install-progress", &event);
+                    emit_tagged(&app, "install-progress", &job, &event);
                 },
                 &|event| {
-                    let _ = app.emit("pack-progress", &event);
+                    emit_tagged(&app, "pack-progress", &job, &event);
                 },
             )
             .map_err(message)

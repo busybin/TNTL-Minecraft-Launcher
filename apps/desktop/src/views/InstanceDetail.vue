@@ -14,6 +14,7 @@ import {
   type InstallEvent,
   type InstanceConfig,
   type JavaView,
+  type JobEvent,
   type LoaderKind,
   type LoaderStatus,
   type LoaderUpdate,
@@ -31,6 +32,7 @@ import {
   type ServerEntry,
   type ServerStatus,
   type UnlistenFn,
+  jobTag,
   type WorldBackup,
   type WorldInfo,
 } from "../api";
@@ -386,7 +388,8 @@ async function checkLoaderUpdates() {
   }
 }
 
-function onLoaderProgress(event: InstallEvent) {
+function onLoaderProgress({ job, event }: JobEvent<InstallEvent>) {
+  if (job !== jobTag.loader(props.name) && job !== jobTag.repair(props.name)) return;
   if (repairBusy.value) {
     repairStage.value = event.stage;
     trackRepair(event.bytes, event.bytes_total ?? null);
@@ -708,7 +711,8 @@ function onProgress(event: ModProgress) {
   }
 }
 
-function onPackProgress(event: PackProgress) {
+function onPackProgress({ job, event }: JobEvent<PackProgress>) {
+  if (job !== jobTag.update(props.name) && job !== jobTag.repair(props.name)) return;
   if (repairBusy.value && event.stage === "downloading") {
     repairStage.value = t("editor.repairStagePack");
     trackRepair(event.bytes_done, event.bytes_total || null);
@@ -1164,13 +1168,14 @@ async function repairInstance() {
   resetRepair();
   try {
     const report = await api.repairInstance(props.name);
-    repairStatus.value = report.fetched
+    const status = report.fetched
       ? t("editor.repairFixed", {
           checked: report.checked,
           fetched: report.fetched,
           size: formatBytes(report.bytes),
         })
       : t("editor.repairClean", { checked: report.checked });
+    repairStatus.value = report.loader_rebuilt ? `${status} ${t("editor.repairLoader")}` : status;
     mods.value = await api.listMods(props.name);
     await reloadContent();
   } catch (cause) {
@@ -1876,6 +1881,10 @@ async function save() {
               <div class="account-readout">{{ accountCurrentLabel }}</div>
             </label>
           </div>
+          <label class="check-line">
+            <input v-model="config.demo" type="checkbox" :disabled="props.running" />
+            <span>{{ t("editor.demo") }} <small>{{ t("editor.demoHint") }}</small></span>
+          </label>
           <label>
             <span>{{ t("editor.env") }} <small>{{ t("editor.envHint") }}</small></span>
             <textarea v-model="envText" rows="3" spellcheck="false" placeholder="JAVA_TOOL_OPTIONS=-Dfile.encoding=UTF-8" />
@@ -2755,6 +2764,21 @@ label small {
   color: var(--muted-2);
   font-size: 10.5px;
   margin-inline-start: 4px;
+}
+
+.check-line {
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+}
+
+.check-line input {
+  width: 13px;
+  height: 13px;
+  margin: 0;
+  padding: 0;
+  accent-color: var(--accent);
 }
 
 .account-readout {

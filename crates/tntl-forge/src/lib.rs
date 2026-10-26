@@ -26,6 +26,9 @@ pub enum ForgeKind {
     NeoForge,
 }
 
+/// File inside `versions/<id>/` recording what the processor chain produced.
+pub const OUTPUTS_FILE: &str = ".tntl-forge.json";
+
 pub const FORGE_MAVEN: &str = "https://maven.minecraftforge.net/";
 pub const NEOFORGE_MAVEN: &str = "https://maven.neoforged.net/releases/";
 
@@ -172,6 +175,42 @@ pub enum ForgeError {
     Zip(String),
 }
 
+/// SHA-1 of every file the processor chain created, relative to the root.
+#[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
+pub struct ProcessorOutputs {
+    #[serde(default)]
+    pub files: std::collections::BTreeMap<String, String>,
+}
+
+/// Files of an installed loader whose SHA-1 no longer matches the record the
+/// installer wrote. Version JSONs rarely hash the patched client jar, so this
+/// is the only way a repair pass can tell a broken install from a good one.
+/// Installs made before the record existed report nothing.
+pub fn broken_outputs(roots: &RootLayout, version_id: &str) -> Result<Vec<std::path::PathBuf>, ForgeError> {
+    let path = roots.version_dir(version_id).join(OUTPUTS_FILE);
+    let bytes = match std::fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(source) => {
+            return Err(ForgeError::Io { path, source });
+        }
+    };
+    let outputs: ProcessorOutputs = serde_json::from_slice(&bytes).map_err(|error| ForgeError::Profile {
+        version: version_id.to_string(),
+        message: format!("{OUTPUTS_FILE}: {error}"),
+    })?;
+    Ok(outputs
+        .files
+        .iter()
+        .filter(|(relative, sha1)| {
+            !tntl_store::sha1_file(&roots.root.join(relative))
+                .map(|actual| actual.eq_ignore_ascii_case(sha1))
+                .unwrap_or(false)
+        })
+        .map(|(relative, _)| roots.root.join(relative))
+        .collect())
+}
+
 /// Builds matching `game`, newest first, with `version` set to the maven
 /// version the installer URL expects.
 pub fn versions(http: &Http, kind: ForgeKind, game: &str) -> Result<Vec<LoaderVersion>, ForgeError> {
@@ -280,6 +319,36 @@ impl<'a> ForgeInstaller<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn broken_outputs_flags_changed_files() {
+        let dir = std::env::temp_dir().join(format!("tntl-forge-outputs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let roots = RootLayout::new(&dir);
+        let jar = roots.client_jar("1.20.1-forge-47.2.0");
+        std::fs::create_dir_all(jar.parent().unwrap()).unwrap();
+        std::fs::write(&jar, b"patched").unwrap();
+        let record = serde_json::json!({
+            "files": { "versions/1.20.1-forge-47.2.0/1.20.1-forge-47.2.0.jar": tntl_store::sha1_bytes(b"patched") }
+        });
+        std::fs::write(
+            roots.version_dir("1.20.1-forge-47.2.0").join(OUTPUTS_FILE),
+            serde_json::to_vec(&record).unwrap(),
+        )
+        .unwrap();
+        assert!(broken_outputs(&roots, "1.20.1-forge-47.2.0").unwrap().is_empty());
+        std::fs::write(&jar, b"replaced by something else").unwrap();
+        assert_eq!(
+            broken_outputs(&roots, "1.20.1-forge-47.2.0").unwrap(),
+            vec![jar.clone()]
+        );
+        std::fs::remove_file(&jar).unwrap();
+        assert_eq!(broken_outputs(&roots, "1.20.1-forge-47.2.0").unwrap(), vec![jar]);
+        // Installs made before the record existed are not flagged.
+        std::fs::remove_file(roots.version_dir("1.20.1-forge-47.2.0").join(OUTPUTS_FILE)).unwrap();
+        assert!(broken_outputs(&roots, "1.20.1-forge-47.2.0").unwrap().is_empty());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn reads_maven_versions() {

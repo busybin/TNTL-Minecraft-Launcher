@@ -410,6 +410,8 @@ export interface RepairReport {
   fetched: number;
   bytes: number;
   pack: string | null;
+  /** True when the loader had to be installed again. */
+  loader_rebuilt: boolean;
 }
 
 export interface ModSearchHit {
@@ -499,6 +501,7 @@ export interface InstanceConfig {
   env: Record<string, string>;
   server: { host: string; port: number } | null;
   username: string;
+  demo: boolean;
   width: number | null;
   height: number | null;
   created_at: string | null;
@@ -906,9 +909,25 @@ export const api = {
   readInstanceLog: (name: string) => invoke<string>("read_instance_log", { name }),
 };
 
+/** Progress payload: `job` names the operation that produced it. */
+export interface JobEvent<T> {
+  job: string;
+  event: T;
+}
+
+/** Tags the shell puts on progress, so each view can ignore other operations. */
+export const jobTag = {
+  install: "install",
+  import: "import",
+  modpack: "modpack",
+  loader: (name: string) => `loader:${name}`,
+  repair: (name: string) => `repair:${name}`,
+  update: (name: string) => `update:${name}`,
+};
+
 export const events = {
-  onInstallProgress: (handler: (event: InstallEvent) => void) =>
-    listen<InstallEvent>("install-progress", (event) => handler(event.payload)),
+  onInstallProgress: (handler: (payload: JobEvent<InstallEvent>) => void) =>
+    listen<JobEvent<InstallEvent>>("install-progress", (event) => handler(event.payload)),
   onInstallStart: (handler: (payload: { version: string; loader: LoaderKind | null; instance: string | null }) => void) =>
     listen<{ version: string; loader: LoaderKind | null; instance: string | null }>("install-start", (event) =>
       handler(event.payload),
@@ -920,8 +939,8 @@ export const events = {
   onGameLine: (handler: (line: string) => void) => listen<string>("game-line", (event) => handler(event.payload)),
   onModProgress: (handler: (event: ModProgress) => void) =>
     listen<ModProgress>("mod-progress", (event) => handler(event.payload)),
-  onPackProgress: (handler: (event: PackProgress) => void) =>
-    listen<PackProgress>("pack-progress", (event) => handler(event.payload)),
+  onPackProgress: (handler: (payload: JobEvent<PackProgress>) => void) =>
+    listen<JobEvent<PackProgress>>("pack-progress", (event) => handler(event.payload)),
   onJavaProgress: (handler: (event: RuntimeProgress) => void) =>
     listen<RuntimeProgress>("java-progress", (event) => handler(event.payload)),
   onGameExit: (handler: (payload: GameExit) => void) =>

@@ -64,6 +64,9 @@ pub struct Instance {
     /// Join this server right after the world loads.
     pub server: Option<ServerAddress>,
     pub username: String,
+    /// Start the trial world (`--demo`) instead of the full game.
+    #[serde(default)]
+    pub demo: bool,
     pub width: Option<u32>,
     pub height: Option<u32>,
     pub created_at: Option<String>,
@@ -144,6 +147,7 @@ impl Default for Instance {
             env: BTreeMap::new(),
             server: None,
             username: "Player".to_string(),
+            demo: false,
             width: None,
             height: None,
             created_at: None,

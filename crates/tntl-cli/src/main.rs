@@ -261,6 +261,9 @@ enum Command {
         /// Use this Java executable.
         #[arg(long)]
         java: Option<PathBuf>,
+        /// Start the trial world for this run.
+        #[arg(long)]
+        demo: bool,
     },
     /// Verify every file an instance needs.
     Verify { instance: String },
@@ -676,7 +679,8 @@ fn run(cli: Cli) -> Result<i32> {
             timeout,
             echo,
             java,
-        } => cmd_launch(&launcher, &instance, dry_run, timeout, echo, java.as_deref()),
+            demo,
+        } => cmd_launch(&launcher, &instance, dry_run, timeout, echo, java.as_deref(), demo),
         Command::Verify { instance } => cmd_verify(&launcher, &instance),
         Command::Repair { instance, json } => cmd_repair(&launcher, &instance, json),
         Command::Mods {
@@ -1709,9 +1713,13 @@ fn cmd_launch(
     timeout: Option<u64>,
     echo: bool,
     java: Option<&Path>,
+    demo: bool,
 ) -> Result<i32> {
     launcher.ensure_not_running(name)?;
-    let instance = launcher.load_instance(name)?;
+    let mut instance = launcher.load_instance(name)?;
+    if demo {
+        instance.demo = true;
+    }
     launcher.prepare_skin(name)?;
     let plan = launcher.plan_instance(&instance, java, VerifyMode::Exists)?;
     if dry_run {
