@@ -35,6 +35,16 @@ shell.
 - Architecture: [`docs/01-architecture.md`](docs/01-architecture.md)
 - Development workflow: [`docs/05-workflow.md`](docs/05-workflow.md)
 
+## Screenshots
+
+| Instance library | Install a version |
+| --- | --- |
+| ![Instance library](assets/screenshots/library.png) | ![Install a version](assets/screenshots/install.png) |
+
+| Instance content | Accounts and skins |
+| --- | --- |
+| ![Installed mods](assets/screenshots/mods.png) | ![Accounts](assets/screenshots/accounts.png) |
+
 ## Try it
 
 Desktop shell (needs `webkit2gtk-4.1`, Node and Rust):
