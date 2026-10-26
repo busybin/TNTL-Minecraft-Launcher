@@ -673,6 +673,11 @@ fn parse_mods_toml(bytes: &[u8], loader: ModLoader) -> Metadata {
         if !inside || value.is_empty() {
             continue;
         }
+        // `${...}` is a template token that Forge fills in at runtime, so the
+        // literal text would only show up as garbage in the mod list.
+        if value.contains("${") {
+            continue;
+        }
         match key {
             "modId" => metadata.id = Some(value),
             "displayName" => metadata.name = Some(value),
@@ -916,6 +921,21 @@ versionRange="[1.6,)"
 "#;
         let metadata = parse_mods_toml(toml, ModLoader::Forge);
         assert_eq!(metadata.depends, vec!["woodenhopper"]);
+    }
+
+    #[test]
+    fn mods_toml_template_version_is_dropped() {
+        // Forge expands `${file.jarVersion}` while loading; the raw token is
+        // not a version and used to be shown in the mod list.
+        let toml = br#"
+[[mods]]
+modId="controlling"
+displayName="Controlling"
+version="${file.jarVersion}"
+"#;
+        let metadata = parse_mods_toml(toml, ModLoader::Forge);
+        assert_eq!(metadata.id.as_deref(), Some("controlling"));
+        assert_eq!(metadata.version, None);
     }
 
     #[test]
