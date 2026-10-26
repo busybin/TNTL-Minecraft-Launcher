@@ -91,7 +91,7 @@ pub fn client() -> Result<reqwest::blocking::Client, AuthError> {
         .user_agent(format!(
             "{}/{}",
             tntl_source::endpoints::LAUNCHER_NAME,
-            env!("CARGO_PKG_VERSION")
+            env!("CARGO_PKG_VERSION_MAJOR")
         ))
         .connect_timeout(Duration::from_secs(15))
         .timeout(Duration::from_secs(60));

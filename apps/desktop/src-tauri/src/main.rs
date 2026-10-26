@@ -2107,6 +2107,13 @@ fn initial_root() -> PathBuf {
 }
 
 fn main() {
+    // Answer `--version` before the toolkit starts: the packaged shell has no
+    // CLI binary, so this is how a terminal finds out what is installed.
+    if std::env::args().skip(1).any(|arg| arg == "--version" || arg == "-V") {
+        println!("tntl {}", env!("CARGO_PKG_VERSION_MAJOR"));
+        return;
+    }
+
     #[cfg(target_os = "linux")]
     configure_webview();
 

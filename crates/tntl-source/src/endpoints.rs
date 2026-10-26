@@ -28,5 +28,5 @@ pub const ADOPTIUM_API: &str = "https://api.adoptium.net/v3";
 pub const LAUNCHER_NAME: &str = "tntl";
 
 pub fn user_agent() -> String {
-    format!("{LAUNCHER_NAME}/{}", env!("CARGO_PKG_VERSION"))
+    format!("{LAUNCHER_NAME}/{}", env!("CARGO_PKG_VERSION_MAJOR"))
 }

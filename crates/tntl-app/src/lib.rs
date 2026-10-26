@@ -2454,6 +2454,32 @@ impl Launcher {
         self.plan_instance_with_account(instance, java, verify, account)
     }
 
+    /// Same plan with a throwaway offline account, for file checks and dry
+    /// runs: those never touch the network and must work before the first
+    /// account is added. Launching stays on `plan_instance` and still needs a
+    /// real account.
+    pub fn plan_instance_unattended(
+        &self,
+        instance: &Instance,
+        java: Option<&Path>,
+        verify: VerifyMode,
+    ) -> Result<LaunchPlan> {
+        let account = Account::offline(&instance.username)
+            .or_else(|_| Account::offline("Player"))
+            .expect("offline name is valid");
+        self.plan_instance_with_account(instance, java, verify, account)
+    }
+
+    /// Loader files whose content no longer matches the record the Forge or
+    /// NeoForge installer wrote. Version JSONs usually do not hash the patched
+    /// client jar, so this is the only way a file check can notice a loader
+    /// that `repair` would rebuild.
+    pub fn broken_loader_outputs(&self, name: &str) -> Result<Vec<PathBuf>> {
+        let instance = self.load_instance(name)?;
+        let layout = instance.layout(&self.root);
+        Ok(tntl_forge::broken_outputs(&layout, &instance.version_id)?)
+    }
+
     /// Same plan, with the account supplied by the caller. The doctor uses an
     /// offline account so checking an instance never refreshes a token or
     /// touches the network.
@@ -3507,6 +3533,22 @@ impl Launcher {
                     .param("files", instance.version_id.clone())
                     .evidence(format!("{error:#}")),
             ),
+        }
+
+        // Patched loader jars are not hashed by the version JSON; without this
+        // the check reported a clean instance that could not start.
+        if let Ok(broken) = self.broken_loader_outputs(&instance.name)
+            && !broken.is_empty()
+        {
+            let names: Vec<String> = broken
+                .iter()
+                .map(|path| path.strip_prefix(&layout.root).unwrap_or(path).display().to_string())
+                .collect();
+            findings.push(
+                tntl_doctor::Finding::new(tntl_doctor::Severity::Error, "loader_outputs")
+                    .param("files", names.join(", "))
+                    .evidence(format!("{} loader file(s) changed after install", broken.len())),
+            );
         }
 
         let mut accounts = AccountStore::load(&self.root).ok();

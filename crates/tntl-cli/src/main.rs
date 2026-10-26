@@ -1627,7 +1627,7 @@ fn cmd_list(launcher: &Launcher) -> Result<i32> {
 
 fn cmd_plan(launcher: &Launcher, name: &str, json: bool) -> Result<i32> {
     let instance = launcher.load_instance(name)?;
-    let plan = launcher.plan_instance(&instance, None, VerifyMode::Exists)?;
+    let plan = launcher.plan_instance_unattended(&instance, None, VerifyMode::Exists)?;
     let plan = plan.redacted();
     if json {
         println!("{}", serde_json::to_string_pretty(&plan)?);
@@ -1639,39 +1639,57 @@ fn cmd_plan(launcher: &Launcher, name: &str, json: bool) -> Result<i32> {
 
 fn cmd_verify(launcher: &Launcher, name: &str) -> Result<i32> {
     let instance = launcher.load_instance(name)?;
-    let plan = launcher.plan_instance(&instance, None, VerifyMode::Hash)?;
-    if plan.missing.is_empty() {
+    let plan = launcher.plan_instance_unattended(&instance, None, VerifyMode::Hash)?;
+    let broken = launcher.broken_loader_outputs(name)?;
+    if plan.missing.is_empty() && broken.is_empty() {
         println!("all files are valid");
         return Ok(0);
     }
-    let corrupt = plan.missing.iter().filter(|entry| entry.path.is_file()).count();
-    let missing = plan.missing.len() - corrupt;
-    let bytes: u64 = plan.missing.iter().filter_map(|entry| entry.size).sum();
-    println!(
-        "{} problem(s): {missing} missing, {corrupt} corrupt, {} to fetch",
-        plan.missing.len(),
-        human_bytes(bytes)
-    );
-    let mut kinds: BTreeMap<&str, usize> = BTreeMap::new();
-    for entry in &plan.missing {
-        *kinds.entry(missing_kind_label(entry.kind)).or_default() += 1;
+    if !plan.missing.is_empty() {
+        let corrupt = plan.missing.iter().filter(|entry| entry.path.is_file()).count();
+        let missing = plan.missing.len() - corrupt;
+        let bytes: u64 = plan.missing.iter().filter_map(|entry| entry.size).sum();
+        println!(
+            "{} problem(s): {missing} missing, {corrupt} corrupt, {} to fetch",
+            plan.missing.len(),
+            human_bytes(bytes)
+        );
+        let mut kinds: BTreeMap<&str, usize> = BTreeMap::new();
+        for entry in &plan.missing {
+            *kinds.entry(missing_kind_label(entry.kind)).or_default() += 1;
+        }
+        for (kind, count) in kinds {
+            println!("  {kind:<14} {count}");
+        }
+        print_missing(&plan);
     }
-    for (kind, count) in kinds {
-        println!("  {kind:<14} {count}");
+    if !broken.is_empty() {
+        println!("{} loader file(s) no longer match the installer record:", broken.len());
+        for path in &broken {
+            let shown = path.strip_prefix(&launcher.root).unwrap_or(path);
+            println!("  {}", shown.display());
+        }
     }
-    print_missing(&plan);
-    println!("run `tntl repair {name}` to fetch them");
+    println!("run `tntl repair {name}` to fetch or rebuild them");
     Ok(2)
 }
 
 fn cmd_repair(launcher: &Launcher, name: &str, json: bool) -> Result<i32> {
     let last_stage = std::sync::Mutex::new(String::new());
+    // `--json` owns stdout; progress lines go to stderr so the output parses.
+    let progress = |line: String| {
+        if json {
+            eprintln!("{line}");
+        } else {
+            println!("{line}");
+        }
+    };
     let report = launcher.repair_instance(
         name,
         &|event: InstallEvent| {
             let mut stage = last_stage.lock().unwrap_or_else(|poison| poison.into_inner());
             if *stage != event.stage {
-                println!("{}: {} file(s)", event.stage, event.total);
+                progress(format!("{}: {} file(s)", event.stage, event.total));
                 *stage = event.stage.to_string();
             }
         },
@@ -1684,7 +1702,7 @@ fn cmd_repair(launcher: &Launcher, name: &str, json: bool) -> Result<i32> {
             } = event
                 && files_done == 0
             {
-                println!("pack: {files_total} file(s), starting with {path}");
+                progress(format!("pack: {files_total} file(s), starting with {path}"));
             }
         },
     )?;

@@ -136,7 +136,8 @@ Offline skins have no Mojang signature, so vanilla clients ignore them. With
 replaces the default skins; that only makes sense in single-player or on a
 server where the other players also use default skins.
 
-The interface ships in English and Chinese; pick the language under Settings.
+The interface ships in English, Chinese, Spanish, French, Arabic (right to
+left), Portuguese, Russian and Japanese; pick one under Settings.
 
 The data directory defaults to the platform data dir (`~/.local/share/tntl`
 on Linux, `%APPDATA%\tntl` on Windows). Override it with `--root` or
