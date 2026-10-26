@@ -16,3 +16,7 @@ You may not:
 
 Forks must use a different name and icon. This is separate from the GPL-3.0
 license, which governs the code itself.
+
+The logo and icons are original artwork drawn for this project. No claim is
+made over Minecraft, Mojang or Microsoft marks, and none of their artwork is
+included.
