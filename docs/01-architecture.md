@@ -45,8 +45,10 @@ nothing under `crates/` may depend on Tauri, Vue or any GUI crate.
    instance overrides, and returns a `LaunchPlan`. It performs no I/O.
 3. **Missing files are data, not an excuse to fetch.** `resolve` reports missing
    objects; fetching is a separate job the caller starts explicitly.
-4. **No hidden network.** Every host lives in `tntl_source::endpoints`. CI runs
-   `scripts/check-endpoints.sh`; a forbidden host fails the build.
+4. **No hidden network.** Hosts shared by several crates live in
+   `tntl_source::endpoints`, the rest next to their crate, and all of them are
+   listed in `docs/02-endpoints.md`. CI runs `scripts/check-endpoints.sh`, which
+   fails on a host that is not on that list.
 5. **No region detection and no mirror picking.** There is exactly one source
    per artifact, and it is the official one.
 6. **Jobs are cancellable and observable.** Every long operation is a `Job`

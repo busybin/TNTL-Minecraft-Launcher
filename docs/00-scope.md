@@ -26,11 +26,11 @@ instances.
 ## Out of scope
 
 - macOS and any Apple platform.
-- Third-party mirror networks and unofficial launcher hubs.
+- Mirrors of game files, loader metadata or maven artifacts; the launcher only
+  talks to the upstreams in [`02-endpoints.md`](02-endpoints.md).
 - Region detection of any kind.
-- MCBBS modpacks.
-- authlib-injector, an external service, Yggdrasil third-party auth.
-- an external service / built-in LAN relay.
+- Third-party authentication: authlib-injector, Yggdrasil, custom skin services.
+- Third-party LAN relay.
 - Telemetry and crash uploads.
 - OptiFine auto-install (manual install may be supported later).
 - Feature parity with any existing launcher.

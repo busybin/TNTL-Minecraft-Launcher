@@ -1,4 +1,5 @@
-//! The only place that knows network hosts.
+//! Hosts shared by several crates; crate-specific API hosts live next to the
+//! crate that calls them.
 
 pub const VERSION_MANIFEST: &str = "https://piston-meta.mojang.com/mc/game/version_manifest_v2.json";
 pub const LEGACY_VERSION_MANIFEST: &str = "https://launchermeta.mojang.com/mc/game/version_manifest.json";

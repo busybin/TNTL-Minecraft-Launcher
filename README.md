@@ -29,8 +29,8 @@ shell.
 - Desktop shell: Tauri 2 + Vue 3 under `apps/desktop`.
 - CurseForge needs an API key from your own developer account; the launcher
   never bundles one. See [Content sources](#content-sources).
-- Official upstream sources only. No Chinese mirrors, no mirror picker, no
-  region detection. See [`docs/02-endpoints.md`](docs/02-endpoints.md).
+- Official upstreams only. No mirror list, no source picker, no region
+  detection; every host is listed in [`docs/02-endpoints.md`](docs/02-endpoints.md).
 - Scope: [`docs/00-scope.md`](docs/00-scope.md)
 - Architecture: [`docs/01-architecture.md`](docs/01-architecture.md)
 - Development workflow: [`docs/05-workflow.md`](docs/05-workflow.md)

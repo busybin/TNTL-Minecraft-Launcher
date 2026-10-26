@@ -108,8 +108,9 @@ build proves Windows behaviour.
 
 ## Network discipline
 
-`scripts/check-endpoints.sh` fails on forbidden hosts and on region detection.
-Run it before committing:
+`scripts/check-endpoints.sh` fails on a host that is not in
+[`02-endpoints.md`](02-endpoints.md) and on region detection. Run it before
+committing:
 
 ```sh
 bash scripts/check-endpoints.sh

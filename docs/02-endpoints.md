@@ -1,7 +1,8 @@
 # Network endpoints
 
-All hosts are defined in `tntl-source`. Adding a host requires updating this
-document and `scripts/check-endpoints.sh`.
+Every host the code may contact is listed below. Hosts shared by several crates
+live in `tntl-source`; the rest sit next to the crate that calls them. Adding a
+host means adding a row here and a suffix in `scripts/check-endpoints.sh`.
 
 ## Policy
 
@@ -47,6 +48,7 @@ document and `scripts/check-endpoints.sh`.
 | `maven.minecraftforge.net`, `files.minecraftforge.net` | Forge |
 | `maven.neoforged.net` | NeoForge |
 | `repo.spongepowered.org` | Mixin artifacts referenced by Forge |
+| `repo1.maven.org` | Maven Central, for tooling the installer profile does not name |
 
 Forge and NeoForge are installed by running the processors of their official
 installer jars. Those processors fetch their own tooling from the same maven
@@ -68,24 +70,13 @@ hosts and mojmaps from the Mojang hosts listed above.
 | `api.adoptium.net` | Eclipse Temurin JDK download (optional runtimes) |
 | `api.github.com`, `github.com`, `objects.githubusercontent.com` | release metadata and self-update |
 
-## Forbidden
+## Anything else
 
-These hosts must never appear in the source tree:
-
-```
-an external service2.bangbang93.com
-mod.an external service.top
-a regional mirror
-an external service.8mi.tech
-an external service.glavo.site
-an external service.github.io
-an external service.cn
-an external service.glavo.site
-ipwho.is
-```
-
-Also forbidden: any time-zone or GeoID based region check, e.g. `the local zone`,
-`the region lookup`, `country_code`.
+There is no second source for anything, so a host that is not in the tables
+above has no business in the tree. `scripts/check-endpoints.sh` fails on such a
+host and CI runs it; adding a host means adding a row here and a suffix to the
+allowlist in that script. The same applies to region detection: no time-zone,
+GeoID or locale-country lookup decides where a file comes from.
 
 ## Keys and accounts
 
