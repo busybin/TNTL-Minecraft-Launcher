@@ -16,12 +16,16 @@ instances.
 - Repositories: Modrinth and CurseForge. CurseForge needs a key from the user's
   own developer account; the launcher never bundles one.
 - Accounts: Microsoft (OAuth device code / loopback), offline accounts.
+- Skins: the official services API, with ely.by as a fallback for texture
+  lookups and a MineSkin browse list, both only on request.
 - Java: detect installed JVMs, match the version requirement, remember the
   per-instance choice.
 - Instances: isolation, per-instance settings, export/import (MultiMC/Prism
   format where practical).
 - Diagnostics: structured logs, crash classification, missing-file report.
-- Updates: signed self-update from GitHub Releases.
+- Content updates: mods, resource packs, shaders and modpacks can be checked and
+  updated. The launcher itself has no self-update yet; new builds come from the
+  release page.
 
 ## Out of scope
 

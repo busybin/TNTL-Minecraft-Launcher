@@ -65,27 +65,21 @@ Bundles land in `$CARGO_TARGET_DIR/release/bundle/`. The AppImage is
 self-contained; the deb expects the distribution to provide webkit2gtk-4.1.
 The NSIS installer is configured but has not been built on Windows yet.
 
-## Release builds
+## Bundles
 
 The GUI needs a desktop session (the frontend loop is "edit, rebuild, look at the
 window"); core work, tests and CI run headless.
 
-Release binaries must not carry build-machine paths, so remap them before
-packaging:
+Bundles should be built with the build path remapped, so panic messages do not
+carry the builder's home directory:
 
 ```sh
 export RUSTFLAGS="--remap-path-prefix=$HOME=/build --remap-path-prefix=$HOME/.cargo=/cargo"
 cd apps/desktop && pnpm tauri build
 ```
 
-Check the result before uploading anything:
-
-```sh
-strings -a target/release/tntl-desktop | grep -E "/home/|/Users/" | head
-```
-
 On Linux, `mold` as the linker cuts link time substantially (add
-`-C link-arg=-fuse-ld=mold` to `RUSTFLAGS` for local builds, not for releases).
+`-C link-arg=-fuse-ld=mold` to `RUSTFLAGS` for local builds, not for bundles).
 
 ## Windows checks
 

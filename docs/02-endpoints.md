@@ -12,8 +12,7 @@ host means adding a row here and a suffix in `scripts/check-endpoints.sh`.
   user-selectable (direct, environment, HTTP or SOCKS5) and apply to every
   request the launcher makes.
 - Every artifact is verified against the hash published by its source.
-- No request is made before the user asks for it, except the optional update
-  check.
+- No request is made before the user asks for it.
 
 ## Allowed
 
@@ -63,12 +62,26 @@ hosts and mojmaps from the Mojang hosts listed above.
 | `api.curseforge.com` | CurseForge catalogue, files and download links |
 | `mediafilez.forgecdn.net`, `edge.forgecdn.net` | CurseForge file downloads (the exact host comes from the API) |
 
-### Runtime and updates
+### Runtime
 
 | Host | Purpose |
 |---|---|
 | `api.adoptium.net` | Eclipse Temurin JDK download (optional runtimes) |
-| `api.github.com`, `github.com`, `objects.githubusercontent.com` | release metadata and self-update |
+
+### Skins
+
+These three are only contacted when the user types a nickname or opens the skin
+library; nothing is sent on startup.
+
+| Host | Purpose |
+|---|---|
+| `api.mojang.com`, `sessionserver.mojang.com` | nickname to UUID, signed skin texture |
+| `skinsystem.ely.by` | community skin mirror, used when Mojang has no texture |
+| `api.mineskin.org` | public skin library shown in the skin dialog |
+
+ely.by and MineSkin are community services, not Mojang. Uploading a skin or
+switching a cape still goes through the official services API; only looking up
+someone else's texture uses the fallbacks.
 
 ## Anything else
 

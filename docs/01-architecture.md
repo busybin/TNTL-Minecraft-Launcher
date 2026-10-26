@@ -1,4 +1,4 @@
-# Architecture (ADR-0001, draft)
+# Architecture (ADR-0001)
 
 ## Goals
 
@@ -61,7 +61,7 @@ nothing under `crates/` may depend on Tauri, Vue or any GUI crate.
 8. **Instance changes are transactional.** Write a journal, apply, then commit
    with an atomic rename; a crash leaves a recoverable state.
 9. **Source and docs are English.** User-visible strings live in
-   `apps/desktop/src/locales` (English and Simplified Chinese).
+   `apps/desktop/src/locales` (eight languages, English as the fallback).
 
 ## LaunchPlan
 
@@ -98,8 +98,9 @@ main debugging and testing surface.
 - One module owns hosts, paths and user agents.
 - Per-host concurrency limits, exponential backoff with jitter, `Retry-After`
   support.
-- No request is made at startup except the explicit update check (opt-in) and
-  the version list the user opens.
+- Nothing is fetched at startup. The version manifest is fetched when the
+  install page opens; every other source (Modrinth, CurseForge, FTB, Adoptium,
+  a skin lookup or the skin library) only when the user uses it.
 - The proxy is launcher-wide: direct, environment variables, HTTP or
   SOCKS5, chosen in the settings page and applied to every client.
 

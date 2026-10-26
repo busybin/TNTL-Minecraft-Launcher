@@ -76,6 +76,7 @@ cargo run -p tntl-cli -- deps 1.20.1-fabric --fix-versions # replace deps outsid
 cargo run -p tntl-cli -- updates 1.20.1-fabric            # mods; --kind resourcepack|shader for the rest
 cargo run -p tntl-cli -- content 1.20.1-fabric --kind resourcepack   # list, --enable / --disable one
 cargo run -p tntl-cli -- modpack ./pack.mrpack            # new instance from a .mrpack
+cargo run -p tntl-cli -- cfpack 123456 --name pack        # CurseForge modpack by project id
 cargo run -p tntl-cli -- pack 1.20.1-fabric               # newer build of the pack, --apply
 cargo run -p tntl-cli -- worlds 1.20.1-fabric             # list worlds, --backup/--import/--delete/--duplicate
 cargo run -p tntl-cli -- add-file 1.20.1-fabric mod.jar   # --kind resourcepack|shader for zips
@@ -112,8 +113,8 @@ Modrinth works out of the box. CurseForge answers only with a developer key:
 
 The key is only sent in the `x-api-key` request header. Files whose author
 disabled third-party downloads are reported by name and have to be fetched from
-the CurseForge website. CurseForge modpacks are not installed by the launcher
-yet; `.mrpack`, FTB and CurseForge mod/resource pack/shader files are.
+the CurseForge website. CurseForge modpacks, FTB packs and `.mrpack` files are
+all installed; Technic and ATLauncher packs are not.
 
 ```sh
 tntl search sodium --instance 1.20.1-fabric --source curseforge
@@ -128,8 +129,13 @@ one.
 
 Microsoft sign-in uses the device code flow, so it needs a public Entra client
 id with that flow enabled. Set it in Settings or `TNTL_MSA_CLIENT_ID`; the
-launcher never sees a password. Skins and capes go through the official
-Minecraft services API, and the 3D preview uses the cached PNG.
+launcher never sees a password. Uploading a skin or switching a cape goes
+through the official Minecraft services API; the 3D preview uses the cached PNG.
+
+Looking up someone else's skin queries Mojang first, then
+[ely.by](https://ely.by) when Mojang has no texture; the skin library in the
+dialog is a browse list from [MineSkin](https://mineskin.org). Both run only
+when you ask for them, and neither is Mojang.
 
 Offline skins have no Mojang signature, so vanilla clients ignore them. With
 "Use this skin in game" the launcher writes `resourcepacks/tntl-skin.zip`, which
@@ -161,5 +167,5 @@ Mojang Studios or Microsoft.
   real Windows machine yet. The NSIS installer is unsigned.
 - Microsoft sign-in needs a client id from your own Entra app registration.
 - Self-update from GitHub Releases is not implemented.
-- CurseForge modpacks, Technic and ATLauncher packs are not supported.
+- Technic and ATLauncher packs are not supported.
 - OptiFine can only be dropped in by hand; only its shader switch is managed.
