@@ -47,12 +47,6 @@ music: put `soundCategory_master:0.0` (and the other `soundCategory_*` keys) in
 `-Dorg.lwjgl.openal.libname` at a missing library; the client crashes during
 sound initialization instead of falling back to silence.
 
-The desktop app is scaffolded once, after P1, so the core is stable first:
-
-```sh
-cd apps && pnpm create tauri-app@latest desktop --template vue-ts --manager pnpm
-```
-
 ## Packaging
 
 ```sh
@@ -70,8 +64,8 @@ The NSIS installer is configured but has not been built on Windows yet.
 The GUI needs a desktop session (the frontend loop is "edit, rebuild, look at the
 window"); core work, tests and CI run headless.
 
-Bundles should be built with the build path remapped, so panic messages do not
-carry the builder's home directory:
+Build bundles with the source path remapped, so the binary is reproducible and
+does not embed the builder's absolute paths:
 
 ```sh
 export RUSTFLAGS="--remap-path-prefix=$HOME=/build --remap-path-prefix=$HOME/.cargo=/cargo"

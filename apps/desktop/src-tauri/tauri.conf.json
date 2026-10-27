@@ -28,6 +28,14 @@
     "active": true,
     "targets": ["deb", "appimage"],
     "category": "Game",
+    "publisher": "busybin",
+    "copyright": "TNTL contributors. GPL-3.0-or-later.",
+    "licenseFile": "../../../LICENSE",
+    "resources": {
+      "../../../LICENSE": "LICENSE",
+      "../../../TRADEMARK.md": "TRADEMARK.md",
+      "../src/assets/fonts/OFL.txt": "OFL.txt"
+    },
     "shortDescription": "TNTL (TNT Launcher) — Minecraft launcher for Windows and Linux",
     "longDescription": "TNTL (TNT Launcher) is a Minecraft launcher for Windows and Linux with a Rust core, a headless CLI and a Tauri desktop shell. It installs vanilla, Fabric, Quilt, Legacy Fabric, Forge and NeoForge from official upstreams, and manages mods, modpacks, worlds, servers and accounts.",
     "icon": [

@@ -55,7 +55,7 @@ pnpm install
 pnpm tauri dev
 ```
 
-Or use the CLI:
+Or use the CLI (built from source; the release page ships the desktop app):
 
 ```sh
 cargo run -p tntl-cli -- install 1.20.1     # download from Mojang and create an instance
@@ -107,8 +107,9 @@ cargo run -p tntl-cli -- meta 1.20.1-fabric --group Packs --notes "..." --icon i
 
 Modrinth works out of the box. CurseForge answers only with a developer key:
 
-1. Create a key on [curseforge.com](https://www.curseforge.com) (Account →
-   API keys) and accept their terms.
+1. Create a key in the CurseForge developer console
+   ([console.curseforge.com](https://console.curseforge.com/?#/api-keys)) and
+   accept their terms.
 2. Paste it in Settings → CurseForge, or export `TNTL_CURSEFORGE_API_KEY`.
 
 The key is only sent in the `x-api-key` request header. Files whose author
@@ -164,7 +165,8 @@ Mojang Studios or Microsoft.
 ## Known limitations
 
 - Windows builds are produced by cross-compiling and have not been run on a
-  real Windows machine yet. The NSIS installer is unsigned.
+  real Windows machine yet; Windows shows an unknown-publisher prompt when the
+  installer starts.
 - Microsoft sign-in needs a client id from your own Entra app registration.
 - Self-update from GitHub Releases is not implemented.
 - Technic and ATLauncher packs are not supported.

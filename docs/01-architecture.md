@@ -54,12 +54,14 @@ nothing under `crates/` may depend on Tauri, Vue or any GUI crate.
 6. **Jobs are cancellable and observable.** Every long operation is a `Job`
    with an id, a stage, progress and a cancellation token. The UI subscribes to
    events; it never polls internal state.
-7. **Settings are versioned.** A single schema with explicit migrations and
-   atomic writes (temp file + rename). Anything secret (the CurseForge key,
-   proxy credentials, account tokens) is written with owner-only permissions
-   (`0600`) and never logged.
-8. **Instance changes are transactional.** Write a journal, apply, then commit
-   with an atomic rename; a crash leaves a recoverable state.
+7. **Settings are normalised on load.** One schema, unknown or out-of-range
+   values clamped to safe defaults, written through a temp file and a rename. A
+   file that does not parse is kept aside instead of being overwritten. Anything
+   secret (the CurseForge key, proxy credentials, account tokens) is written with
+   owner-only permissions (`0600`) and never logged.
+8. **Instance writes are atomic.** Metadata goes through a temp file and a
+   rename, so a crash leaves the previous `instance.toml` intact rather than a
+   half-written one. Multi-step directory moves are not journalled.
 9. **Source and docs are English.** User-visible strings live in
    `apps/desktop/src/locales` (eight languages, English as the fallback).
 
@@ -91,7 +93,8 @@ main debugging and testing surface.
   the user asks for isolation.
 - Instances reference objects; a mark-and-sweep GC removes unreferenced
   objects.
-- Downloads are resumable, hash-checked and written to a temp file first.
+- Downloads are hash-checked and written to a temp file first; an interrupted
+  file is fetched again from the start (no byte-range resume).
 
 ## Network
 
@@ -117,15 +120,17 @@ main debugging and testing surface.
 
 ## Testing
 
-- Golden fixtures: a real version JSON checked into `crates/*/tests/fixtures`.
+- A synthetic version JSON (`crates/*/tests/fixtures/1.20.1-short.json`) for the
+  parser and rule evaluation; it is hand-written, not a copy of a real manifest.
 - Unit tests for rule evaluation (os, arch, features) next to the code.
 - A loopback HTTP server (`TcpListener` on port 0) for download and retry tests;
   no test hits the internet by default.
-- A smoke test that builds a plan for a hand-written 1.20.1 tree and compares it
-  to a stored expectation.
+- A smoke test that builds a plan for a hand-written 1.20.1 tree and asserts on
+  the arguments, classpath and missing objects inline.
 
 ## UI
 
 - Tauri 2 commands are thin wrappers around core jobs.
 - The frontend keeps only view state; persisted state belongs to the core.
-- i18n: Fluent bundles, English source, `zh-Hans` first translation.
+- i18n: plain TypeScript tables in `apps/desktop/src/locales`, English source,
+  eight languages with an English fallback.

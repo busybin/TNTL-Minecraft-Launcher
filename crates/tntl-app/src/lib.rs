@@ -4845,7 +4845,7 @@ impl Launcher {
         match kind {
             ProjectKind::ResourcePack => tntl_instance::content::set_resource_pack(&game_dir, file, enabled)?,
             ProjectKind::Shader => tntl_instance::content::set_shader(&game_dir, file, enabled)?,
-            ProjectKind::Mod => unreachable!(),
+            ProjectKind::Mod => bail!("mods are enabled and disabled by the mods commands"),
         }
         self.content(name, kind)
     }

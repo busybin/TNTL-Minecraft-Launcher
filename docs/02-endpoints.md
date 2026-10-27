@@ -34,7 +34,6 @@ host means adding a row here and a suffix in `scripts/check-endpoints.sh`.
 |---|---|
 | `login.microsoftonline.com` | OAuth |
 | `login.live.com` | OAuth (legacy flow) |
-| `learn.microsoft.com` | Entra app registration guide, opened in the browser from Settings |
 | `user.auth.xboxlive.com` | Xbox user token |
 | `xsts.auth.xboxlive.com` | XSTS token |
 
@@ -84,6 +83,21 @@ ely.by and MineSkin are community services, not Mojang. Uploading a skin or
 switching a cape still goes through the official services API; only looking up
 someone else's texture uses the fallbacks.
 
+### Links opened in the browser
+
+These are opened in the system browser by an explicit button; the launcher never
+requests them itself.
+
+| Host | Where |
+|---|---|
+| `learn.microsoft.com` | Settings → Microsoft: how to create an Entra client id |
+| `console.curseforge.com` | Settings → CurseForge, and the empty CurseForge tab: create an API key |
+| `www.curseforge.com` | project page shown in the content browser |
+| `modrinth.com` | project page shown in the content browser |
+
+The skin API documentation lives at `docs.ely.by`; that address only appears in
+a code comment, never in a request.
+
 ## Anything else
 
 There is no second source for anything, so a host that is not in the tables
@@ -97,8 +111,8 @@ GeoID or locale-country lookup decides where a file comes from.
 CurseForge only answers requests that carry a developer key. The launcher never
 ships one: each user creates a key on `curseforge.com` and pastes it in the
 settings (or exports `TNTL_CURSEFORGE_API_KEY`). The key is sent in the
-`x-api-key` header and is never written to a log. Without a key, CurseForge is
-hidden and Modrinth remains the content source.
+`x-api-key` header and is never written to a log. Without a key the CurseForge
+tab explains how to create one and stays empty; Modrinth keeps working.
 
 CurseForge blocks downloads for files whose author disabled third-party
 distribution. Those files are reported by name instead of being fetched from a

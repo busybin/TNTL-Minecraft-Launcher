@@ -19,17 +19,18 @@ In short:
   project lives in (an external service and most Minecraft tooling are GPL-3.0).
 - It keeps the launcher and every fork open. A closed derivative, including a
   paid rebrand, is not allowed.
-- It removes the need for a custom license, a CLA or legal review before the
-  first public commit.
+- It removes the need for a custom license or a CLA.
 
 ## Platform support is not a license term
 
 Only Windows and Linux are supported. That is a statement about builds, tests
-and the code we write, not a restriction in the license:
+and the code we maintain, not a restriction in the license:
 
 - CI builds and tests `windows-latest` and `ubuntu-latest` only.
-- There is no `cfg(target_os = "macos")` code, no macOS bundle config and no
-  macOS Java discovery.
+- There is no macOS bundle configuration and no macOS Java discovery.
+- The version-rule evaluator still names macOS in a few `cfg` branches because
+  Mojang's own rules are written in those terms; that is data handling, not a
+  supported target.
 - GPL-3.0 does not allow adding a "no macOS" clause, so anyone may port the code.
   They must use a different name and icon (see [`TRADEMARK.md`](../TRADEMARK.md)).
 
