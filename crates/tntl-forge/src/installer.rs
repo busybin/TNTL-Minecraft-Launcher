@@ -5,6 +5,7 @@ use std::fs::{self, File};
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
 use serde::Deserialize;
 use tntl_model::{Library, MavenName, VersionJson};
@@ -373,19 +374,32 @@ fn download_installer(
         let url = installer_url(kind, game, &candidate);
         let name = url.rsplit('/').next().unwrap_or("installer.jar");
         let path = dir.join(name);
-        match installer.http.download(&DownloadRequest::new(&url, &path), &mut |_| {}) {
-            Ok(_) => {
-                verify_sidecar(installer.http, &url, &path)?;
-                progress(event(
-                    "installer",
-                    1,
-                    1,
-                    fs::metadata(&path).map(|meta| meta.len()).unwrap_or(0),
-                ));
-                return Ok(path);
+        // A request without a hash accepts any file that is already there, so
+        // a truncated copy from an interrupted run would fail the sidecar
+        // check on every later attempt. Drop it and fetch once more.
+        for attempt in 0..2 {
+            match installer.http.download(&DownloadRequest::new(&url, &path), &mut |_| {}) {
+                Ok(_) => match verify_sidecar(installer.http, &url, &path) {
+                    Ok(()) => {
+                        progress(event(
+                            "installer",
+                            1,
+                            1,
+                            fs::metadata(&path).map(|meta| meta.len()).unwrap_or(0),
+                        ));
+                        return Ok(path);
+                    }
+                    Err(ForgeError::Hash { .. }) if attempt == 0 => {
+                        let _ = fs::remove_file(&path);
+                    }
+                    Err(error) => return Err(error),
+                },
+                Err(SourceError::Status { status: 404, .. }) => {
+                    missing = Some(url);
+                    break;
+                }
+                Err(error) => return Err(error.into()),
             }
-            Err(SourceError::Status { status: 404, .. }) => missing = Some(url),
-            Err(error) => return Err(error.into()),
         }
     }
     let url = missing.unwrap_or_else(|| installer_url(kind, game, version));
@@ -681,31 +695,68 @@ fn manifest_main_class(jar: &Path) -> Result<String, ForgeError> {
 }
 
 fn run_java(java: &Path, classpath: &[PathBuf], main: &str, args: &[String], cwd: &Path) -> Result<(), ForgeError> {
+    /// A processor that never exits (broken patch, deadlock in the patcher)
+    /// used to hang the install forever with no progress and no way to cancel.
+    const TIMEOUT: Duration = Duration::from_secs(30 * 60);
     let joined = std::env::join_paths(classpath)
         .map_err(|error| ForgeError::Inconsistent(format!("classpath is not usable: {error}")))?;
-    let output = Command::new(java)
+    // Output goes to a file: the tail is still readable after the process is
+    // killed for a timeout or a cancel, and a chatty processor cannot fill a
+    // pipe nobody drains.
+    let log_path = cwd.join("processor.log");
+    let log = File::create(&log_path).map_err(|source| io(&log_path, source))?;
+    let errors = log.try_clone().map_err(|source| io(&log_path, source))?;
+    let mut child = Command::new(java)
         .arg("-cp")
         .arg(joined)
         .arg(main)
         .args(args)
         .current_dir(cwd)
         .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .output()
+        .stdout(Stdio::from(log))
+        .stderr(Stdio::from(errors))
+        .spawn()
         .map_err(|source| io(java, source))?;
-    if output.status.success() {
+    let started = Instant::now();
+    let status = loop {
+        if let Some(status) = child.try_wait().map_err(|source| io(java, source))? {
+            break status;
+        }
+        let reason = if tntl_source::cancel::cancelled() {
+            Some("cancelled".to_string())
+        } else if started.elapsed() > TIMEOUT {
+            Some(format!("timed out after {} minutes", TIMEOUT.as_secs() / 60))
+        } else {
+            None
+        };
+        if let Some(reason) = reason {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(ForgeError::Processor {
+                processor: main.to_string(),
+                status: reason,
+                output: tail_of(&log_path),
+            });
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    };
+    if status.success() {
         return Ok(());
     }
-    let mut text = String::from_utf8_lossy(&output.stdout).into_owned();
-    text.push_str(&String::from_utf8_lossy(&output.stderr));
-    let tail: Vec<&str> = text.lines().rev().take(20).collect();
-    let log = tail.into_iter().rev().collect::<Vec<_>>().join("\n");
     Err(ForgeError::Processor {
         processor: main.to_string(),
-        status: output.status.to_string(),
-        output: log,
+        status: status.to_string(),
+        output: tail_of(&log_path),
     })
+}
+
+/// Last lines a processor wrote, for the error message.
+fn tail_of(path: &Path) -> String {
+    let text = std::fs::read(path)
+        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+        .unwrap_or_default();
+    let tail: Vec<&str> = text.lines().rev().take(20).collect();
+    tail.into_iter().rev().collect::<Vec<_>>().join("\n")
 }
 
 /// Replace `{VARIABLE}` and `[maven:coordinate]` placeholders in one argument.
