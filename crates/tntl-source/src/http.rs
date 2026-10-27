@@ -406,12 +406,19 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         let request = DownloadRequest::new("http://127.0.0.1:9/nothing", dir.join("x"));
-        let _first = crate::cancel::begin();
+        let first = crate::cancel::begin();
         crate::cancel::request();
         let error = Http::new().unwrap().download(&request, &mut |_| {}).unwrap_err();
         assert!(matches!(error, SourceError::Cancelled));
-        let _second = crate::cancel::begin();
+        // A second job starting while the first is still live must not clear
+        // the cancel: the first one would keep downloading.
+        let second = crate::cancel::begin();
+        assert!(crate::cancel::is_cancelled());
+        drop(first);
+        drop(second);
+        // With no operation left the flag is gone, so the next one starts clean.
         assert!(!crate::cancel::is_cancelled());
+        let _second = crate::cancel::begin();
 
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
@@ -441,7 +448,6 @@ mod tests {
 
         // A cancel left over from a finished install must not turn a later
         // search or skin download into "cancelled".
-        drop(_first);
         drop(_second);
         drop(_third);
         drop(_fourth);
