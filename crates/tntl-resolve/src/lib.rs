@@ -660,10 +660,13 @@ pub fn plan(input: &ResolveInput) -> Result<LaunchPlan, ResolveError> {
     game_args.extend(input.options.extra_game_args.iter().cloned());
 
     let mut jvm_args = Vec::new();
+    // A hand-edited or imported instance can carry 0 or a min above max; the
+    // JVM refuses both with a message users read as a launcher bug.
+    let max_memory = input.options.max_memory_mb.clamp(256, 65536);
     if let Some(min) = input.options.min_memory_mb {
-        jvm_args.push(format!("-Xms{min}M"));
+        jvm_args.push(format!("-Xms{}M", min.min(max_memory)));
     }
-    jvm_args.push(format!("-Xmx{}M", input.options.max_memory_mb));
+    jvm_args.push(format!("-Xmx{max_memory}M"));
     if let Some(argument) = logging_arg {
         let (template, path) = argument;
         jvm_args.push(expand_placeholders(&template, &|key| {
@@ -871,6 +874,23 @@ mod tests {
 
         let plain = super::plan(&input(OsName::Linux)).unwrap();
         assert!(!plain.game_args.iter().any(|arg| arg == "--width"));
+    }
+
+    #[test]
+    fn impossible_memory_settings_still_produce_a_usable_jvm_line() {
+        // A hand-edited or imported instance can say 0 MB, or a minimum above
+        // the maximum; the JVM then refuses to start with a message that
+        // reads like a launcher bug.
+        let mut plan_input = input(OsName::Linux);
+        plan_input.options.max_memory_mb = 0;
+        plan_input.options.min_memory_mb = Some(8192);
+        let plan = super::plan(&plan_input).unwrap();
+        let heap: Vec<&String> = plan
+            .jvm_args
+            .iter()
+            .filter(|arg| arg.starts_with("-Xms") || arg.starts_with("-Xmx"))
+            .collect();
+        assert_eq!(heap, ["-Xms256M", "-Xmx256M"]);
     }
 
     #[test]
