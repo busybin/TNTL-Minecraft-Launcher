@@ -225,8 +225,14 @@ fn copy_dir(source: &Path, target: &Path) -> Result<(), DatapackError> {
     fs::create_dir_all(target).map_err(|error| io_error(target, error))?;
     for entry in fs::read_dir(source).map_err(|error| io_error(source, error))?.flatten() {
         let path = entry.path();
+        let meta = fs::symlink_metadata(&path).map_err(|error| io_error(&path, error))?;
+        // Following links would copy files from outside the pack, and a link
+        // that points at its own parent recursed until the stack ran out.
+        if meta.file_type().is_symlink() {
+            continue;
+        }
         let destination = target.join(entry.file_name());
-        if path.is_dir() {
+        if meta.is_dir() {
             copy_dir(&path, &destination)?;
         } else {
             fs::copy(&path, &destination).map_err(|error| io_error(&path, error))?;
@@ -318,5 +324,26 @@ mod tests {
         let game_dir = world("traversal");
         assert!(list(&game_dir, "../demo").is_err());
         assert!(delete(&game_dir, "demo", "../pack.zip").is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn folder_packs_do_not_follow_symlinks() {
+        // A link inside the pack pointed at its own parent: copying it
+        // recursed until the stack ran out, and links to the home directory
+        // copied files the pack never contained.
+        let game_dir = world("symlinks");
+        let folder = game_dir.join("Pack");
+        fs::create_dir_all(folder.join("data")).unwrap();
+        fs::write(folder.join("data/a.txt"), b"a").unwrap();
+        fs::write(game_dir.join("secret.txt"), b"secret").unwrap();
+        std::os::unix::fs::symlink(&game_dir, folder.join("escape")).unwrap();
+        std::os::unix::fs::symlink(&folder, folder.join("data/loop")).unwrap();
+        let added = add(&game_dir, "demo", &folder).unwrap();
+        assert!(added.folder);
+        let stored = game_dir.join("saves/demo/datapacks/Pack");
+        assert!(stored.join("data/a.txt").is_file());
+        assert!(!stored.join("escape/secret.txt").exists());
+        assert!(!stored.join("data/loop").exists());
     }
 }

@@ -190,24 +190,29 @@ pub fn scan_for(dir: &Path, loader: Option<ModLoader>, game_version: &str) -> io
     let mut counts = std::collections::BTreeMap::new();
     for (info, ..) in &mods {
         if info.enabled {
-            *counts.entry(info.id.clone()).or_insert(0usize) += 1;
+            *counts.entry(info.id.to_ascii_lowercase()).or_insert(0usize) += 1;
         }
     }
     for (info, ..) in &mut mods {
-        info.duplicate = info.enabled && counts.get(&info.id).copied().unwrap_or(0) > 1;
+        info.duplicate = info.enabled && counts.get(&info.id.to_ascii_lowercase()).copied().unwrap_or(0) > 1;
     }
+    // Forge mod ids are not case-sensitive: a jar may declare `Mekanism` while
+    // a dependent asks for `mekanism`. Comparing the raw strings reported the
+    // dependency as missing and offered a second copy of the same jar.
     // Disabled jars count as installed: proposing to download a second copy of
     // a switched-off library would put two jars with the same mod id in `mods/`,
     // which the loader refuses to start with.
     let installed: Vec<String> = mods
         .iter()
         .flat_map(|(info, ..)| std::iter::once(info.id.clone()).chain(info.provides.iter().cloned()))
+        .map(|id| id.to_ascii_lowercase())
         .collect();
     // Ids the loader will actually see at start-up.
     let switched_on: Vec<String> = mods
         .iter()
         .filter(|(info, ..)| info.enabled)
         .flat_map(|(info, ..)| std::iter::once(info.id.clone()).chain(info.provides.iter().cloned()))
+        .map(|id| id.to_ascii_lowercase())
         .collect();
     let fabric_api = installed.iter().any(|id| id == "fabric-api");
     for (info, forge_depends, fabric_depends, fabric_ranges, _) in &mut mods {
@@ -230,7 +235,7 @@ pub fn scan_for(dir: &Path, loader: Option<ModLoader>, game_version: &str) -> io
         info.missing_dependencies = info
             .dependency
             .iter()
-            .filter(|dependency| !installed.iter().any(|id| id == *dependency))
+            .filter(|dependency| !installed.iter().any(|id| id == &dependency.to_ascii_lowercase()))
             .filter(|dependency| !(fabric_api && dependency.starts_with("fabric-")))
             .cloned()
             .collect();
@@ -239,8 +244,8 @@ pub fn scan_for(dir: &Path, loader: Option<ModLoader>, game_version: &str) -> io
         info.disabled_dependencies = if info.enabled {
             info.dependency
                 .iter()
-                .filter(|dependency| installed.iter().any(|id| id == *dependency))
-                .filter(|dependency| !switched_on.iter().any(|id| id == *dependency))
+                .filter(|dependency| installed.iter().any(|id| id == &dependency.to_ascii_lowercase()))
+                .filter(|dependency| !switched_on.iter().any(|id| id == &dependency.to_ascii_lowercase()))
                 .cloned()
                 .collect()
         } else {
@@ -960,6 +965,38 @@ version="${file.jarVersion}"
         assert_eq!(example.missing_dependencies, vec!["absent"]);
         let lib = mods.iter().find(|entry| entry.id == "lib").unwrap();
         assert!(lib.missing_dependencies.is_empty());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn dependency_ids_are_compared_without_case() {
+        // Forge ids keep the case the author chose (`Mekanism`), while a
+        // dependent may ask for `mekanism`. A case-sensitive comparison called
+        // the dependency missing and offered a second copy of the same jar.
+        let dir = temp_dir("deps-case");
+        write_zip(
+            &dir.join("mods/Mekanism.jar"),
+            &[("META-INF/mods.toml", "[[mods]]\nmodId=\"Mekanism\"\nversion=\"10.4\"\n")],
+        );
+        write_zip(
+            &dir.join("mods/addon.jar"),
+            &[(
+                "META-INF/mods.toml",
+                "[[mods]]\nmodId=\"addon\"\nversion=\"1\"\n\n[[dependencies.addon]]\nmodId=\"mekanism\"\nmandatory=true\nversionRange=\"[10,)\"\n",
+            )],
+        );
+        let mods = scan(&dir.join("mods")).unwrap();
+        let addon = mods.iter().find(|entry| entry.id == "addon").unwrap();
+        assert!(
+            addon.missing_dependencies.is_empty(),
+            "{:?}",
+            addon.missing_dependencies
+        );
+        assert!(
+            addon.disabled_dependencies.is_empty(),
+            "{:?}",
+            addon.disabled_dependencies
+        );
         fs::remove_dir_all(dir).unwrap();
     }
 
