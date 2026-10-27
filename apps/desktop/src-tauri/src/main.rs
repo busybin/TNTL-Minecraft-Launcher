@@ -1146,12 +1146,6 @@ fn running_instance(state: State<'_, AppState>) -> Option<String> {
 }
 
 #[tauri::command]
-fn read_log(path: String) -> Result<String, String> {
-    let path = PathBuf::from(path);
-    Ok(tntl_launch::read_tail(&path, 128 * 1024))
-}
-
-#[tauri::command]
 fn read_instance_log(state: State<'_, AppState>, name: String) -> Result<String, String> {
     let launcher = state_launcher(&state);
     let dir = launcher.instance_dir(&name).map_err(message)?;
@@ -2222,7 +2216,6 @@ fn main() {
             launch_instance,
             stop_game,
             running_instance,
-            read_log,
             read_instance_log,
             list_accounts,
             add_offline_account,
