@@ -166,6 +166,10 @@ pub struct LauncherSettings {
     pub proxy_mode: String,
     /// Proxy URL for the `http` and `socks5` modes.
     pub proxy_url: Option<String>,
+    /// Optional proxy account for an authenticated HTTP or SOCKS5 proxy.
+    pub proxy_username: Option<String>,
+    #[serde(default)]
+    pub proxy_password: Option<String>,
     /// Cleared after the first-run guide has been shown.
     pub onboarded: bool,
     /// Public Microsoft Entra client id with the device code flow enabled.
@@ -188,6 +192,8 @@ impl Default for LauncherSettings {
             background: None,
             proxy_mode: "system".to_string(),
             proxy_url: None,
+            proxy_username: None,
+            proxy_password: None,
             onboarded: false,
             msa_client_id: None,
             curseforge_api_key: None,
@@ -718,9 +724,11 @@ impl Launcher {
     /// Push the saved proxy settings into the shared HTTP stack.
     pub fn apply_network(&self) {
         let settings = self.settings();
-        tntl_source::set_network_config(tntl_source::NetworkConfig::from_parts(
+        tntl_source::set_network_config(tntl_source::NetworkConfig::from_parts_auth(
             &settings.proxy_mode,
             settings.proxy_url.as_deref(),
+            settings.proxy_username.as_deref(),
+            settings.proxy_password.as_deref(),
         ));
     }
 
@@ -728,13 +736,18 @@ impl Launcher {
         RootLayout::new(&self.root)
     }
 
-    /// Microsoft client id from settings, falling back to the environment.
+    /// Microsoft client id from settings, falling back to the environment and
+    /// then to the launcher's own app registration.
     pub fn msa_client_id(&self) -> Option<String> {
-        self.settings()
-            .msa_client_id
-            .or_else(|| std::env::var("TNTL_MSA_CLIENT_ID").ok())
-            .map(|id| id.trim().to_string())
-            .filter(|id| !id.is_empty())
+        [
+            self.settings().msa_client_id,
+            std::env::var("TNTL_MSA_CLIENT_ID").ok(),
+            Some(tntl_auth::DEFAULT_CLIENT_ID.to_string()),
+        ]
+        .into_iter()
+        .flatten()
+        .map(|id| id.trim().to_string())
+        .find(|id| !id.is_empty())
     }
 
     pub fn accounts(&self) -> Result<AccountsResponse> {
@@ -784,11 +797,16 @@ impl Launcher {
         Ok(self.account_view(account, current.as_deref()))
     }
 
-    /// Add an offline account and make it the active one.
+    /// Add an offline account and make it the active one. A fresh account wears
+    /// a random built-in skin so its avatar and in-game player are not blank.
     pub fn add_offline_account(&self, name: &str) -> Result<AccountView> {
         let mut store = AccountStore::load(&self.root)?;
         let id = store.upsert(StoredAccount::offline(name)?)?;
         store.set_current(&id)?;
+        if let Err(error) = self.set_default_skin(&id, tntl_auth::random_skin_key()) {
+            // A skin that cannot be written must not cost the account itself.
+            eprintln!("cannot give the new offline account a skin: {error}");
+        }
         self.view_of(&id)
     }
 
@@ -6236,6 +6254,17 @@ impl LauncherSettings {
             .map(str::trim)
             .filter(|url| !url.is_empty())
             .map(str::to_string);
+        self.proxy_username = self
+            .proxy_username
+            .as_deref()
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .map(str::to_string);
+        // Passwords keep their spaces; only a missing account drops them.
+        self.proxy_password = self
+            .proxy_password
+            .filter(|_| self.proxy_username.is_some())
+            .filter(|password| !password.is_empty());
         self.msa_client_id = self
             .msa_client_id
             .as_deref()
@@ -6421,6 +6450,25 @@ mod tests {
     }
 
     #[test]
+    fn new_offline_accounts_wear_a_built_in_skin() {
+        let root = std::env::temp_dir().join(format!("tntl-offline-skin-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let launcher = Launcher::from_root(Some(root.clone()));
+
+        let account = launcher.add_offline_account("Skinny").unwrap();
+        assert!(account.has_skin);
+        assert!(account.apply_skin);
+        let bytes = launcher.account_skin(&account.id).unwrap().expect("skin file");
+        assert!(
+            tntl_auth::DEFAULT_SKINS
+                .iter()
+                .any(|key| tntl_auth::default_skin_image(key) == Some(bytes.as_slice())),
+            "the skin is not one of the built-ins"
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn renaming_an_offline_account_moves_its_uuid_and_skin() {
         let root = std::env::temp_dir().join(format!("tntl-rename-account-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
@@ -6582,6 +6630,26 @@ mod tests {
         .normalized();
         assert_eq!(settings.proxy_mode, "system");
         assert!(settings.proxy_url.is_none());
+
+        let settings = LauncherSettings {
+            proxy_mode: "http".to_string(),
+            proxy_url: Some("127.0.0.1:8080".to_string()),
+            proxy_username: Some("  user  ".to_string()),
+            proxy_password: Some(" p w ".to_string()),
+            ..LauncherSettings::default()
+        }
+        .normalized();
+        assert_eq!(settings.proxy_username.as_deref(), Some("user"));
+        assert_eq!(settings.proxy_password.as_deref(), Some(" p w "));
+
+        // A password without a user name is dropped with it.
+        let settings = LauncherSettings {
+            proxy_password: Some("secret".to_string()),
+            ..LauncherSettings::default()
+        }
+        .normalized();
+        assert!(settings.proxy_username.is_none());
+        assert!(settings.proxy_password.is_none());
     }
 
     #[test]
@@ -6593,6 +6661,8 @@ mod tests {
             .save_settings(&LauncherSettings {
                 proxy_mode: "http".to_string(),
                 proxy_url: Some("127.0.0.1:8080".to_string()),
+                proxy_username: Some("user".to_string()),
+                proxy_password: Some("secret".to_string()),
                 ..LauncherSettings::default()
             })
             .unwrap();
@@ -6600,6 +6670,8 @@ mod tests {
         let config = tntl_source::network_config();
         assert_eq!(config.mode, tntl_source::ProxyMode::Http);
         assert_eq!(config.url.as_deref(), Some("http://127.0.0.1:8080"));
+        assert_eq!(config.username.as_deref(), Some("user"));
+        assert_eq!(config.password.as_deref(), Some("secret"));
         let loaded = launcher.settings();
         assert_eq!(loaded.proxy_url.as_deref(), Some("127.0.0.1:8080"));
         tntl_source::set_network_config(tntl_source::NetworkConfig::default());

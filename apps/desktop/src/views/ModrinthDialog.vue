@@ -22,6 +22,8 @@ const emit = defineEmits<{ close: []; installed: [] }>();
 
 const KIND_KEYS: ProjectKind[] = ["mod", "resourcepack", "shader"];
 const SOURCE_KEYS: ContentSource[] = ["modrinth", "curseforge"];
+/** Where a CurseForge API key is issued. */
+const CURSEFORGE_KEYS = "https://console.curseforge.com/?#/api-keys";
 
 const query = ref("");
 const hits = ref<ModSearchHit[]>([]);
@@ -141,6 +143,12 @@ function pickSource(next: ContentSource) {
   hits.value = [];
   total.value = 0;
   error.value = null;
+  // Without a key the backend can only fail; the panel below explains how to
+  // get one instead of showing a network error.
+  if (next === "curseforge" && !hasCurseforgeKey.value) {
+    status.value = null;
+    return;
+  }
   void search(false);
 }
 
@@ -313,7 +321,7 @@ function formatDownloads(value: number): string {
           v-for="entry in SOURCE_KEYS"
           :key="entry"
           :class="{ active: source === entry }"
-          :disabled="searching || installing !== null || (entry === 'curseforge' && !hasCurseforgeKey)"
+          :disabled="searching || installing !== null"
           :title="entry === 'curseforge' && !hasCurseforgeKey ? t('modrinth.needKey') : ''"
           @click="pickSource(entry)"
         >
@@ -323,6 +331,9 @@ function formatDownloads(value: number): string {
 
       <p v-if="source === 'curseforge' && !hasCurseforgeKey" class="empty">
         {{ t("modrinth.needKey") }}
+        <button class="ghost small" type="button" @click="api.openUrl(CURSEFORGE_KEYS)">
+          <Icon name="external" :size="13" /> {{ t("settings.curseforgeGuide") }}
+        </button>
       </p>
 
       <div class="kinds">

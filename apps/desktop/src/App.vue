@@ -91,6 +91,8 @@ const settings = ref<LauncherSettings>({
   background: null,
   proxy_mode: "system",
   proxy_url: null,
+  proxy_username: null,
+  proxy_password: null,
   onboarded: true,
   msa_client_id: null,
   curseforge_api_key: null,
@@ -173,6 +175,10 @@ async function launch(name: string) {
   consoleInstance.value = name;
   try {
     await api.launchInstance(name);
+    // A launch bumps the play count and last-played date shown on the cards.
+    // Refresh before claiming the running slot: `refresh` re-reads that slot
+    // from the backend and must not clear it.
+    await refresh();
     running.value = name;
     consoleOpen.value = true;
     if (settings.value.hide_on_launch) {
@@ -614,6 +620,7 @@ onUnmounted(() => {
         :reload="reloadTick"
         @close="closeDetail"
         @saved="onSaved"
+        @changed="refresh"
         @duplicated="onDuplicated"
         @launch="launch"
         @stop="stop"

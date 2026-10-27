@@ -147,6 +147,21 @@ const rest = computed(() => visible.value.filter((instance) => instance !== feat
     </div>
 
     <template v-else>
+      <div class="page-actions">
+        <button class="primary small" @click="$emit('new')">
+          <Icon name="plus" :size="14" /> {{ t("instances.newInstance") }}
+        </button>
+        <button class="ghost small" @click="$emit('modpack')">
+          <Icon name="package" :size="14" /> {{ t("instances.modpack") }}
+        </button>
+        <button class="ghost small" @click="$emit('importMc')">
+          <Icon name="folder" :size="13" /> {{ t("instances.import") }}
+        </button>
+        <button class="ghost small" @click="$emit('importArchive')">
+          <Icon name="package" :size="13" /> {{ t("instances.importArchive") }}
+        </button>
+      </div>
+
       <div class="library-bar">
         <label class="search">
           <Icon name="search" :size="15" />
@@ -165,12 +180,6 @@ const rest = computed(() => visible.value.filter((instance) => instance !== feat
             {{ group }}
           </button>
         </div>
-        <button class="ghost small" @click="$emit('importMc')">
-          <Icon name="folder" :size="13" /> {{ t("instances.import") }}
-        </button>
-        <button class="ghost small" @click="$emit('importArchive')">
-          <Icon name="package" :size="13" /> {{ t("instances.importArchive") }}
-        </button>
       </div>
 
       <p v-if="!visible.length" class="empty-filter">{{ t("instances.noMatches") }}</p>
@@ -216,12 +225,6 @@ const rest = computed(() => visible.value.filter((instance) => instance !== feat
             <button class="ghost" @click="$emit('log', featured.name)">
               <Icon name="terminal" :size="15" />{{ t("instances.logs") }}
             </button>
-            <button class="ghost" @click="$emit('new')">
-              <Icon name="plus" :size="15" />{{ t("instances.newInstance") }}
-            </button>
-            <button class="ghost" @click="$emit('modpack')">
-              <Icon name="package" :size="15" />{{ t("instances.modpack") }}
-            </button>
             <button class="icon" :title="t('instances.openTitle')" @click="$emit('open', featured.name)">
               <Icon name="edit" />
             </button>
@@ -241,7 +244,6 @@ const rest = computed(() => visible.value.filter((instance) => instance !== feat
         <header class="section-head">
           <h3>{{ t("instances.all") }}</h3>
           <span class="count">{{ visible.length }}</span>
-          <button class="ghost small" @click="$emit('new')"><Icon name="plus" :size="14" />{{ t("instances.new") }}</button>
         </header>
 
         <div class="grid">
@@ -327,6 +329,21 @@ const rest = computed(() => visible.value.filter((instance) => instance !== feat
   align-items: center;
   gap: 10px;
   flex-wrap: wrap;
+}
+
+/* Creation lives above the library, not inside whichever instance happens to
+   be featured. */
+.page-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.page-actions .small {
+  font-size: 12px;
+  padding: 7px 12px;
 }
 
 .library-bar .search {

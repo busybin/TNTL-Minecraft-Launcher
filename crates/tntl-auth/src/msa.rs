@@ -23,6 +23,14 @@ const MC_ACTIVE_CAPE_URL: &str = "https://api.minecraftservices.com/minecraft/pr
 
 const SCOPE: &str = "XboxLive.signin offline_access";
 
+/// Public client id of the launcher's own Entra app registration.
+///
+/// A public client id is not a credential: the device code flow issues a token
+/// for the account that typed the code, so shipping one only means every user
+/// signs in with their own account. Kept empty until such an app exists; a
+/// client id from Settings or `TNTL_MSA_CLIENT_ID` wins over this one.
+pub const DEFAULT_CLIENT_ID: &str = "";
+
 /// One device code the user has to type on the Microsoft page.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct DeviceCode {

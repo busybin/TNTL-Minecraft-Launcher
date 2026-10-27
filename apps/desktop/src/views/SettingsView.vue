@@ -28,6 +28,14 @@ const emit = defineEmits<{ refresh: []; settings: [LauncherSettings] }>();
 
 const local = ref<LauncherSettings>({ ...props.settings });
 const THEMES = ["dark", "light", "system"] as const;
+
+/** Official pages that hand out what the Microsoft and CurseForge cards need. */
+const CLIENT_ID_GUIDE = "https://learn.microsoft.com/en-us/entra/identity-platform/quickstart-register-app";
+const CURSEFORGE_KEYS = "https://console.curseforge.com/?#/api-keys";
+
+function openGuide(url: string) {
+  void api.openUrl(url);
+}
 const savingSettings = ref(false);
 const settingsStatus = ref<string | null>(null);
 let settingsRequest = 0;
@@ -414,6 +422,12 @@ async function copyRoot() {
       </div>
 
       <div class="setting-actions">
+        <button class="ghost small" type="button" @click="openGuide(CLIENT_ID_GUIDE)">
+          <Icon name="external" :size="13" /> {{ t("settings.clientIdGuide") }}
+        </button>
+      </div>
+
+      <div class="setting-actions">
         <button class="primary small" :disabled="savingSettings" @click="saveSettings">
           {{ savingSettings ? t("editor.working") : t("settings.save") }}
         </button>
@@ -443,6 +457,12 @@ async function copyRoot() {
           autocomplete="off"
           :placeholder="t('settings.curseforgePlaceholder')"
         />
+      </div>
+
+      <div class="setting-actions">
+        <button class="ghost small" type="button" @click="openGuide(CURSEFORGE_KEYS)">
+          <Icon name="external" :size="13" /> {{ t("settings.curseforgeGuide") }}
+        </button>
       </div>
 
       <div class="setting-actions">
@@ -485,6 +505,22 @@ async function copyRoot() {
           type="text"
           :placeholder="local.proxy_mode === 'socks5' ? 'socks5://127.0.0.1:1080' : 'http://127.0.0.1:8080'"
         />
+      </div>
+
+      <div v-if="local.proxy_mode === 'http' || local.proxy_mode === 'socks5'" class="setting-row">
+        <div class="setting-label">
+          <strong>{{ t("settings.proxyUsername") }}</strong>
+          <small>{{ t("settings.proxyUsernameHint") }}</small>
+        </div>
+        <input v-model="local.proxy_username" type="text" spellcheck="false" autocomplete="off" />
+      </div>
+
+      <div v-if="local.proxy_mode === 'http' || local.proxy_mode === 'socks5'" class="setting-row">
+        <div class="setting-label">
+          <strong>{{ t("settings.proxyPassword") }}</strong>
+          <small>{{ t("settings.proxyPasswordHint") }}</small>
+        </div>
+        <input v-model="local.proxy_password" type="password" spellcheck="false" autocomplete="new-password" />
       </div>
 
       <div class="setting-actions">

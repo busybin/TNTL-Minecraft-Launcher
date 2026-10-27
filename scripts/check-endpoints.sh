@@ -7,7 +7,7 @@ cd "$(dirname "$0")/.."
 
 allowed=(
     mojang.com minecraft.net minecraftservices.com
-    microsoftonline.com live.com xboxlive.com
+    microsoftonline.com live.com xboxlive.com learn.microsoft.com
     fabricmc.net legacyfabric.net quiltmc.org
     minecraftforge.net neoforged.net spongepowered.org
     modrinth.com modpacks.ch forgecdn.net curseforge.com

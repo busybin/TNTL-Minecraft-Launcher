@@ -58,6 +58,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   close: [];
   saved: [name: string];
+  changed: [];
   duplicated: [name: string];
   launch: [name: string];
   stop: [];
@@ -495,6 +496,9 @@ async function chooseIcon() {
     const icon = await api.setInstanceIcon(config.value?.name ?? props.name, path);
     if (config.value) config.value.icon = icon;
     await loadIcon();
+    // The library caches icons per name; without this the list keeps showing
+    // the old cover until the launcher restarts.
+    emit("changed");
   } catch (cause) {
     error.value = String(cause);
   }
@@ -505,6 +509,7 @@ async function clearIcon() {
     await api.clearInstanceIcon(config.value?.name ?? props.name);
     if (config.value) config.value.icon = null;
     revokeIcon();
+    emit("changed");
   } catch (cause) {
     error.value = String(cause);
   }

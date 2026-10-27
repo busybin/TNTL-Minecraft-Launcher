@@ -47,15 +47,27 @@ pub struct NetworkConfig {
     pub mode: ProxyMode,
     /// Proxy URL; ignored unless the mode is `http` or `socks5`.
     pub url: Option<String>,
+    /// Optional proxy account. Credentials live beside the URL instead of
+    /// inside it so error messages can print the URL safely.
+    pub username: Option<String>,
+    pub password: Option<String>,
 }
 
 impl NetworkConfig {
     pub fn from_parts(mode: &str, url: Option<&str>) -> Self {
+        Self::from_parts_auth(mode, url, None, None)
+    }
+
+    pub fn from_parts_auth(mode: &str, url: Option<&str>, username: Option<&str>, password: Option<&str>) -> Self {
         let mode = ProxyMode::from_key(mode).unwrap_or_default();
         let url = url.map(str::trim).filter(|url| !url.is_empty());
+        let username = username.map(str::trim).filter(|name| !name.is_empty());
         Self {
             mode,
             url: url.map(|url| with_scheme(mode, url)),
+            // A password without a name cannot be sent by any of the schemes.
+            username: username.map(str::to_string),
+            password: username.and_then(|_| password.map(str::to_string).filter(|value| !value.is_empty())),
         }
     }
 }
@@ -97,10 +109,15 @@ pub fn apply_proxy(builder: reqwest::blocking::ClientBuilder) -> Result<reqwest:
             let Some(url) = config.url.as_deref() else {
                 return Ok(builder);
             };
-            let proxy = reqwest::Proxy::all(url).map_err(|error| SourceError::Proxy {
+            let mut proxy = reqwest::Proxy::all(url).map_err(|error| SourceError::Proxy {
                 url: url.to_string(),
                 message: error.to_string(),
             })?;
+            // `basic_auth` writes the account into the proxy URL, which is
+            // what both the HTTP tunnel and the SOCKS5 handshake read.
+            if let Some(username) = config.username.as_deref() {
+                proxy = proxy.basic_auth(username, config.password.as_deref().unwrap_or_default());
+            }
             Ok(builder.proxy(proxy))
         }
     }
@@ -125,5 +142,31 @@ mod tests {
         assert_eq!(config.url.as_deref(), Some("http://proxy.example:8080"));
         let config = NetworkConfig::from_parts("none", Some("  "));
         assert!(config.url.is_none());
+    }
+
+    #[test]
+    fn keeps_credentials_out_of_the_url() {
+        let config = NetworkConfig::from_parts_auth("socks5", Some("127.0.0.1:1080"), Some("  user  "), Some("secret"));
+        assert_eq!(config.url.as_deref(), Some("socks5://127.0.0.1:1080"));
+        assert_eq!(config.username.as_deref(), Some("user"));
+        assert_eq!(config.password.as_deref(), Some("secret"));
+
+        // A password without a user name is never sent.
+        let config = NetworkConfig::from_parts_auth("http", Some("127.0.0.1:8080"), Some(" "), Some("secret"));
+        assert!(config.username.is_none());
+        assert!(config.password.is_none());
+    }
+
+    #[test]
+    fn builds_a_client_with_proxy_credentials() {
+        set_network_config(NetworkConfig::from_parts_auth(
+            "http",
+            Some("127.0.0.1:8080"),
+            Some("user"),
+            Some("pa:ss@word"),
+        ));
+        let client = crate::Http::new();
+        set_network_config(NetworkConfig::default());
+        assert!(client.is_ok(), "{:?}", client.err());
     }
 }

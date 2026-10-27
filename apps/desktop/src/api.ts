@@ -523,6 +523,9 @@ export interface LauncherSettings {
   proxy_mode: string;
   /** Proxy URL for the `http` and `socks5` modes. */
   proxy_url: string | null;
+  /** Optional account for an authenticated proxy. */
+  proxy_username: string | null;
+  proxy_password: string | null;
   onboarded: boolean;
   /** Public Entra client id for Microsoft device-code sign-in. */
   msa_client_id: string | null;

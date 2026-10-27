@@ -34,6 +34,7 @@ host means adding a row here and a suffix in `scripts/check-endpoints.sh`.
 |---|---|
 | `login.microsoftonline.com` | OAuth |
 | `login.live.com` | OAuth (legacy flow) |
+| `learn.microsoft.com` | Entra app registration guide, opened in the browser from Settings |
 | `user.auth.xboxlive.com` | Xbox user token |
 | `xsts.auth.xboxlive.com` | XSTS token |
 
