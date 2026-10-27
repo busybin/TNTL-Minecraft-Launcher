@@ -4,7 +4,7 @@
 
 Use GitHub's private advisory form:
 
-<https://github.com/busybin/TNTL-Minecraft-Launcher/security/advisories/new>
+<https://github.com/busybin/tntl/security/advisories/new>
 
 Please do not open a public issue for an unfixed vulnerability. Include the
 build number from `tntl --version`, the platform, and the steps to reproduce.
