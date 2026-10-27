@@ -61,6 +61,30 @@ fn process_alive(pid: u32) -> bool {
     }
 }
 
+/// Start time the OS reports for `pid`. Comparing it with the value stored
+/// next to the pid tells a recycled pid apart from the game that wrote the
+/// marker: after a reboot a stale marker can otherwise match an unrelated
+/// process and the instance looks like it is still running forever.
+fn process_start_time(pid: u32) -> Option<u64> {
+    #[cfg(target_os = "linux")]
+    {
+        // Field 22 of /proc/<pid>/stat: start time in clock ticks since boot.
+        // The command name is in parentheses and may contain spaces, so the
+        // fields are counted from the last ')'.
+        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+        let rest = stat.rsplit_once(')')?.1;
+        rest.split_whitespace().nth(19)?.parse().ok()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        use sysinfo::{Pid, ProcessesToUpdate, System};
+        let pid = Pid::from_u32(pid);
+        let mut system = System::new();
+        system.refresh_processes(ProcessesToUpdate::Some(&[pid]), true);
+        system.process(pid).map(|process| process.start_time())
+    }
+}
+
 /// A launcher data directory: `instances/`, `versions/`, `libraries/`, `assets/`.
 #[derive(Clone)]
 pub struct Launcher {
@@ -1805,7 +1829,7 @@ impl Launcher {
         self.root.join("instances")
     }
     pub fn instance_dir(&self, name: &str) -> Result<PathBuf> {
-        validate_name(name)?;
+        valid_component(name)?;
         Ok(self.instances_dir().join(name))
     }
 
@@ -1855,7 +1879,11 @@ impl Launcher {
     /// instance is in use; the in-memory flag only covers one process.
     pub fn mark_running(&self, name: &str, pid: u32) -> Result<()> {
         let dir = self.instance_dir(name)?;
-        tntl_store::atomic_write_json(&dir.join(RUNNING_FILE), &serde_json::json!({ "pid": pid }))?;
+        let mut marker = serde_json::json!({ "pid": pid });
+        if let Some(started) = process_start_time(pid) {
+            marker["start_time"] = serde_json::json!(started);
+        }
+        tntl_store::atomic_write_json(&dir.join(RUNNING_FILE), &marker)?;
         Ok(())
     }
 
@@ -1871,14 +1899,23 @@ impl Launcher {
         let dir = self.instance_dir(name).ok()?;
         let path = dir.join(RUNNING_FILE);
         let bytes = fs::read(&path).ok()?;
-        let pid = serde_json::from_slice::<serde_json::Value>(&bytes)
-            .ok()
-            .and_then(|value| value.get("pid").and_then(serde_json::Value::as_u64))
+        let value = serde_json::from_slice::<serde_json::Value>(&bytes).ok()?;
+        let pid = value
+            .get("pid")
+            .and_then(serde_json::Value::as_u64)
             .and_then(|pid| u32::try_from(pid).ok())?;
-        if process_alive(pid) {
+        let started = value.get("start_time").and_then(serde_json::Value::as_u64);
+        let same_process = match (started, process_start_time(pid)) {
+            (Some(expected), Some(actual)) => expected == actual,
+            // Older markers carry no start time, and an unreadable one must
+            // not make a running game look dead.
+            _ => true,
+        };
+        if process_alive(pid) && same_process {
             return Some(pid);
         }
-        // The game (or the launcher) died without cleaning up.
+        // The game (or the launcher) died without cleaning up, or the pid now
+        // belongs to another process.
         let _ = fs::remove_file(&path);
         None
     }
@@ -6016,7 +6053,10 @@ fn validate_version_id(id: &str) -> Result<()> {
     Ok(())
 }
 
-pub fn validate_name(name: &str) -> Result<()> {
+/// Reject names that cannot be one directory entry. Every path built from an
+/// instance name goes through this, including instances that were created
+/// before the portability rules in [`validate_name`] existed.
+fn valid_component(name: &str) -> Result<()> {
     if name.is_empty()
         || name == "."
         || name == ".."
@@ -6024,6 +6064,28 @@ pub fn validate_name(name: &str) -> Result<()> {
         || name.contains('\\')
         || name.chars().any(|ch| ch.is_control())
     {
+        bail!("invalid instance name: {name}");
+    }
+    Ok(())
+}
+
+pub fn validate_name(name: &str) -> Result<()> {
+    // Windows folds `foo.` and `foo ` onto `foo`, so two instances could share
+    // one folder, and `CON`/`NUL` name devices. Rejecting them everywhere keeps
+    // a data directory portable.
+    const RESERVED: [&str; 22] = [
+        "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9", "LPT1",
+        "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+    ];
+    valid_component(name)?;
+    let stem = name.split('.').next().unwrap_or(name).trim().to_ascii_uppercase();
+    #[cfg(windows)]
+    let bad_character = name
+        .chars()
+        .any(|ch| matches!(ch, '<' | '>' | ':' | '"' | '|' | '?' | '*'));
+    #[cfg(not(windows))]
+    let bad_character = false;
+    if name.ends_with('.') || name.ends_with(' ') || RESERVED.contains(&stem.as_str()) || bad_character {
         bail!("invalid instance name: {name}");
     }
     Ok(())
@@ -6040,7 +6102,22 @@ pub fn sanitize_name(value: &str) -> String {
             }
         })
         .collect();
-    if name.is_empty() { "instance".to_string() } else { name }
+    // Pack titles can end with a dot or spell a Windows device; both are
+    // rejected as instance names, and the install would fail on a name the
+    // user never typed.
+    let name = name.trim_end_matches(['.', ' ']);
+    if name.is_empty() {
+        return "instance".to_string();
+    }
+    if validate_name(name).is_ok() {
+        return name.to_string();
+    }
+    // A Windows device name reserves the stem, so `CON` becomes `CON-` and
+    // `NUL.txt` becomes `NUL-.txt`.
+    match name.split_once('.') {
+        Some((stem, rest)) => format!("{stem}-.{rest}"),
+        None => format!("{name}-"),
+    }
 }
 
 pub fn list_instances(launcher: &Launcher) -> Result<Vec<Instance>> {
@@ -6178,6 +6255,83 @@ impl LauncherSettings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn instance_names_reject_windows_aliases() {
+        for name in ["one", "1.20.1", "my pack", "a.b", "Mekanism"] {
+            assert!(validate_name(name).is_ok(), "{name}");
+        }
+        // `foo.` and `foo ` are the same folder on Windows, and `CON`/`NUL`
+        // name devices: both would make two instances share one directory.
+        for name in [
+            "",
+            ".",
+            "..",
+            "a/b",
+            "a\\b",
+            "trailing.",
+            "trailing ",
+            "CON",
+            "nul",
+            "com1",
+            "CON.txt",
+            "a\tb",
+        ] {
+            assert!(validate_name(name).is_err(), "{name}");
+        }
+        // A pack title becomes an instance name without the user typing it, so
+        // it must not run into the rules above.
+        assert_eq!(sanitize_name("CON"), "CON-");
+        assert_eq!(sanitize_name("Foo."), "Foo");
+        assert_eq!(sanitize_name("NUL.txt"), "NUL-.txt");
+        assert_eq!(sanitize_name("..."), "instance");
+        for title in ["CON", "Foo.", "Foo ", "...", "NUL.txt", "Mekanism 10.4"] {
+            let name = sanitize_name(title);
+            assert!(validate_name(&name).is_ok(), "{title} -> {name}");
+        }
+    }
+
+    #[test]
+    fn instances_created_before_the_name_rules_still_open() {
+        // `foo.` was a legal instance name on Linux, and a data directory can
+        // be copied from one platform to another; the stricter rules apply to
+        // names being created, not to an existing folder.
+        let launcher = Launcher::from_root(Some(std::env::temp_dir().join("tntl-legacy-name")));
+        assert!(launcher.instance_dir("CON").is_ok());
+        assert!(launcher.instance_dir("foo.").is_ok());
+        assert!(launcher.instance_dir("../escape").is_err());
+    }
+
+    #[test]
+    fn running_marker_ignores_a_recycled_pid() {
+        let root = std::env::temp_dir().join(format!("tntl-running-recycled-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let launcher = Launcher::from_root(Some(root.clone()));
+        let dir = launcher.instance_dir("demo").unwrap();
+        fs::create_dir_all(&dir).unwrap();
+
+        // Marker left behind by a game that is long gone.
+        fs::write(dir.join(RUNNING_FILE), br#"{"pid":4294967295}"#).unwrap();
+        assert_eq!(launcher.running_pid("demo"), None);
+        assert!(!dir.join(RUNNING_FILE).exists());
+
+        // Live pid, but the marker was written by an older process that had
+        // the same number; after a reboot this used to lock the instance.
+        let me = std::process::id();
+        let started = process_start_time(me).unwrap();
+        fs::write(
+            dir.join(RUNNING_FILE),
+            format!(r#"{{"pid":{me},"start_time":{}}}"#, started + 1),
+        )
+        .unwrap();
+        assert_eq!(launcher.running_pid("demo"), None);
+
+        launcher.mark_running("demo", me).unwrap();
+        assert_eq!(launcher.running_pid("demo"), Some(me));
+        launcher.clear_running("demo");
+        assert_eq!(launcher.running_pid("demo"), None);
+        let _ = fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn range_sets_reject_builds_one_dependent_cannot_load() {
