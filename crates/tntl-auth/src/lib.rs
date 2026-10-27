@@ -17,9 +17,9 @@ mod store;
 
 pub use default_skins::{DEFAULT_SKINS, default_skin_image, random_skin_key};
 pub use msa::{
-    CapeEntry, DEFAULT_CLIENT_ID, DeviceCode, DevicePoll, MsaProfile, MsaSession, SkinEntry, capes, clear_cape,
-    fetch_profile, poll_device_code, refresh_session, request_device_code, reset_skin, save_cape_image,
-    save_skin_image, set_cape, upload_skin,
+    CapeEntry, DeviceCode, DevicePoll, MsaProfile, MsaSession, SkinEntry, capes, clear_cape, fetch_profile,
+    poll_device_code, refresh_session, request_device_code, reset_skin, save_cape_image, save_skin_image, set_cape,
+    upload_skin,
 };
 pub use online::{
     GalleryFilter, GalleryPage, GallerySkin, OnlineSkin, SkinSource, ely_skin, gallery, mojang_skin, online_skin,

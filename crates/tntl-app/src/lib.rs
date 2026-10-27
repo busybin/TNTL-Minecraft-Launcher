@@ -736,18 +736,14 @@ impl Launcher {
         RootLayout::new(&self.root)
     }
 
-    /// Microsoft client id from settings, falling back to the environment and
-    /// then to the launcher's own app registration.
+    /// Microsoft client id from settings, falling back to the environment.
+    /// The launcher ships none: the user registers a public Entra app.
     pub fn msa_client_id(&self) -> Option<String> {
-        [
-            self.settings().msa_client_id,
-            std::env::var("TNTL_MSA_CLIENT_ID").ok(),
-            Some(tntl_auth::DEFAULT_CLIENT_ID.to_string()),
-        ]
-        .into_iter()
-        .flatten()
-        .map(|id| id.trim().to_string())
-        .find(|id| !id.is_empty())
+        [self.settings().msa_client_id, std::env::var("TNTL_MSA_CLIENT_ID").ok()]
+            .into_iter()
+            .flatten()
+            .map(|id| id.trim().to_string())
+            .find(|id| !id.is_empty())
     }
 
     pub fn accounts(&self) -> Result<AccountsResponse> {
