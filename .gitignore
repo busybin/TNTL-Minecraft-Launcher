@@ -7,5 +7,6 @@ dist/
 .idea/
 .vscode/
 *.swp
+*.pem
 apps/desktop/src-tauri/gen/
 
