@@ -4,9 +4,6 @@
   <img src="assets/logo.png" alt="TNTL" width="180">
 </p>
 
-<p align="center">
-</p>
-
 TNTL stands for **TNT Launcher**. It is a Minecraft launcher for **Windows and
 Linux**, built from scratch: a Rust core, a headless CLI and a Tauri 2 desktop
 shell. It is in beta, and the current release is a test build.
