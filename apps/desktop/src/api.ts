@@ -142,6 +142,17 @@ export interface LogAnalysis {
   /** One entry per analyzed line. */
   levels: LogLevel[];
   findings: Finding[];
+  perf: LogPerf;
+}
+
+/** Numbers parsed from the log by `tntl_doctor::log::perf`. */
+export interface LogPerf {
+  startup_ms: number | null;
+  stall_ms: number | null;
+  stall_line: number | null;
+  tick_lag: number;
+  worst_tick_behind_ms: number;
+  worst_tick_skipped: number;
 }
 
 export interface DiagnosticReport {

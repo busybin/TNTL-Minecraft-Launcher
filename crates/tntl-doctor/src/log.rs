@@ -32,12 +32,31 @@ pub struct Counts {
     pub context: usize,
 }
 
+/// Runtime numbers taken from the log itself. They answer "how long did
+/// loading take" and "did the server tick fall behind" without making the UI
+/// re-scan the text.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Perf {
+    /// First timestamped line to the main menu ("Sound engine started").
+    /// `None` when the log has no timestamps or never reached the menu.
+    pub startup_ms: Option<u64>,
+    /// Longest silence between two lines before the menu, and the line that
+    /// ended it: loading stalls show up here.
+    pub stall_ms: Option<u64>,
+    pub stall_line: Option<usize>,
+    /// "Can't keep up" occurrences and the worst lag one of them reported.
+    pub tick_lag: usize,
+    pub worst_tick_behind_ms: u64,
+    pub worst_tick_skipped: u64,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LogAnalysis {
     pub counts: Counts,
     /// One entry per input line.
     pub levels: Vec<Level>,
     pub findings: Vec<Finding>,
+    pub perf: Perf,
 }
 
 /// Analyze a log or crash report. The input is capped by the caller; this
@@ -52,21 +71,99 @@ pub fn analyze(text: &str) -> LogAnalysis {
     if findings.iter().any(|finding| finding.severity == Severity::Error) {
         findings.retain(|finding| finding.code != "crash_report");
     }
-    if findings.is_empty()
-        && counts.error > 0
-        && let Some(index) = levels.iter().position(|level| *level == Level::Error)
-    {
-        findings.push(
-            Finding::new(Severity::Warning, "unknown_crash")
-                .evidence(lines[index])
-                .line(index),
-        );
-    }
+    // An ERROR line is not a crash: mods log errors while the game keeps
+    // running and quits cleanly. Only rules that name a real failure become
+    // findings, so a clean log stays clean.
     LogAnalysis {
         counts,
         levels,
         findings: tidy(findings),
+        perf: perf(&lines),
     }
+}
+
+/// Timestamps as milliseconds of the day; `None` for lines without one.
+/// Both `[05:59:40]` and `[14Nov2026 05:59:42.259]` are accepted.
+fn clock(line: &str) -> Option<u64> {
+    let inner = line.trim_start().strip_prefix('[')?.split_once(']')?.0;
+    let time = inner.split_once(' ').map_or(inner, |(_, time)| time);
+    let mut parts = time.trim().split(':');
+    let hour: u64 = parts.next()?.trim().parse().ok()?;
+    let minute: u64 = parts.next()?.trim().parse().ok()?;
+    let second: f64 = parts.next()?.trim().parse().ok()?;
+    if hour > 24 || minute > 59 || !(0.0..61.0).contains(&second) {
+        return None;
+    }
+    Some((hour * 3600 + minute * 60) * 1000 + (second * 1000.0).round() as u64)
+}
+
+fn is_menu(line: &str) -> bool {
+    let lower = line.to_ascii_lowercase();
+    lower.contains("sound engine started") || lower.contains("openal initialized")
+}
+
+/// Lag reported by the integrated server: "Running 2034ms or 40 ticks behind".
+fn tick_lag(line: &str) -> Option<(u64, u64)> {
+    let lower = line.to_ascii_lowercase();
+    if !lower.contains("can't keep up") && !lower.contains("cant keep up") {
+        return None;
+    }
+    let behind = number_before(&lower, "ms").unwrap_or(0);
+    let skipped = number_before(&lower, " tick").unwrap_or(0);
+    (behind > 0 || skipped > 0).then_some((behind, skipped))
+}
+
+fn number_before(text: &str, needle: &str) -> Option<u64> {
+    let head = text.split_once(needle)?.0.trim_end();
+    let digits: String = head.chars().rev().take_while(char::is_ascii_digit).collect();
+    if digits.is_empty() {
+        return None;
+    }
+    digits.chars().rev().collect::<String>().parse().ok()
+}
+
+fn perf(lines: &[&str]) -> Perf {
+    let mut perf = Perf::default();
+    let mut start: Option<u64> = None;
+    let mut previous: Option<u64> = None;
+    let mut last_raw: Option<u64> = None;
+    let mut offset = 0u64;
+    let mut reached = false;
+    for (index, line) in lines.iter().enumerate() {
+        if let Some((behind, skipped)) = tick_lag(line) {
+            perf.tick_lag += 1;
+            perf.worst_tick_behind_ms = perf.worst_tick_behind_ms.max(behind);
+            perf.worst_tick_skipped = perf.worst_tick_skipped.max(skipped);
+        }
+        let Some(raw) = clock(line) else {
+            continue;
+        };
+        // A log that crosses midnight wraps the clock; keep it monotonic.
+        if last_raw.is_some_and(|last| raw + 12 * 3_600_000 < last) {
+            offset += 24 * 3_600_000;
+        }
+        last_raw = Some(raw);
+        let at = raw + offset;
+        start.get_or_insert(at);
+        // Only the loading phase is measured: silence after the menu is the
+        // player standing still, not a stall.
+        if let (Some(previous), false) = (previous, reached) {
+            let gap = at.saturating_sub(previous);
+            if gap > perf.stall_ms.unwrap_or(0) {
+                perf.stall_ms = Some(gap);
+                perf.stall_line = Some(index);
+            }
+        }
+        previous = Some(at);
+        if !reached
+            && is_menu(line)
+            && let Some(start) = start
+        {
+            perf.startup_ms = Some(at.saturating_sub(start));
+            reached = true;
+        }
+    }
+    perf
 }
 
 fn xml_event_level(line: &str) -> Option<Level> {
@@ -959,6 +1056,32 @@ mod tests {
             "{:?}",
             finding.params
         );
+    }
+
+    #[test]
+    fn mod_errors_in_a_clean_log_are_not_a_crash() {
+        // EuphoriaPatcher logs ERROR when the shader pack is missing, then the
+        // game runs and quits normally. That is not "the game stopped".
+        let text = "[05:59:46] [main/ERROR] [euphoria_patcher/]: EuphoriaPatcher: === SHADER NOT FOUND ===\n\
+                    [06:02:43] [Render thread/INFO] [minecraft/Minecraft]: Stopping!";
+        let analysis = analyze(text);
+        assert_eq!(analysis.counts.error, 1);
+        assert!(analysis.findings.is_empty(), "{:?}", analysis.findings);
+    }
+
+    #[test]
+    fn perf_reads_startup_stalls_and_tick_lag() {
+        let text = "[05:59:39] [main/INFO]: ModLauncher starting\n\
+                    [05:59:41] [main/INFO]: Loading mods\n\
+                    [14Nov2026 05:59:52.349] [Render thread/INFO] [minecraft/SoundEngine]: Sound engine started\n\
+                    [14Nov2026 06:00:12.349] [Server thread/WARN] [minecraft/MinecraftServer]: Can't keep up! Is the server overloaded? Running 2034ms or 40 ticks behind\n\
+                    [14Nov2026 06:00:20.349] [Server thread/WARN] [minecraft/MinecraftServer]: Can't keep up! Is the server overloaded? Running 750ms or 15 ticks behind";
+        let perf = analyze(text).perf;
+        assert_eq!(perf.startup_ms, Some(13_349));
+        assert_eq!(perf.stall_ms, Some(11_349));
+        assert_eq!(perf.tick_lag, 2);
+        assert_eq!(perf.worst_tick_behind_ms, 2034);
+        assert_eq!(perf.worst_tick_skipped, 40);
     }
 
     #[test]
