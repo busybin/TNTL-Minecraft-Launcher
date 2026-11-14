@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from "vue";
-import type { Finding, LogAnalysis, LogLevel } from "../api";
+import { formatDuration, type Finding, type LogAnalysis, type LogLevel, type LogPerf } from "../api";
 import Icon from "./Icon.vue";
 import FindingCard from "./FindingCard.vue";
 import { findingsReport } from "../findings";
@@ -14,7 +14,7 @@ const props = defineProps<{
 }>();
 defineEmits<{ fix: [kind: "deps" | "versions"] }>();
 
-type Tab = "all" | "problems" | "diagnosis";
+type Tab = "all" | "problems" | "diagnosis" | "perf";
 const tab = ref<Tab>("all");
 const search = ref("");
 const showInfo = ref(true);
@@ -60,7 +60,7 @@ function levelShown(level: LogLevel): boolean {
 }
 
 const visible = computed(() => {
-  if (tab.value === "diagnosis") return [];
+  if (tab.value === "diagnosis" || tab.value === "perf") return [];
   const needle = search.value.trim().toLowerCase();
   const items: { index: number; text: string; level: LogLevel }[] = [];
   for (let index = 0; index < props.lines.length; index += 1) {
@@ -72,6 +72,23 @@ const visible = computed(() => {
     items.push({ index, text, level });
   }
   return items;
+});
+
+/** Zeroed until the first analysis lands, so the template never guards it. */
+const perf = computed<LogPerf>(
+  () =>
+    props.analysis?.perf ?? {
+      startup_ms: null,
+      stall_ms: null,
+      stall_line: null,
+      tick_lag: 0,
+      worst_tick_behind_ms: 0,
+      worst_tick_skipped: 0,
+    },
+);
+const startup = computed(() => {
+  const value = perf.value.startup_ms;
+  return value === null ? "" : formatDuration(value);
 });
 
 /** Rows the webview can paint without a stall. A crash log can hold tens of
@@ -170,15 +187,20 @@ watch(tab, async (next) => {
       <button type="button" :class="{ active: tab === 'diagnosis' }" @click="tab = 'diagnosis'">
         {{ t("log.diagnosis") }}<span :class="{ hot: findings.length }">{{ findings.length }}</span>
       </button>
+      <button type="button" :class="{ active: tab === 'perf' }" @click="tab = 'perf'">
+        {{ t("log.performance") }}
+      </button>
       <span v-if="running" class="live"><i />{{ t("log.live") }}</span>
     </div>
 
-    <div class="tools">
+    <!-- The level toggles only filter log rows; the diagnosis and dashboard
+         tabs have nothing to filter, so they get just the search box. -->
+    <div v-if="tab !== 'perf'" class="tools">
       <label class="search">
         <Icon name="search" :size="13" />
         <input v-model="search" spellcheck="false" :placeholder="t('log.search')" />
       </label>
-      <div class="levels">
+      <div v-if="tab === 'all' || tab === 'problems'" class="levels">
         <button type="button" :class="{ on: showInfo }" @click="showInfo = !showInfo">
           {{ t("log.levelInfo") }} {{ counts.info }}
         </button>
@@ -192,7 +214,7 @@ watch(tab, async (next) => {
           {{ t("log.levelDebug") }} {{ counts.debug }}
         </button>
       </div>
-      <span v-if="search.trim() || tab === 'problems'" class="shown">
+      <span v-if="(tab === 'all' || tab === 'problems') && (search.trim() || tab === 'problems')" class="shown">
         {{ t("log.shown", { shown: visible.length, total: counts.total }) }}
       </span>
     </div>
@@ -215,6 +237,44 @@ watch(tab, async (next) => {
           @jump="jump"
           @fix="$emit('fix', $event)"
         />
+      </div>
+    </div>
+
+    <div v-else-if="tab === 'perf'" class="perf scroll">
+      <p class="note">{{ t("log.perfHint") }}</p>
+      <p v-if="!analysis || loading" class="empty">{{ t("log.analyzing") }}</p>
+      <div v-else class="perf-grid">
+        <article class="perf-card">
+          <small>{{ t("log.perfStartup") }}</small>
+          <strong>{{ startup || "—" }}</strong>
+          <span v-if="!startup" class="hint">{{ t("log.perfNotReached") }}</span>
+        </article>
+        <article class="perf-card">
+          <small>{{ t("log.perfStall") }}</small>
+          <strong>{{ perf.stall_ms === null ? "—" : formatDuration(perf.stall_ms) }}</strong>
+          <button
+            v-if="perf.stall_line !== null"
+            type="button"
+            class="link"
+            @click="jump(perf.stall_line)"
+          >
+            {{ t("log.perfJump", { line: perf.stall_line + 1 }) }}
+          </button>
+        </article>
+        <article class="perf-card" :class="{ hot: perf.tick_lag > 0 }">
+          <small>{{ t("log.perfTickLag") }}</small>
+          <strong>{{ perf.tick_lag }}</strong>
+          <span class="hint">
+            {{
+              perf.tick_lag
+                ? t("log.perfTickDetail", {
+                    behind: perf.worst_tick_behind_ms,
+                    skipped: perf.worst_tick_skipped,
+                  })
+                : t("log.perfNone")
+            }}
+          </span>
+        </article>
       </div>
     </div>
 
@@ -447,6 +507,74 @@ watch(tab, async (next) => {
 .row.hit {
   background: rgba(111, 220, 111, 0.16);
   outline: 1px solid rgba(111, 220, 111, 0.35);
+}
+
+.perf {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  background: var(--surface-1);
+  padding: 12px 16px 18px;
+}
+
+.perf .note {
+  margin: 0 0 12px;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.perf-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  gap: 10px;
+}
+
+.perf-card {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 13px 14px;
+  border: 1px solid var(--border);
+  border-radius: 11px;
+  background: var(--surface-2);
+}
+
+.perf-card small {
+  font-size: 10.5px;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.perf-card strong {
+  font-size: 23px;
+  line-height: 1.15;
+  font-variant-numeric: tabular-nums;
+  color: var(--text);
+}
+
+.perf-card.hot strong {
+  color: var(--danger);
+}
+
+.perf-card .hint {
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.perf-card .link {
+  align-self: flex-start;
+  padding: 0;
+  margin-top: 2px;
+  border: 0;
+  background: none;
+  color: var(--accent);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.perf-card .link:hover {
+  text-decoration: underline;
 }
 
 .small {
