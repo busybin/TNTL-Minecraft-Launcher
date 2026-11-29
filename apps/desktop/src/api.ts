@@ -721,6 +721,7 @@ export interface TrashEntry {
   name: string;
   bytes: number;
   deleted_ms: number;
+  group?: string | null;
 }
 
 export interface WorldBackup {
@@ -1012,6 +1013,7 @@ export const api = {
       limit,
       offset,
     }),
+  hasCurseforgeKey: () => invoke<boolean>("has_curseforge_key"),
   modrinthCategories: (kind: ProjectKind) =>
     invoke<CategoryView[]>("modrinth_categories", { kind }),
   curseforgeCategories: (kind: ProjectKind) =>
@@ -1154,6 +1156,8 @@ export const events = {
     listen<JobEvent<PackProgress>>("pack-progress", (event) => handler(event.payload)),
   onJavaProgress: (handler: (event: RuntimeProgress) => void) =>
     listen<RuntimeProgress>("java-progress", (event) => handler(event.payload)),
+  onUpdateProgress: (handler: (payload: { done: number }) => void) =>
+    listen<{ done: number }>("update-progress", (event) => handler(event.payload)),
   onBisectProgress: (handler: (event: BisectEvent) => void) =>
     listen<BisectEvent>("bisect-progress", (event) => handler(event.payload)),
   onGameExit: (handler: (payload: GameExit) => void) =>
@@ -1298,6 +1302,7 @@ export type UpdateStatus = {
   current: number;
   latest: number;
   available: boolean;
+  signed: boolean;
   release: {
     tag: string;
     version: number;

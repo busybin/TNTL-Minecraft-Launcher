@@ -41,8 +41,10 @@ nothing under `crates/` may depend on Tauri, Vue or any GUI crate.
 
 1. **No UI in the core.** `tntl-cli` can install, verify and launch a game with
    no window system.
-2. **`resolve` is pure.** It takes the version tree, the environment and the
-   instance overrides, and returns a `LaunchPlan`. It performs no I/O.
+2. **`resolve` is deterministic and side-effect free.** It takes the version
+   tree, the environment and the instance overrides, and returns a `LaunchPlan`.
+   It does no network access and writes nothing; it reads local file metadata
+   and hashes only to report which objects are missing.
 3. **Missing files are data, not an excuse to fetch.** `resolve` reports missing
    objects; fetching is a separate job the caller starts explicitly.
 4. **No hidden network.** Hosts shared by several crates live in

@@ -1,7 +1,8 @@
 //! Whole-instance zip archives.
 //!
 //! Export keeps everything a user needs to move an instance to another
-//! machine: `instance.json`, the game directory, mods, configs and saves.
+//! machine: `instance.json` (or a portable `tntl-instance.json`), the game
+//! directory, mods, configs and saves.
 //! Regenerable or launcher-local data (`natives/`, `logs/`, `crash-reports/`,
 //! world backups) is skipped.
 //!
@@ -17,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use zip::write::SimpleFileOptions;
 
-use crate::{INSTANCE_FILE, Instance};
+use crate::{INSTANCE_FILE, PORTABLE_FILE, Instance};
 
 /// Regenerable data and another launcher's private metadata. A shared zip of
 /// an imported `.minecraft` used to carry the vanilla launcher's account and
@@ -86,6 +87,16 @@ fn io_err(path: &Path, source: io::Error) -> ArchiveError {
         path: path.to_path_buf(),
         source,
     }
+}
+
+/// A library instance uses `instance.json`; a portable instance keeps its
+/// config inside its game folder under `tntl-instance.json`. Both identify an
+/// archive and both get their machine-specific paths cleared on export.
+fn is_instance_config(path: &Path) -> bool {
+    path.file_name().is_some_and(|name| {
+        let name = name.to_string_lossy();
+        name == INSTANCE_FILE || name == PORTABLE_FILE
+    })
 }
 
 fn skipped(relative: &Path) -> bool {
@@ -175,7 +186,7 @@ fn add_tree(
             } else {
                 format!("{prefix}/{}", slash(relative))
             };
-            let sanitize = prefix.is_empty() && relative == Path::new(INSTANCE_FILE);
+            let sanitize = prefix.is_empty() && is_instance_config(relative);
             add_file(zip, &path, name, options, sanitize, files, bytes)?;
         }
     }
@@ -209,7 +220,7 @@ pub fn kind(path: &Path) -> Result<ArchiveKind, ArchiveError> {
             .iter()
             .any(|name| name == needle || name.ends_with(&format!("/{needle}")))
     };
-    Ok(if has(INSTANCE_FILE) {
+    Ok(if has(INSTANCE_FILE) || has(PORTABLE_FILE) {
         ArchiveKind::Instance
     } else if has("modrinth.index.json") {
         ArchiveKind::Modpack
@@ -224,7 +235,7 @@ pub fn kind(path: &Path) -> Result<ArchiveKind, ArchiveError> {
 
 /// Write `instance_dir` as a zip archive at `target`.
 pub fn export(instance_dir: &Path, target: &Path) -> Result<ArchiveReport, ArchiveError> {
-    if !instance_dir.join(INSTANCE_FILE).is_file() {
+    if !instance_dir.join(INSTANCE_FILE).is_file() && !instance_dir.join(PORTABLE_FILE).is_file() {
         return Err(ArchiveError::NotAnInstance(instance_dir.to_path_buf()));
     }
     let instance = Instance::load(instance_dir).map_err(|error| ArchiveError::Instance(error.to_string()))?;
@@ -319,17 +330,18 @@ pub fn import(archive: &Path, instances_dir: &Path, name: &str) -> Result<PathBu
             .by_index(index)
             .map_err(|error| ArchiveError::Zip(error.to_string()))?;
         let entry_name = entry.name().trim_end_matches('/').to_string();
-        if entry_name == INSTANCE_FILE {
-            prefix = Some(String::new());
-            break;
+        if !is_instance_config(Path::new(&entry_name)) {
+            continue;
         }
-        if let Some(dir) = entry_name.strip_suffix(&format!("/{INSTANCE_FILE}")) {
+        if let Some((dir, _)) = entry_name.rsplit_once('/') {
             if dir.contains('/') {
-                return Err(ArchiveError::Zip(format!("{INSTANCE_FILE} is nested too deep")));
+                return Err(ArchiveError::Zip(format!("{entry_name} is nested too deep")));
             }
             prefix = Some(format!("{dir}/"));
-            break;
+        } else {
+            prefix = Some(String::new());
         }
+        break;
     }
     let prefix = prefix.ok_or(ArchiveError::NoInstanceFile)?;
 
@@ -507,6 +519,30 @@ mod tests {
         let instance = zip_entry(&archive, "instance.json");
         assert!(instance.contains("\"game_dir\": null"), "{instance}");
         assert!(instance.contains("\"root\": null"), "{instance}");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn round_trips_a_portable_instance() {
+        let dir = temp_dir("portable");
+        let source = dir.join("instances/Game");
+        fs::create_dir_all(source.join("saves/world")).unwrap();
+        fs::write(source.join(PORTABLE_FILE), r#"{"name":"Game","version_id":"1.20.1"}"#).unwrap();
+        fs::write(source.join("saves/world/level.dat"), b"nbt").unwrap();
+
+        let archive = dir.join("Game.zip");
+        export(&source, &archive).unwrap();
+        assert_eq!(kind(&archive).unwrap(), ArchiveKind::Instance);
+        let names = zip_names(&archive);
+        assert!(names.contains(&PORTABLE_FILE.to_string()));
+        let config = zip_entry(&archive, PORTABLE_FILE);
+        assert!(config.contains("\"root\": null"), "{config}");
+
+        let target = dir.join("imported");
+        fs::create_dir_all(&target).unwrap();
+        let imported = import(&archive, &target, "Game").unwrap();
+        assert!(imported.join(PORTABLE_FILE).is_file());
+        assert!(imported.join("saves/world/level.dat").is_file());
         fs::remove_dir_all(dir).unwrap();
     }
 

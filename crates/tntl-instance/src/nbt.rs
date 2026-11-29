@@ -76,6 +76,15 @@ impl Tag {
 
 /// Read a file that may or may not be gzip compressed. Returns the root tag.
 pub fn read_file(path: &Path) -> Result<Tag, NbtError> {
+    let meta = fs::metadata(path).map_err(|error| NbtError::Io {
+        path: path.to_path_buf(),
+        source: error,
+    })?;
+    // Reject a large uncompressed file before reading it into memory. A gzip
+    // file is still bounded below by the decoder's `MAX_BYTES` take limit.
+    if meta.len() > MAX_BYTES && !is_gzip(path)? {
+        return Err(NbtError::Invalid("file is too large".to_string()));
+    }
     let bytes = fs::read(path).map_err(|error| NbtError::Io {
         path: path.to_path_buf(),
         source: error,
@@ -98,6 +107,20 @@ pub fn read_file(path: &Path) -> Result<Tag, NbtError> {
         bytes
     };
     from_bytes(&raw)
+}
+
+/// Peek at the gzip magic without reading the whole file.
+fn is_gzip(path: &Path) -> Result<bool, NbtError> {
+    let mut file = fs::File::open(path).map_err(|error| NbtError::Io {
+        path: path.to_path_buf(),
+        source: error,
+    })?;
+    let mut magic = [0u8; 2];
+    let read = file.read(&mut magic).map_err(|error| NbtError::Io {
+        path: path.to_path_buf(),
+        source: error,
+    })?;
+    Ok(read == magic.len() && magic == [0x1f, 0x8b])
 }
 
 /// Write the root compound as gzip compressed NBT.
@@ -124,17 +147,35 @@ pub fn write_file(path: &Path, root: &Tag) -> Result<(), NbtError> {
         source: error,
     })?;
     let mut encoder = GzEncoder::new(file, Compression::default());
-    encoder.write_all(&bytes).map_err(|error| NbtError::Io {
-        path: temporary.clone(),
-        source: error,
+    encoder.write_all(&bytes).map_err(|error| {
+        let _ = fs::remove_file(&temporary);
+        NbtError::Io {
+            path: temporary.clone(),
+            source: error,
+        }
     })?;
-    encoder.finish().map_err(|error| NbtError::Io {
-        path: temporary.clone(),
-        source: error,
+    let file = encoder.finish().map_err(|error| {
+        let _ = fs::remove_file(&temporary);
+        NbtError::Io {
+            path: temporary.clone(),
+            source: error,
+        }
     })?;
-    fs::rename(&temporary, path).map_err(|error| NbtError::Io {
-        path: path.to_path_buf(),
-        source: error,
+    // Flush the compressed bytes before the rename: a completed write that was
+    // still in the page cache must not become the new file after a crash.
+    file.sync_all().map_err(|error| {
+        let _ = fs::remove_file(&temporary);
+        NbtError::Io {
+            path: temporary.clone(),
+            source: error,
+        }
+    })?;
+    fs::rename(&temporary, path).map_err(|error| {
+        let _ = fs::remove_file(&temporary);
+        NbtError::Io {
+            path: path.to_path_buf(),
+            source: error,
+        }
     })?;
     Ok(())
 }

@@ -583,24 +583,47 @@ pub fn remove_dir_within(base: &Path, target: &Path) -> io::Result<()> {
     }
 }
 
-/// Remove a file or directory only when it resolves inside `base`. A link is
-/// removed itself, never followed; a junction to another disk is refused
-/// because its target lies outside the base.
+/// Remove a file or directory only when its parent resolves inside `base`.
+/// The last component is deliberately not canonicalized: canonicalizing it
+/// would turn a link into its target and either follow a link out of the base
+/// or delete the target instead of the link. Here a link is unlinked itself;
+/// a linked parent that points outside the base is still refused.
 pub fn remove_within(base: &Path, target: &Path) -> io::Result<()> {
-    let resolve = |path: &Path| {
-        path.canonicalize()
-            .map(|resolved| simplify_path(&resolved))
-            .unwrap_or_else(|_| simplify_path(path))
+    let base = simplify_path(&base.canonicalize()?);
+    let Some(parent) = target.parent() else {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("{} has no parent directory", target.display()),
+        ));
     };
-    let base = resolve(base);
-    let target = resolve(target);
-    if !target.starts_with(&base) || target == base {
+    // Reject explicit traversal even when the resolved parent would happen to
+    // be inside: the path that was checked must be the path that is used.
+    if parent.components().any(|part| matches!(part, Component::ParentDir)) {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
             format!("{} is outside {}", target.display(), base.display()),
         ));
     }
+    let parent = match parent.canonicalize() {
+        Ok(resolved) => simplify_path(&resolved),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    if !parent.starts_with(&base) {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!("{} is outside {}", parent.display(), base.display()),
+        ));
+    }
+    let Some(name) = target.file_name() else {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("{} has no file name", target.display()),
+        ));
+    };
+    let target = parent.join(name);
     match fs::symlink_metadata(&target) {
+        Ok(meta) if meta.file_type().is_symlink() => fs::remove_file(&target),
         Ok(meta) if meta.is_dir() => fs::remove_dir_all(&target),
         Ok(_) => fs::remove_file(&target),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
@@ -781,6 +804,31 @@ mod tests {
         remove_within(&dir, &dir.join("datapacks/a.zip")).unwrap();
         assert!(!dir.join("datapacks/a.zip").exists());
         assert!(remove_within(&dir, &outside.join("keep.txt")).is_err());
+        assert!(outside.join("keep.txt").is_file());
+        fs::remove_dir_all(&dir).unwrap();
+        fs::remove_dir_all(&outside).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn removal_unlinks_a_leaf_without_following_it() {
+        let dir = std::env::temp_dir().join(format!("tntl-remove-link-{}", std::process::id()));
+        let outside = std::env::temp_dir().join(format!("tntl-remove-link-out-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let _ = fs::remove_dir_all(&outside);
+        fs::create_dir_all(&dir).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(outside.join("keep.txt"), b"keep").unwrap();
+
+        let link = dir.join("escape");
+        std::os::unix::fs::symlink(&outside, &link).unwrap();
+        remove_within(&dir, &link).unwrap();
+        assert!(fs::symlink_metadata(&link).is_err());
+        assert!(outside.join("keep.txt").is_file());
+
+        // A linked parent still resolves outside the base and is refused.
+        std::os::unix::fs::symlink(&outside, &link).unwrap();
+        assert!(remove_within(&dir, &link.join("keep.txt")).is_err());
         assert!(outside.join("keep.txt").is_file());
         fs::remove_dir_all(&dir).unwrap();
         fs::remove_dir_all(&outside).unwrap();

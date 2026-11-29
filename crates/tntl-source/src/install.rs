@@ -81,7 +81,7 @@ impl<'a> Installer<'a> {
         options: &InstallOptions,
         progress: &(dyn Fn(InstallEvent) + Send + Sync),
     ) -> Result<InstallReport, SourceError> {
-        progress(InstallEvent::new("manifest", 1, 1));
+        progress(InstallEvent::new("manifest", 0, 1));
 
         // Version chain, target first. A version JSON that already exists on
         // disk wins: loader profiles are written by us and never appear in the
@@ -110,7 +110,7 @@ impl<'a> Installer<'a> {
             current = json.inherits_from.clone();
             chain.push(json);
         }
-        progress(InstallEvent::new("metadata", chain.len(), chain.len()));
+        progress(InstallEvent::new("metadata", 0, chain.len()));
 
         let mut queue: Vec<DownloadRequest> = Vec::new();
         let mut seen = HashSet::new();
@@ -130,6 +130,9 @@ impl<'a> Installer<'a> {
                     }
                     if let Some(size) = client.size {
                         request = request.with_size(size);
+                    }
+                    if client.sha1.is_none() {
+                        request = request.with_size_check_only();
                     }
                     queue.push(request);
                 }
@@ -158,6 +161,9 @@ impl<'a> Installer<'a> {
                     if let Some(size) = file.size {
                         request = request.with_size(size);
                     }
+                    if file.sha1.is_none() {
+                        request = request.with_size_check_only();
+                    }
                     queue.push(request);
                 }
             }
@@ -174,6 +180,9 @@ impl<'a> Installer<'a> {
                 }
                 if let Some(size) = index.size {
                     request = request.with_size(size);
+                }
+                if index.sha1.is_none() {
+                    request = request.with_size_check_only();
                 }
                 queue.push(request);
             }
@@ -491,6 +500,10 @@ fn artifact_request(
     let mut request = DownloadRequest::new(url, roots.library(relative));
     if let Some(sha1) = sha1 {
         request = request.with_sha1(sha1);
+    } else {
+        // Maven metadata for a few libraries has no sha1; the official host
+        // and published size are all the source gives us.
+        request = request.with_size_check_only();
     }
     if let Some(size) = size {
         request = request.with_size(size);

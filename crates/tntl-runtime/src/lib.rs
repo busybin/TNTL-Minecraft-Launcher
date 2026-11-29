@@ -260,10 +260,10 @@ pub fn install(
         if !dest.starts_with(home) {
             return Err(RuntimeError::UnsafeEntry(path.clone()));
         }
-        let mut request = DownloadRequest::new(&raw.url, &dest);
-        if let Some(sha1) = &raw.sha1 {
-            request = request.with_sha1(sha1.clone());
-        }
+        let sha1 = raw.sha1.clone().ok_or_else(|| {
+            RuntimeError::Json(format!("runtime entry {path} has no published SHA-1"))
+        })?;
+        let mut request = DownloadRequest::new(&raw.url, &dest).with_sha1(sha1);
         if raw.size > 0 {
             request = request.with_size(raw.size);
         }

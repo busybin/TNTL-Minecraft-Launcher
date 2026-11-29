@@ -1,4 +1,4 @@
-/** 简体中文。缺键时回落到英文表。 */
+/** Simplified Chinese; missing keys fall back to English. */
 const zh: Record<string, string> = {
   "nav.instances": "实例",
   "nav.install": "安装",
@@ -164,7 +164,6 @@ const zh: Record<string, string> = {
   "settings.proxyUsernameHint": "代理不需要密码就留空。",
   "settings.proxyPassword": "代理密码",
   "settings.proxyPasswordHint": "保存在 launcher.json，只发给代理。",
-  "settings.save": "保存设置",
   "settings.saved": "设置已保存",
   "settings.storage": "存储",
   "settings.storageHint": "这个实例和公共文件占用的空间。",
@@ -179,6 +178,7 @@ const zh: Record<string, string> = {
   "settings.disk.logs": "日志",
   "settings.disk.crash_reports": "崩溃报告",
   "settings.disk.world_backups": "世界备份",
+  "settings.disk.trash": "回收站",
   "settings.disk.shared_assets": "共享资源",
   "settings.disk.shared_libraries": "共享库",
   "settings.disk.shared_versions": "共享版本",
@@ -273,7 +273,7 @@ const zh: Record<string, string> = {
   "install.done": "已安装 {version} · {files} 个文件（{bytes}），{skipped} 个已存在",
   "install.pickBuild": "请先选择一个 {loader} 版本。",
   "install.loaderNoBuild": "{loader} 没有适用于 {game} 的版本。",
-  "install.loaderUnsupported": "{loader} 不支持 {game}：它只覆盖 1.3.2–1.13.2。",
+  "install.loaderUnsupported": "{loader} 不支持 {game}：它只覆盖 1.8–1.13.2。",
   "install.local.title": "本机已安装的版本",
   "install.local.empty": "还没有安装任何版本。",
   "install.local.usedBy": "被 {names} 使用",
@@ -1119,6 +1119,15 @@ const zh: Record<string, string> = {
   "category.world-gen": "世界生成",
   "category.worldgen": "世界生成",
   "bisect.foundIn": "用了 {count} 次启动找到。",
+  "update.signed": "已签名构建",
+  "update.digestOnly": "仅校验摘要",
+  "settings.proxyUrlRequired": "启用 HTTP 或 SOCKS5 前请填写代理地址。",
+  "settings.saveLauncher": "保存启动器设置",
+  "settings.saveMicrosoft": "保存 Microsoft 设置",
+  "settings.saveCurseforge": "保存 CurseForge 设置",
+  "settings.saveNetwork": "保存网络设置",
+  "install.loaderNeedsInstance": "此版本已安装。新建实例时再选择加载器。",
+  "install.checkFiles": "校验并补齐文件",
 };
 
 export default zh;

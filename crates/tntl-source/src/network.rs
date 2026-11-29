@@ -86,6 +86,25 @@ fn with_scheme(mode: ProxyMode, url: &str) -> String {
     }
 }
 
+/// A proxy must name a scheme matching the selected mode and a host. The port
+/// may be omitted: reqwest uses the scheme's default (80/443/1080), and V10
+/// accepted such URLs. Credentials are kept in the separate fields, so userinfo
+/// in the URL is refused rather than silently becoming the proxy identity.
+fn valid_proxy_url(url: &str, mode: ProxyMode) -> bool {
+    let Ok(parsed) = reqwest::Url::parse(url) else {
+        return false;
+    };
+    let scheme_ok = match mode {
+        ProxyMode::Http => matches!(parsed.scheme(), "http" | "https"),
+        ProxyMode::Socks5 => parsed.scheme() == "socks5",
+        ProxyMode::None => false,
+    };
+    scheme_ok
+        && parsed.host_str().is_some_and(|host| !host.is_empty())
+        && parsed.username().is_empty()
+        && parsed.password().is_none()
+}
+
 static CONFIG: OnceLock<RwLock<NetworkConfig>> = OnceLock::new();
 
 fn config() -> &'static RwLock<NetworkConfig> {
@@ -122,6 +141,13 @@ fn apply_proxy_with(
             let Some(url) = config.url.as_deref() else {
                 return Ok(builder.no_proxy());
             };
+            if !valid_proxy_url(url, config.mode) {
+                return Err(SourceError::Proxy {
+                    url: url.to_string(),
+                    message: "expected http(s) or socks5 with an explicit host and no URL credentials"
+                        .to_string(),
+                });
+            }
             let mut proxy = reqwest::Proxy::all(url).map_err(|error| SourceError::Proxy {
                 url: url.to_string(),
                 message: error.to_string(),
@@ -192,5 +218,19 @@ mod tests {
         let config = NetworkConfig::from_parts("http", Some("  "));
         assert!(config.url.is_none());
         assert!(apply_proxy_with(reqwest::blocking::Client::builder(), &config).is_ok());
+    }
+
+    #[test]
+    fn invalid_proxy_urls_are_refused() {
+        assert!(valid_proxy_url("http://127.0.0.1:7890", ProxyMode::Http));
+        assert!(valid_proxy_url("socks5://proxy.example:1080", ProxyMode::Socks5));
+        assert!(!valid_proxy_url("http://127.0.0.1:7890", ProxyMode::Socks5));
+        assert!(!valid_proxy_url("socks5://proxy.example:1080", ProxyMode::Http));
+        assert!(!valid_proxy_url("http://user:pw@proxy.example:8080", ProxyMode::Http));
+        // A missing port uses the scheme default and is accepted.
+        assert!(valid_proxy_url("http://proxy.example", ProxyMode::Http));
+        assert!(!valid_proxy_url("ftp://proxy.example:21", ProxyMode::Http));
+        let config = NetworkConfig::from_parts("http", Some("http://user:pw@proxy.example:8080"));
+        assert!(apply_proxy_with(reqwest::blocking::Client::builder(), &config).is_err());
     }
 }

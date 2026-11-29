@@ -89,17 +89,42 @@ fn check_name(name: &str) -> Result<(), DatapackError> {
     Ok(())
 }
 
+/// Bounds for a pack's reported size. A link loop or a folder stuffed with
+/// generated files must not stall a world listing.
+const DIR_SIZE_MAX_DEPTH: usize = 64;
+const DIR_SIZE_MAX_BYTES: u64 = 8 * 1024 * 1024 * 1024;
+
 fn dir_size(path: &Path) -> u64 {
+    let mut total = 0u64;
+    dir_size_inner(path, 0, &mut total);
+    total
+}
+
+/// Sum bytes without following links: a pack may contain a link to its own
+/// parent or to a whole disk, neither of which belongs to the pack.
+fn dir_size_inner(path: &Path, depth: usize, total: &mut u64) {
+    if depth > DIR_SIZE_MAX_DEPTH || *total >= DIR_SIZE_MAX_BYTES {
+        return;
+    }
     let Ok(meta) = fs::symlink_metadata(path) else {
-        return 0;
+        return;
     };
+    if meta.file_type().is_symlink() {
+        return;
+    }
     if meta.is_file() {
-        return meta.len();
+        *total = total.saturating_add(meta.len()).min(DIR_SIZE_MAX_BYTES);
+        return;
+    }
+    if !meta.is_dir() {
+        return;
     }
     let Ok(entries) = fs::read_dir(path) else {
-        return 0;
+        return;
     };
-    entries.flatten().map(|entry| dir_size(&entry.path())).sum()
+    for entry in entries.flatten() {
+        dir_size_inner(&entry.path(), depth + 1, total);
+    }
 }
 
 fn entry_info(path: &Path, enabled: bool) -> Option<DatapackInfo> {
@@ -177,11 +202,10 @@ pub fn set_enabled(game_dir: &Path, world: &str, name: &str, enabled: bool) -> R
 pub fn remove_world(game_dir: &Path, world: &str) -> Result<(), DatapackError> {
     check_name(world)?;
     let dir = disabled_dir(game_dir, world);
-    match fs::remove_dir_all(&dir) {
-        Ok(()) => Ok(()),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(io_error(&dir, error)),
-    }
+    // `remove_within` checks the parent, never the leaf, so a symlinked
+    // `datapacks-disabled` folder cannot turn this into a delete outside the
+    // game directory; a link at the leaf is unlinked, not followed.
+    tntl_store::remove_within(game_dir, &dir).map_err(|error| io_error(&dir, error))
 }
 
 /// Copy a zip (or folder) into the world. Returns the stored name, which may
@@ -254,32 +278,37 @@ fn copy_dir(source: &Path, target: &Path) -> Result<(), DatapackError> {
     Ok(())
 }
 
-/// Remove a pack whether it is enabled or not.
-pub fn delete(game_dir: &Path, world: &str, name: &str) -> Result<(), DatapackError> {
+/// One pack to delete. `path` is the file or folder to move into the recycle
+/// bin; `enabled` is its state before the delete, so the caller can pass it to
+/// `Trash::put_with_state` and switch the pack back on on restore.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DatapackRemoval {
+    pub path: PathBuf,
+    pub enabled: bool,
+}
+
+/// Find the packs that have to go, without unlinking anything. The caller is
+/// responsible for moving each reported path into the recycle bin; older
+/// builds could leave a copy in both stores, so both are returned.
+pub fn delete(game_dir: &Path, world: &str, name: &str) -> Result<Vec<DatapackRemoval>, DatapackError> {
     check_world(game_dir, world)?;
     check_name(name)?;
-    let mut removed = false;
-    // Older builds could leave a copy in both stores; remove both.
-    for path in [
-        active_dir(game_dir, world).join(name),
-        disabled_dir(game_dir, world).join(name),
+    let mut removals = Vec::new();
+    for (path, enabled) in [
+        (active_dir(game_dir, world).join(name), true),
+        (disabled_dir(game_dir, world).join(name), false),
     ] {
-        if !path.exists() {
-            continue;
+        if path.exists() {
+            removals.push(DatapackRemoval { path, enabled });
         }
-        // A datapack can be a file or a folder, and either may sit behind a
-        // link; never delete through it.
-        tntl_store::remove_within(game_dir, &path).map_err(|error| io_error(&path, error))?;
-        removed = true;
     }
-    if removed {
-        Ok(())
-    } else {
-        Err(DatapackError::Missing {
+    if removals.is_empty() {
+        return Err(DatapackError::Missing {
             name: name.to_string(),
             world: world.to_string(),
-        })
+        });
     }
+    Ok(removals)
 }
 
 #[cfg(test)]
@@ -335,6 +364,27 @@ mod tests {
         let game_dir = world("traversal");
         assert!(list(&game_dir, "../demo").is_err());
         assert!(delete(&game_dir, "demo", "../pack.zip").is_err());
+    }
+
+    #[test]
+    fn delete_reports_both_states_without_unlinking() {
+        let game_dir = world("delete-state");
+        let pack = game_dir.join("pack.zip");
+        fs::write(&pack, b"zip").unwrap();
+        add(&game_dir, "demo", &pack).unwrap();
+        set_enabled(&game_dir, "demo", "pack.zip", false).unwrap();
+        // Older builds could leave a copy in both stores.
+        fs::copy(&pack, active_dir(&game_dir, "demo").join("pack.zip")).unwrap();
+
+        let removals = delete(&game_dir, "demo", "pack.zip").unwrap();
+        assert_eq!(removals.len(), 2);
+        assert!(removals.iter().any(|removal| removal.enabled));
+        assert!(removals.iter().any(|removal| !removal.enabled));
+        // Nothing was unlinked: the caller moves these into the trash.
+        assert!(active_dir(&game_dir, "demo").join("pack.zip").is_file());
+        assert!(disabled_dir(&game_dir, "demo").join("pack.zip").is_file());
+        assert!(delete(&game_dir, "demo", "missing.zip").is_err());
+        fs::remove_dir_all(game_dir).unwrap();
     }
 
     #[cfg(unix)]

@@ -168,7 +168,15 @@ pub fn install(
     fs::create_dir_all(home).map_err(|error| io_error(home, error))?;
 
     let archive = home.with_file_name(format!(".{component}.download"));
-    let mut request = DownloadRequest::new(&package.link, &archive);
+    // Adoptium publishes a SHA-256 in the package entry, verified below.
+    // A package without one cannot be trusted, so refuse it before download.
+    if package.checksum.as_deref().is_none_or(|value| value.trim().is_empty()) {
+        return Err(RuntimeError::Json(format!(
+            "Adoptium published no checksum for {}",
+            package.name
+        )));
+    }
+    let mut request = DownloadRequest::new(&package.link, &archive).with_external_verification();
     if package.size > 0 {
         request = request.with_size(package.size);
     }

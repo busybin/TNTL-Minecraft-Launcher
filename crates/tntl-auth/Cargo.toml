@@ -17,4 +17,5 @@ thiserror.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+tntl-source = { path = "../tntl-source", features = ["test-urls"] }
 tempfile.workspace = true

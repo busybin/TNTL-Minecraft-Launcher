@@ -80,7 +80,9 @@ async function chooseSkin() {
   if (busy.value) return;
   const path = await api.pickFile(t("skin.chooseFile"), ["png"]);
   if (!path) return;
-  await apply(api.setAccountSkin(current.value.id, path, current.value.skin_model), t("skin.uploaded"));
+  // Let the launcher read the arm model from the PNG; a stale account value
+  // would upload a slim texture with variant=classic.
+  await apply(api.setAccountSkin(current.value.id, path, null), t("skin.uploaded"));
 }
 
 async function chooseDefault(key: string) {
@@ -222,7 +224,7 @@ onUnmounted(() => {
             <p class="hint">{{ t("skin.defaultsHint") }}</p>
           </div>
 
-          <div class="skin-row">
+          <div v-if="!current.microsoft" class="skin-row">
             <span class="label">{{ t("skin.model") }}</span>
             <div class="segmented">
               <button :class="{ active: current.skin_model === 'wide' }" :disabled="busy" @click="chooseModel('wide')">
@@ -232,6 +234,10 @@ onUnmounted(() => {
                 {{ t("skin.slim") }}
               </button>
             </div>
+          </div>
+          <div v-else class="skin-row">
+            <span class="label">{{ t("skin.model") }}</span>
+            <span class="hint">{{ current.skin_model === 'slim' ? t("skin.slim") : t("skin.wide") }}</span>
           </div>
 
           <div v-if="!current.microsoft" class="skin-row column">
@@ -275,7 +281,7 @@ onUnmounted(() => {
           <p v-if="status" class="hint">{{ status }}</p>
           </div>
 
-          <div v-show="tab === 'library'" class="skin-controls">
+          <div v-if="tab === 'library'" class="skin-controls">
             <SkinGallery @preview="onGalleryPreview" />
           </div>
         </div>

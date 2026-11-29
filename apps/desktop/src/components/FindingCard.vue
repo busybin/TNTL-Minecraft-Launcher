@@ -1,11 +1,11 @@
 <script setup lang="ts">
-import { computed } from "vue";
+import { computed, withDefaults } from "vue";
 import type { Finding } from "../api";
 import Icon from "./Icon.vue";
 import { findingDetail, findingHint, findingTitle, severityLabel } from "../findings";
 import { t } from "../i18n";
 
-const props = defineProps<{ finding: Finding }>();
+const props = withDefaults(defineProps<{ finding: Finding; jumpable?: boolean }>(), { jumpable: true });
 defineEmits<{ jump: [line: number]; fix: [kind: "deps" | "versions"] }>();
 
 const title = computed(() => findingTitle(props.finding));
@@ -28,7 +28,7 @@ const fixLabel = computed(() => (fixKind.value === "versions" ? t("editor.fixVer
         <Icon name="download" :size="12" />{{ fixLabel }}
       </button>
       <button
-        v-if="finding.line !== null"
+        v-if="jumpable && finding.line !== null"
         class="jump"
         type="button"
         :title="t('log.showLine')"

@@ -41,6 +41,8 @@ export async function startInstallListeners() {
       events.onInstallDone((done) => {
         installState.installing.value = false;
         installState.progress.value = 100;
+        installState.stage.value = null;
+        transfer.reset();
         installState.doneInstance.value = done.instance;
         installState.result.value = t("install.done", {
           version: done.version,

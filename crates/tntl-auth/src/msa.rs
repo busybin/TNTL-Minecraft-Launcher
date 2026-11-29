@@ -22,6 +22,9 @@ const MC_SKIN_URL: &str = "https://api.minecraftservices.com/minecraft/profile/s
 const MC_ACTIVE_CAPE_URL: &str = "https://api.minecraftservices.com/minecraft/profile/capes/active";
 
 const SCOPE: &str = "XboxLive.signin offline_access";
+/// A server that reports a larger lifetime is capped instead of producing an
+/// expiry far outside the range this launcher can handle.
+const MAX_TOKEN_LIFETIME: u64 = 30 * 24 * 60 * 60;
 
 /// One device code the user has to type on the Microsoft page.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -113,16 +116,19 @@ fn form_encode(value: &str) -> String {
     out
 }
 
-fn describe_failure(label: &str, status: u16, body: &[u8]) -> AuthError {
-    let text = String::from_utf8_lossy(body);
-    let detail = serde_json::from_str::<Value>(&text)
-        .ok()
-        .and_then(|value| {
-            ["error_description", "errorMessage", "error", "Message"]
-                .iter()
-                .find_map(|key| value.get(*key).and_then(Value::as_str).map(str::to_string))
-        })
-        .unwrap_or_else(|| text.chars().take(300).collect());
+/// Map a failed remote call to a fixed message. The response body can contain
+/// device codes, tokens or provider diagnostics, so it is never shown to the
+/// user; only the status decides what is safe to say.
+fn describe_failure(label: &str, status: u16, _body: &[u8]) -> AuthError {
+    let detail = match status {
+        400 => "the request was rejected",
+        401 => "the credentials were rejected",
+        403 => "access was denied",
+        404 => "the requested resource does not exist",
+        408 | 429 => "the service is busy; try again later",
+        500..=599 => "the service is temporarily unavailable",
+        _ => "the request failed",
+    };
     AuthError::Api(format!("{label} failed ({status}): {detail}"))
 }
 
@@ -178,7 +184,7 @@ pub fn request_device_code(client_id: &str) -> Result<DeviceCode, AuthError> {
         device_code: raw.device_code,
         user_code: raw.user_code,
         verification_uri: raw.verification_uri,
-        expires_in: raw.expires_in,
+        expires_in: raw.expires_in.min(MAX_TOKEN_LIFETIME),
         interval: raw.interval.max(1),
         message: raw.message,
     })
@@ -342,7 +348,8 @@ fn walk_chain(msa_token: &str, refresh_token: String, expires_in: u64) -> Result
     }
     let minecraft: MinecraftToken = serde_json::from_slice(&body)
         .map_err(|error| AuthError::Api(format!("unexpected Minecraft response: {error}")))?;
-    let expires_at = now_secs() + minecraft.expires_in.unwrap_or(expires_in) as i64;
+    let lifetime = minecraft.expires_in.unwrap_or(expires_in).min(MAX_TOKEN_LIFETIME);
+    let expires_at = now_secs().checked_add_unsigned(lifetime).unwrap_or(i64::MAX);
 
     let profile = fetch_profile(&minecraft.access_token)?;
     Ok(MsaSession {

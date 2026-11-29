@@ -2955,6 +2955,7 @@ async function openPath(path: string) {
                 v-for="(finding, index) in crashAnalysis.findings"
                 :key="index"
                 :finding="finding"
+                :jumpable="false"
                 @fix="fixFinding"
               />
             </div>

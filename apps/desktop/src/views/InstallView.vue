@@ -226,11 +226,14 @@ const LOADER_LABELS: Record<LoaderKind, string> = {
   neoforge: "NeoForge",
 };
 
-/** Legacy Fabric stops at 1.13.2; the meta server answers 400 past that. */
+/** Legacy Fabric covers 1.8–1.13.2 (docs/02); the meta server 400s outside it. */
 function legacyFabricSupported(game: string | null): boolean {
   if (!game) return false;
-  const match = /^1\.(\d+)(?:\.|$)/.exec(game.trim());
-  return match !== null && Number(match[1]) <= 13;
+  const match = /^1\.(\d+)(?:\.(\d+))?$/.exec(game.trim());
+  if (!match) return false;
+  const minor = Number(match[1]);
+  if (minor < 8 || minor > 13) return false;
+  return minor < 13 || Number(match[2] ?? 0) <= 2;
 }
 
 function loaderAvailable(kind: "vanilla" | LoaderKind): boolean {
@@ -270,7 +273,7 @@ async function loadLoaders() {
   loaderError.value = null;
   const game = selected.value;
   const kind = loaderKind.value;
-  if (!game || kind === "vanilla") return;
+  if (!game || kind === "vanilla" || pickedInstalled.value) return;
   if (!loaderAvailable(kind)) {
     loaderError.value = t("install.loaderUnsupported", { loader: loaderLabel.value, game });
     return;
@@ -336,7 +339,12 @@ function cancelInstall() {
 
 async function start() {
   if (!selected.value) return;
-  if (loaderKind.value !== "vanilla" && !loaderVersion.value) {
+  // Checking an installed version only refetches its files; registering a new
+  // instance or changing its loader belongs to the "new instance" action.
+  const repair = pickedInstalled.value;
+  const loader = repair || loaderKind.value === "vanilla" ? null : loaderKind.value;
+  const build = loader ? loaderVersion.value : null;
+  if (loader && !build) {
     installError.value = t("install.pickBuild", { loader: loaderLabel.value });
     return;
   }
@@ -348,10 +356,10 @@ async function start() {
     await api.installVersion(
       selected.value,
       withAssets.value,
-      instanceName.value.trim() || null,
-      loaderKind.value === "vanilla" ? null : loaderKind.value,
-      loaderKind.value === "vanilla" ? null : loaderVersion.value,
-      instanceDir.value.trim() || null,
+      repair ? null : instanceName.value.trim() || null,
+      loader,
+      build,
+      repair ? null : instanceDir.value.trim() || null,
     );
   } catch (cause) {
     const message = String(cause);
@@ -545,63 +553,66 @@ watch(installing, (now, before) => {
           </span>
         </div>
 
-        <div class="field">
-          <span>{{ t("install.modLoader") }}</span>
-          <div class="segmented">
-            <button
-              :class="{ active: loaderKind === 'vanilla' }"
-              :disabled="installing"
-              @click="loaderKind = 'vanilla'"
-            >
-              Vanilla
-            </button>
-            <button :class="{ active: loaderKind === 'fabric' }" :disabled="installing" @click="loaderKind = 'fabric'">
-              Fabric
-            </button>
-            <button :class="{ active: loaderKind === 'quilt' }" :disabled="installing" @click="loaderKind = 'quilt'">
-              Quilt
-            </button>
-            <button
-              :class="{ active: loaderKind === 'legacyfabric' }"
-              :disabled="installing || !loaderAvailable('legacyfabric')"
-              :title="loaderAvailable('legacyfabric') ? '' : t('install.loaderUnsupported', { loader: 'Legacy Fabric', game: picked.id })"
-              @click="loaderKind = 'legacyfabric'"
-            >
-              Legacy Fabric
-            </button>
-            <button :class="{ active: loaderKind === 'forge' }" :disabled="installing" @click="loaderKind = 'forge'">
-              Forge
-            </button>
-            <button
-              :class="{ active: loaderKind === 'neoforge' }"
-              :disabled="installing"
-              @click="loaderKind = 'neoforge'"
-            >
-              NeoForge
-            </button>
+        <template v-if="!pickedInstalled">
+          <div class="field">
+            <span>{{ t("install.modLoader") }}</span>
+            <div class="segmented">
+              <button
+                :class="{ active: loaderKind === 'vanilla' }"
+                :disabled="installing"
+                @click="loaderKind = 'vanilla'"
+              >
+                Vanilla
+              </button>
+              <button :class="{ active: loaderKind === 'fabric' }" :disabled="installing" @click="loaderKind = 'fabric'">
+                Fabric
+              </button>
+              <button :class="{ active: loaderKind === 'quilt' }" :disabled="installing" @click="loaderKind = 'quilt'">
+                Quilt
+              </button>
+              <button
+                :class="{ active: loaderKind === 'legacyfabric' }"
+                :disabled="installing || !loaderAvailable('legacyfabric')"
+                :title="loaderAvailable('legacyfabric') ? '' : t('install.loaderUnsupported', { loader: 'Legacy Fabric', game: picked.id })"
+                @click="loaderKind = 'legacyfabric'"
+              >
+                Legacy Fabric
+              </button>
+              <button :class="{ active: loaderKind === 'forge' }" :disabled="installing" @click="loaderKind = 'forge'">
+                Forge
+              </button>
+              <button
+                :class="{ active: loaderKind === 'neoforge' }"
+                :disabled="installing"
+                @click="loaderKind = 'neoforge'"
+              >
+                NeoForge
+              </button>
+            </div>
           </div>
-        </div>
 
-        <label v-if="loaderKind !== 'vanilla'" class="field">
-          <span>{{ t("install.build", { loader: loaderLabel }) }}</span>
-          <select v-model="loaderVersion" :disabled="installing || loaderLoading">
-            <option v-if="loaderLoading || !loaderVersions.length" :value="null">
-              {{ loaderLoading ? t("install.loadingBuilds") : t("install.noBuilds") }}
-            </option>
-            <optgroup v-if="stableLoaders.length" :label="t('install.stable')">
-              <option v-for="entry in stableLoaders" :key="entry.version" :value="entry.version">
-                {{ entry.version }}
+          <label v-if="loaderKind !== 'vanilla'" class="field">
+            <span>{{ t("install.build", { loader: loaderLabel }) }}</span>
+            <select v-model="loaderVersion" :disabled="installing || loaderLoading">
+              <option v-if="loaderLoading || !loaderVersions.length" :value="null">
+                {{ loaderLoading ? t("install.loadingBuilds") : t("install.noBuilds") }}
               </option>
-            </optgroup>
-            <optgroup v-if="betaLoaders.length" :label="t('install.beta')">
-              <option v-for="entry in betaLoaders" :key="entry.version" :value="entry.version">
-                {{ entry.version }}
-              </option>
-            </optgroup>
-          </select>
-        </label>
+              <optgroup v-if="stableLoaders.length" :label="t('install.stable')">
+                <option v-for="entry in stableLoaders" :key="entry.version" :value="entry.version">
+                  {{ entry.version }}
+                </option>
+              </optgroup>
+              <optgroup v-if="betaLoaders.length" :label="t('install.beta')">
+                <option v-for="entry in betaLoaders" :key="entry.version" :value="entry.version">
+                  {{ entry.version }}
+                </option>
+              </optgroup>
+            </select>
+          </label>
 
-        <p v-if="loaderError" class="error">{{ loaderError }}</p>
+          <p v-if="loaderError" class="error">{{ loaderError }}</p>
+        </template>
+        <p v-else class="hint">{{ t("install.loaderNeedsInstance") }}</p>
 
         <label class="field">
           <span>{{ t("install.instanceName") }}</span>
@@ -651,6 +662,10 @@ watch(installing, (now, before) => {
             <Icon name="plus" :size="16" />
             {{ t("install.local.create") }}
           </button>
+          <button class="ghost install" :disabled="installing" @click="start">
+            <Icon name="refresh" :size="16" />
+            {{ t("install.checkFiles") }}
+          </button>
         </div>
         <button v-else class="primary install" :disabled="installing" @click="start">
           <Icon name="download" :size="16" />
@@ -664,9 +679,9 @@ watch(installing, (now, before) => {
         <small>{{ t("install.noMirrors") }}</small>
       </div>
 
-      <!-- The install runs in the backend; keep its progress visible after the
-           page remounts with no version selected. -->
-      <div v-if="installing || progress" class="progress-block">
+      <!-- Keep the bar for a running backend install, including after a remount;
+           a finished install shows its result banner instead. -->
+      <div v-if="installing" class="progress-block">
         <div class="progress-head">
           <span>{{ stageLabel }}</span>
           <button v-if="installing" class="cancel" type="button" @click="cancelInstall">

@@ -96,6 +96,7 @@ function copy() {
               v-for="(finding, index) in report.findings"
               :key="index"
               :finding="finding"
+              :jumpable="false"
               @fix="$emit('action', $event)"
             />
           </div>

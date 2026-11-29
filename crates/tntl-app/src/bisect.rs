@@ -458,6 +458,17 @@ impl Launcher {
                 "{} Restoring the original mod switches failed: {error:#}",
                 report.message
             );
+            // A failed restore is still a finished session: support needs the
+            // last outcome even though the switches may be half applied.
+            let _ = tntl_store::atomic_write_json(
+                &self.instance_dir(name)?.join("bisect-last.json"),
+                &serde_json::json!({
+                    "at": stamp(),
+                    "outcome": report.outcome,
+                    "culprit": report.culprit.as_ref().map(|module| module.file.clone()),
+                    "tests": report.tests.len(),
+                }),
+            );
             progress(BisectEvent::Finished { report: report.clone() });
             return Ok(report);
         }

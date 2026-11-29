@@ -17,6 +17,10 @@ pub struct TrashEntry {
     pub name: String,
     pub bytes: u64,
     pub deleted_ms: u64,
+    /// Items deleted together (a world and its disabled datapacks) share a
+    /// group so restoring the parent restores the whole set.
+    #[serde(default)]
+    pub group: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -26,6 +30,12 @@ struct Record {
     original: PathBuf,
     bytes: u64,
     deleted_ms: u64,
+    /// Switch state before the delete, when the caller knows it. Missing in
+    /// entries written by older builds, hence the default.
+    #[serde(default)]
+    pub enabled: Option<bool>,
+    #[serde(default)]
+    pub group: Option<String>,
 }
 
 /// `<instance>/.trash`, holding one directory per deleted item.
@@ -42,9 +52,34 @@ impl Trash {
         &self.root
     }
 
-    /// Move `path` into the bin. The caller keeps ownership of `kind` and
-    /// `name`; both are only labels for the history view.
+    /// Move `path` into the bin without recording its switch state. The caller
+    /// keeps ownership of `kind` and `name`; both are only labels for the
+    /// history view.
     pub fn put(&self, path: &Path, kind: &str, name: &str) -> Result<TrashEntry, StoreError> {
+        self.put_with_state(path, kind, name, None)
+    }
+
+    /// Move `path` into the bin and remember whether it was enabled, so a
+    /// caller that knows the old state can put it back after `restore`.
+    pub fn put_with_state(
+        &self,
+        path: &Path,
+        kind: &str,
+        name: &str,
+        enabled: Option<bool>,
+    ) -> Result<TrashEntry, StoreError> {
+        self.put_with_details(path, kind, name, enabled, None)
+    }
+
+    /// Move one item into the bin along with an optional group id.
+    pub fn put_with_details(
+        &self,
+        path: &Path,
+        kind: &str,
+        name: &str,
+        enabled: Option<bool>,
+        group: Option<String>,
+    ) -> Result<TrashEntry, StoreError> {
         if !path.exists() {
             return Err(StoreError::Io {
                 path: path.to_path_buf(),
@@ -73,6 +108,8 @@ impl Trash {
             original: path.to_path_buf(),
             bytes,
             deleted_ms,
+            enabled,
+            group: group.clone(),
         };
         if let Err(error) = atomic_write_json(&dir.join("entry.json"), &record) {
             // Only drop the entry when the payload is safely back at its
@@ -90,6 +127,7 @@ impl Trash {
             name: record.name,
             bytes,
             deleted_ms,
+            group,
         })
     }
 
@@ -116,16 +154,18 @@ impl Trash {
                 name: record.name,
                 bytes: record.bytes,
                 deleted_ms: record.deleted_ms,
+                group: record.group,
             });
         }
         list.sort_by_key(|entry| std::cmp::Reverse(entry.deleted_ms));
         list
     }
 
-    /// Put an item back where it came from. `allowed` bounds the restore to
-    /// the instance and its game directory, so a tampered manifest cannot
-    /// write outside them.
-    pub fn restore(&self, id: &str, allowed: &[PathBuf]) -> Result<PathBuf, StoreError> {
+    /// Put an item back where it came from and return its path together with
+    /// the recorded switch state (`None` when the caller did not supply one).
+    /// `allowed` bounds the restore to the instance and its game directory, so
+    /// a tampered manifest cannot write outside them.
+    pub fn restore(&self, id: &str, allowed: &[PathBuf]) -> Result<(PathBuf, Option<bool>), StoreError> {
         let (dir, record) = self.load(id)?;
         let original = record.original.clone();
         if !restore_allowed(&original, allowed) {
@@ -147,7 +187,7 @@ impl Trash {
         }
         move_path(&dir.join("payload"), &original)?;
         let _ = fs::remove_dir_all(&dir);
-        Ok(original)
+        Ok((original, record.enabled))
     }
 
     pub fn purge(&self, id: &str) -> Result<(), StoreError> {
@@ -349,8 +389,9 @@ mod tests {
         assert!(!file.exists());
         assert_eq!(trash.list().len(), 1);
         assert_eq!(trash.list()[0].bytes, 3);
-        let restored = trash.restore(&entry.id, std::slice::from_ref(&base)).unwrap();
+        let (restored, enabled) = trash.restore(&entry.id, std::slice::from_ref(&base)).unwrap();
         assert_eq!(restored, file);
+        assert_eq!(enabled, None);
         assert_eq!(fs::read(&file).unwrap(), b"jar");
         assert!(trash.list().is_empty());
 
@@ -358,6 +399,21 @@ mod tests {
         trash.purge(&entry.id).unwrap();
         assert!(trash.list().is_empty());
         assert!(!file.exists());
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn put_with_state_returns_the_state_on_restore() {
+        let base = dir("state");
+        let file = base.join("pack.zip");
+        fs::write(&file, b"zip").unwrap();
+        let trash = Trash::new(base.join(".trash"));
+        let entry = trash
+            .put_with_state(&file, "resourcepack", "pack.zip", Some(true))
+            .unwrap();
+        let (restored, enabled) = trash.restore(&entry.id, std::slice::from_ref(&base)).unwrap();
+        assert_eq!(restored, file);
+        assert_eq!(enabled, Some(true));
         fs::remove_dir_all(base).unwrap();
     }
 

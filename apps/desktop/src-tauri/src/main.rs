@@ -190,7 +190,9 @@ async fn session(state: State<'_, AppState>) -> Result<Session, String> {
     .unwrap_or(Ok(Session {
         configured,
         root,
-        onboarded: true,
+        // A failed read must not claim onboarding is done; let the wizard
+        // appear rather than dropping the user into a half-configured app.
+        onboarded: false,
         legacy: None,
         missing: Vec::new(),
     }))
@@ -252,7 +254,8 @@ async fn choose_data_root(state: State<'_, AppState>, path: String) -> Result<st
         let mut bootstrap = store::load_bootstrap();
         bootstrap.schema = 2;
         bootstrap.root = Some(info_for_store.path.clone());
-        bootstrap.onboarded = true;
+        // Leave onboarding for the wizard: marking it here hid the language
+        // and theme guide on a fresh install.
         store::save_bootstrap(&bootstrap)
     })
     .await
@@ -1245,6 +1248,21 @@ async fn modrinth_categories(
     tauri::async_runtime::spawn_blocking(move || launcher.modrinth_categories(kind).map_err(message))
         .await
         .map_err(message)?
+}
+
+/// Whether a CurseForge key is available from settings or the environment.
+/// The frontend used to look at settings only and told key users (env-only)
+/// that the source was unavailable.
+#[tauri::command]
+fn has_curseforge_key(state: State<'_, AppState>) -> bool {
+    let stored = state_launcher(&state)
+        .settings()
+        .curseforge_api_key
+        .is_some_and(|key| !key.trim().is_empty());
+    stored
+        || std::env::var("TNTL_CURSEFORGE_API_KEY")
+            .ok()
+            .is_some_and(|key| !key.trim().is_empty())
 }
 
 #[tauri::command]
@@ -2712,8 +2730,10 @@ fn is_directory(path: String) -> bool {
 #[tauri::command]
 fn open_path(path: String) -> Result<(), String> {
     let path = PathBuf::from(path);
-    if !path.exists() {
-        return Err(format!("{} does not exist", path.display()));
+    // Every caller asks for a folder. Opening a file also asks the OS to run
+    // its handler, so a crafted path could launch an executable from IPC.
+    if !path.is_dir() {
+        return Err(format!("{} is not a folder", path.display()));
     }
     #[cfg(target_os = "windows")]
     let mut command = {
@@ -3363,6 +3383,7 @@ fn main() {
             fix_dependency_versions,
             search_projects,
             modrinth_categories,
+            has_curseforge_key,
             curseforge_categories,
             mod_game_versions,
             install_projects,

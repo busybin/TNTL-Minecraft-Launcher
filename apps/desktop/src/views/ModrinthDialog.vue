@@ -104,8 +104,7 @@ let unlisten: UnlistenFn | null = null;
 
 onMounted(async () => {
   unlisten = await events.onModProgress(onProgress);
-  const settings = await api.launcherSettings().catch(() => null);
-  hasCurseforgeKey.value = Boolean(settings?.curseforge_api_key);
+  hasCurseforgeKey.value = await api.hasCurseforgeKey().catch(() => false);
   void api
     .modGameVersions()
     .then((list) => (gameVersions.value = list))
@@ -176,6 +175,16 @@ const categoryOptions = computed(() =>
 );
 
 async function search(more: boolean) {
+  // The key can live in settings or the environment; without either one the
+  // backend would only return a key error, so never send the request.
+  if (source.value === "curseforge" && !hasCurseforgeKey.value) {
+    hits.value = [];
+    total.value = 0;
+    loaded.value = true;
+    searching.value = false;
+    loadingMore.value = false;
+    return;
+  }
   if (more && (searching.value || loadingMore.value)) return;
   const serial = more ? requestId : ++requestId;
   const offset = more ? hits.value.length : 0;

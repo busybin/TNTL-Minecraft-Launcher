@@ -76,12 +76,28 @@ library; nothing is sent on startup.
 | Host | Purpose |
 |---|---|
 | `api.mojang.com`, `sessionserver.mojang.com` | nickname to UUID, signed skin texture |
+| `textures.minecraft.net` | skin and cape PNGs referenced by the signed texture property |
+| `skinsystem.ely.by`, `textures.ely.by` | texture PNGs returned by the ely.by lookup |
+| `cdn.mineskin.org`, `textures.mineskin.org` | texture PNGs in the MineSkin browse list |
 | `skinsystem.ely.by` | community skin mirror, used when Mojang has no texture |
 | `api.mineskin.org` | public skin library shown in the skin dialog |
 
 ely.by and MineSkin are community services, not Mojang. Uploading a skin or
 switching a cape still goes through the official services API; only looking up
 someone else's texture uses the fallbacks.
+
+### Launcher self-update
+
+Checked only when the user opens Settings and asks for it. The release feed and
+its assets are pinned to the repository in `tntl-app::update::REPO`; a host alone
+is never enough to accept an asset.
+
+| Host | Purpose |
+|---|---|
+| `api.github.com` | release feed |
+| `github.com` | release asset download |
+| `objects.githubusercontent.com` | release asset CDN |
+| `release-assets.githubusercontent.com` | release asset CDN (redirect target) |
 
 ### Links opened in the browser
 

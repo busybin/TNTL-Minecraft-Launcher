@@ -19,6 +19,10 @@ use tntl_modpack::{PackEvent, PackLoader, PackReport};
 use tntl_source::{DownloadOutcome, DownloadRequest, Http, SourceError, endpoints};
 use tntl_store::safe_relative;
 
+/// Bounds for the sizes an FTB version manifest may publish.
+const MAX_PACK_FILE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+const MAX_PACK_TOTAL_BYTES: u64 = 16 * 1024 * 1024 * 1024;
+
 #[derive(Debug, Error)]
 pub enum FtbError {
     #[error(transparent)]
@@ -260,7 +264,23 @@ impl Ftb {
         })?;
         let files = unique_client_files(version);
         let files_total = files.len();
-        let bytes_total: u64 = files.iter().map(|file| file.size).sum();
+        for file in &files {
+            if file.size > MAX_PACK_FILE_BYTES {
+                return Err(FtbError::Invalid(format!(
+                    "{} is larger than {MAX_PACK_FILE_BYTES} bytes",
+                    file.path
+                )));
+            }
+        }
+        let bytes_total = files
+            .iter()
+            .try_fold(0_u64, |sum, file| sum.checked_add(file.size))
+            .ok_or_else(|| FtbError::Invalid("pack file sizes overflow".to_string()))?;
+        if bytes_total > MAX_PACK_TOTAL_BYTES {
+            return Err(FtbError::Invalid(format!(
+                "pack is larger than {MAX_PACK_TOTAL_BYTES} bytes"
+            )));
+        }
         let workers = concurrency.clamp(1, 32).min(files.len().max(1));
         let next = AtomicUsize::new(0);
         let downloaded = AtomicUsize::new(0);
@@ -470,7 +490,7 @@ fn pack_from_raw(raw: RawPack) -> Pack {
                 .map(|target| target.version.clone())
         })
         .unwrap_or_default();
-    let versions = raw
+    let mut versions = raw
         .versions
         .into_iter()
         .map(|version| {
@@ -498,7 +518,11 @@ fn pack_from_raw(raw: RawPack) -> Pack {
                 game_version,
             }
         })
-        .collect();
+        .collect::<Vec<_>>();
+    // The catalogue does not promise an order. `latest()` and
+    // `versions_after()` index this list, so an unsorted response could install
+    // the oldest build and report "no updates" forever.
+    versions.sort_by_key(|version| (version.updated, version.id));
     Pack {
         id: raw.id,
         name: raw.name,

@@ -37,15 +37,21 @@ const CURSEFORGE_KEYS = "https://console.curseforge.com/?#/api-keys";
 function openGuide(url: string) {
   void api.openUrl(url);
 }
-const savingSettings = ref(false);
-const settingsStatus = ref<string | null>(null);
+type SettingsCard = "appearance" | "launcher" | "microsoft" | "curseforge" | "network";
+const savingCard = ref<SettingsCard | null>(null);
+const cardStatus = ref<Partial<Record<SettingsCard, string | null>>>({});
 const appVersion = ref("");
 const update = ref<UpdateStatus | null>(null);
 const updateBusy = ref(false);
+const updateDone = ref(0);
 const updateStatusText = ref<string | null>(null);
+let updateUnlisten: UnlistenFn | null = null;
 
 async function checkUpdate() {
   updateBusy.value = true;
+  // A failed re-check must not leave the previous release and its install
+  // button on screen as if they were fresh.
+  update.value = null;
   updateStatusText.value = t("update.checking");
   try {
     const status = await api.updateCheck();
@@ -64,8 +70,12 @@ async function installUpdate() {
   const asset = update.value?.release?.asset;
   if (!asset) return;
   updateBusy.value = true;
+  updateDone.value = 0;
   updateStatusText.value = t("update.installing");
   try {
+    updateUnlisten = await events.onUpdateProgress(({ done }) => {
+      updateDone.value = done;
+    });
     const file = await api.updateDownload(asset);
     const action = await api.updateApply(file);
     if (action.startsWith("package:") || action.startsWith("manual:")) {
@@ -81,6 +91,9 @@ async function installUpdate() {
   } catch (cause) {
     updateStatusText.value = `${t("update.failed")}: ${String(cause)}`;
   } finally {
+    updateUnlisten?.();
+    updateUnlisten = null;
+    updateDone.value = 0;
     updateBusy.value = false;
   }
 }
@@ -124,44 +137,56 @@ watch(
   },
 );
 
-async function saveSettings() {
-  const token = ++settingsRequest;
-  savingSettings.value = true;
-  settingsStatus.value = null;
-  try {
-    const saved = await api.saveLauncherSettings({
-      ...local.value,
-      concurrency: Math.min(32, Math.max(1, Math.round(Number(local.value.concurrency) || 8))),
-    });
-    if (token !== settingsRequest) return;
-    local.value = saved;
-    emit("settings", saved);
-    settingsStatus.value = t("settings.saved");
-  } catch (cause) {
-    if (token !== settingsRequest) return;
-    settingsStatus.value = String(cause);
-  } finally {
-    if (token === settingsRequest) savingSettings.value = false;
-  }
-}
-
-/** Save one changed field without persisting edits from other panels, and
+/** Save one card's fields without persisting edits from other cards, and
  *  ignore a response that a later click has already superseded. */
-async function persistSettings(patch: Partial<LauncherSettings>) {
+async function persistSettings(card: SettingsCard, patch: Partial<LauncherSettings>) {
   const token = ++settingsRequest;
-  savingSettings.value = true;
-  settingsStatus.value = null;
+  savingCard.value = card;
+  cardStatus.value = { ...cardStatus.value, [card]: null };
   try {
     const saved = await api.saveLauncherSettings({ ...props.settings, ...patch });
     if (token !== settingsRequest) return;
+    for (const key of Object.keys(patch) as (keyof LauncherSettings)[]) {
+      (local.value as unknown as Record<string, unknown>)[key] = (saved as unknown as Record<string, unknown>)[key];
+    }
     emit("settings", saved);
-    settingsStatus.value = t("settings.saved");
+    cardStatus.value = { ...cardStatus.value, [card]: t("settings.saved") };
   } catch (cause) {
     if (token !== settingsRequest) return;
-    settingsStatus.value = String(cause);
+    cardStatus.value = { ...cardStatus.value, [card]: String(cause) };
   } finally {
-    if (token === settingsRequest) savingSettings.value = false;
+    if (token === settingsRequest) savingCard.value = null;
   }
+}
+
+function saveLauncher() {
+  return persistSettings("launcher", {
+    concurrency: Math.min(32, Math.max(1, Math.round(Number(local.value.concurrency) || 8))),
+    hide_on_launch: local.value.hide_on_launch,
+    quit_on_launch: local.value.quit_on_launch,
+  });
+}
+
+function saveMicrosoft() {
+  return persistSettings("microsoft", { msa_client_id: local.value.msa_client_id?.trim() || null });
+}
+
+function saveCurseforge() {
+  return persistSettings("curseforge", { curseforge_api_key: local.value.curseforge_api_key?.trim() || null });
+}
+
+async function saveNetwork() {
+  const url = local.value.proxy_url?.trim() ?? "";
+  if (local.value.proxy_mode !== "none" && !url) {
+    cardStatus.value = { ...cardStatus.value, network: t("settings.proxyUrlRequired") };
+    return;
+  }
+  await persistSettings("network", {
+    proxy_mode: local.value.proxy_mode,
+    proxy_url: local.value.proxy_mode === "none" ? null : url,
+    proxy_username: local.value.proxy_mode === "none" ? null : local.value.proxy_username?.trim() || null,
+    proxy_password: local.value.proxy_mode === "none" ? null : local.value.proxy_password,
+  });
 }
 
 const backgroundBusy = ref(false);
@@ -174,7 +199,7 @@ const backgroundName = computed(() => {
 
 async function applyTheme(theme: string) {
   local.value.theme = theme;
-  await persistSettings({ theme });
+  await persistSettings("appearance", { theme });
 }
 
 async function chooseBackground() {
@@ -182,14 +207,14 @@ async function chooseBackground() {
   if (!path) return;
   backgroundBusy.value = true;
   local.value.background = path;
-  await persistSettings({ background: path });
+  await persistSettings("appearance", { background: path });
   backgroundBusy.value = false;
 }
 
 async function clearBackground() {
   backgroundBusy.value = true;
   local.value.background = null;
-  await persistSettings({ background: null });
+  await persistSettings("appearance", { background: null });
   backgroundBusy.value = false;
 }
 
@@ -317,6 +342,8 @@ onMounted(async () => {
 
 onUnmounted(() => {
   unlisteners.forEach((unlisten) => unlisten());
+  updateUnlisten?.();
+  updateUnlisten = null;
 });
 
 async function copyRoot() {
@@ -385,15 +412,21 @@ async function copyRoot() {
           <small class="mono background-name" :title="local.background ?? ''">{{ backgroundName }}</small>
         </div>
         <div class="row-actions">
-          <button class="ghost small" :disabled="backgroundBusy" @click="chooseBackground">
+          <button class="ghost small" :disabled="backgroundBusy || savingCard === 'appearance'" @click="chooseBackground">
             <Icon name="image" :size="13" /> {{ t("settings.chooseBackground") }}
           </button>
-          <button v-if="local.background" class="ghost small" :disabled="backgroundBusy" @click="clearBackground">
+          <button
+            v-if="local.background"
+            class="ghost small"
+            :disabled="backgroundBusy || savingCard === 'appearance'"
+            @click="clearBackground"
+          >
             <Icon name="trash" :size="13" /> {{ t("settings.clearBackground") }}
           </button>
         </div>
       </div>
       <p class="hint">{{ t("settings.backgroundHint") }}</p>
+      <p v-if="cardStatus.appearance" class="hint">{{ cardStatus.appearance }}</p>
     </section>
 
     <section class="card panel">
@@ -442,10 +475,10 @@ async function copyRoot() {
       </div>
 
       <div class="setting-actions">
-        <button class="primary small" :disabled="savingSettings" @click="saveSettings">
-          {{ savingSettings ? t("editor.working") : t("settings.save") }}
+        <button class="primary small" :disabled="savingCard === 'launcher'" @click="saveLauncher">
+          {{ savingCard === "launcher" ? t("editor.working") : t("settings.saveLauncher") }}
         </button>
-        <span v-if="settingsStatus" class="hint">{{ settingsStatus }}</span>
+        <span v-if="cardStatus.launcher" class="hint">{{ cardStatus.launcher }}</span>
       </div>
     </section>
 
@@ -479,10 +512,10 @@ async function copyRoot() {
       </div>
 
       <div class="setting-actions">
-        <button class="primary small" :disabled="savingSettings" @click="saveSettings">
-          {{ savingSettings ? t("editor.working") : t("settings.save") }}
+        <button class="primary small" :disabled="savingCard === 'microsoft'" @click="saveMicrosoft">
+          {{ savingCard === "microsoft" ? t("editor.working") : t("settings.saveMicrosoft") }}
         </button>
-        <span v-if="settingsStatus" class="hint">{{ settingsStatus }}</span>
+        <span v-if="cardStatus.microsoft" class="hint">{{ cardStatus.microsoft }}</span>
       </div>
     </section>
 
@@ -517,10 +550,10 @@ async function copyRoot() {
       </div>
 
       <div class="setting-actions">
-        <button class="primary small" :disabled="savingSettings" @click="saveSettings">
-          {{ savingSettings ? t("editor.working") : t("settings.save") }}
+        <button class="primary small" :disabled="savingCard === 'curseforge'" @click="saveCurseforge">
+          {{ savingCard === "curseforge" ? t("editor.working") : t("settings.saveCurseforge") }}
         </button>
-        <span v-if="settingsStatus" class="hint">{{ settingsStatus }}</span>
+        <span v-if="cardStatus.curseforge" class="hint">{{ cardStatus.curseforge }}</span>
       </div>
     </section>
 
@@ -574,10 +607,10 @@ async function copyRoot() {
       </div>
 
       <div class="setting-actions">
-        <button class="primary small" :disabled="savingSettings" @click="saveSettings">
-          {{ savingSettings ? t("editor.working") : t("settings.save") }}
+        <button class="primary small" :disabled="savingCard === 'network'" @click="saveNetwork">
+          {{ savingCard === "network" ? t("editor.working") : t("settings.saveNetwork") }}
         </button>
-        <span v-if="settingsStatus" class="hint">{{ settingsStatus }}</span>
+        <span v-if="cardStatus.network" class="hint">{{ cardStatus.network }}</span>
       </div>
     </section>
 
@@ -609,6 +642,11 @@ async function copyRoot() {
       </header>
 
       <p v-if="update?.note" class="hint">{{ update.note }}</p>
+      <p v-if="update" class="hint">
+        <span class="badge" :class="{ ok: update.signed }">
+          {{ update.signed ? t("update.signed") : t("update.digestOnly") }}
+        </span>
+      </p>
       <p v-if="update?.release" class="hint">
         {{ update.release.title }} · {{ update.release.published_at }}
       </p>
@@ -638,6 +676,12 @@ async function copyRoot() {
         </button>
         <span v-if="updateStatusText" class="hint">{{ updateStatusText }}</span>
       </div>
+      <TransferBar
+        v-if="updateBusy && updateDone"
+        :label="t('update.installing')"
+        :done="updateDone"
+        :total="update?.release?.asset?.size ?? null"
+      />
     </section>
 
     <section class="card panel">
@@ -910,54 +954,6 @@ code {
 .download-row select {
   flex: 1;
   min-width: 0;
-}
-
-.progress-block {
-  display: flex;
-  flex-direction: column;
-  gap: 7px;
-  padding: 12px;
-  border-radius: 12px;
-  border: 1px solid var(--border);
-  background: var(--field-soft);
-}
-
-.progress-head {
-  display: flex;
-  justify-content: space-between;
-  gap: 8px;
-  font-size: 11.5px;
-  color: var(--muted);
-}
-
-.bar {
-  height: 6px;
-  border-radius: 999px;
-  background: var(--surface-5);
-  overflow: hidden;
-}
-
-.fill {
-  height: 100%;
-  border-radius: 999px;
-  background: linear-gradient(90deg, var(--teal), var(--accent));
-  box-shadow: 0 0 14px rgba(111, 220, 111, 0.5);
-  transition: width 160ms ease;
-}
-
-.progress-foot {
-  display: flex;
-  justify-content: space-between;
-  gap: 10px;
-  font-size: 10.5px;
-  color: var(--muted-2);
-  overflow: hidden;
-}
-
-.progress-foot span {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .banner {

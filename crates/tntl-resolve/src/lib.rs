@@ -172,11 +172,44 @@ impl LaunchPlan {
     /// classpath, warnings) is kept so the plan stays useful for debugging.
     pub fn redacted(&self) -> Self {
         const SECRET_FLAGS: [&str; 2] = ["--accessToken", "--session"];
-        fn redact(args: &[String]) -> Vec<String> {
+        // Tokens in the real world are long; a shorter value would mask far
+        // too much of an argument list if matched by value.
+        const MIN_SECRET_LEN: usize = 8;
+
+        fn collect(args: &[String]) -> HashSet<String> {
+            let mut found = HashSet::new();
+            for (index, arg) in args.iter().enumerate() {
+                if SECRET_FLAGS.contains(&arg.as_str())
+                    && let Some(value) = args.get(index + 1)
+                {
+                    found.insert(value.clone());
+                }
+                if let Some(value) = arg.strip_prefix("--accessToken=").filter(|value| !value.is_empty()) {
+                    found.insert(value.to_string());
+                }
+                // Legacy sessions are `token:<access token>:<uuid>`.
+                if let Some(value) = arg.strip_prefix("token:") {
+                    let token = value.split(':').next().unwrap_or_default();
+                    if !token.is_empty() {
+                        found.insert(token.to_string());
+                    }
+                }
+            }
+            found.retain(|value| value.len() >= MIN_SECRET_LEN);
+            found
+        }
+
+        fn contains_secret(value: &str, secrets: &HashSet<String>) -> bool {
+            secrets
+                .iter()
+                .any(|secret| value.contains(secret.as_str()))
+        }
+
+        fn redact(args: &[String], secrets: &HashSet<String>) -> Vec<String> {
             let mut out = Vec::with_capacity(args.len());
             let mut mask_next = false;
             for arg in args {
-                if mask_next {
+                if mask_next || contains_secret(arg, secrets) {
                     out.push("<redacted>".to_string());
                     mask_next = false;
                     continue;
@@ -186,12 +219,21 @@ impl LaunchPlan {
             }
             out
         }
+
+        let secrets: HashSet<String> = collect(&self.game_args)
+            .into_iter()
+            .chain(collect(&self.jvm_args))
+            .collect();
         let mut plan = self.clone();
-        plan.game_args = redact(&plan.game_args);
-        plan.jvm_args = redact(&plan.jvm_args);
+        plan.game_args = redact(&plan.game_args, &secrets);
+        plan.jvm_args = redact(&plan.jvm_args, &secrets);
         for (key, value) in plan.env.iter_mut() {
             let upper = key.to_ascii_uppercase();
-            if upper.contains("TOKEN") || upper.contains("SECRET") || upper.contains("PASSWORD") {
+            if upper.contains("TOKEN")
+                || upper.contains("SECRET")
+                || upper.contains("PASSWORD")
+                || contains_secret(value, &secrets)
+            {
                 *value = "<redacted>".to_string();
             }
         }
@@ -1221,5 +1263,35 @@ mod tests {
         assert!(redacted.env["LAUNCHER_TOKEN"] == "<redacted>");
         // The original plan keeps the real values; only the copy is masked.
         assert!(plan.game_args.join(" ").contains("secret-token"));
+    }
+
+    #[test]
+    fn redacted_plan_masks_tokens_passed_by_value() {
+        let plan = LaunchPlan {
+            version_id: "1.20.1".to_string(),
+            java: PathBuf::from("/usr/bin/java"),
+            jvm_args: Vec::new(),
+            main_class: "net.minecraft.client.main.Main".to_string(),
+            classpath: Vec::new(),
+            natives_dir: PathBuf::from("/tmp/natives"),
+            natives: Vec::new(),
+            game_args: vec![
+                "--accessToken=inline-secret-token".to_string(),
+                "--username".to_string(),
+                "inline-secret-token".to_string(),
+                "token:inline-secret-token:uuid-1234".to_string(),
+            ],
+            working_dir: PathBuf::from("/tmp"),
+            env: BTreeMap::new(),
+            asset_index: None,
+            asset_dir: PathBuf::from("/tmp/assets"),
+            legacy_assets: None,
+            warnings: Vec::new(),
+            missing: Vec::new(),
+        };
+        let joined = plan.redacted().game_args.join(" ");
+        assert!(!joined.contains("inline-secret-token"), "{joined}");
+        assert!(joined.contains("--username"));
+        assert!(plan.game_args.join(" ").contains("inline-secret-token"));
     }
 }

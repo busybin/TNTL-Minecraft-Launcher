@@ -447,7 +447,9 @@ pub fn path(dir: &Path, file: &str) -> Result<std::path::PathBuf, ContentError> 
     Ok(dir.join(file))
 }
 
-/// Delete one file or unzipped pack folder from a content directory.
+/// Delete one file or unzipped pack folder from a content directory. `file`
+/// must be a single name; the last component is never followed, so a link is
+/// unlinked itself and a linked parent escaping `dir` is refused.
 pub fn remove(dir: &Path, file: &str) -> Result<(), ContentError> {
     if file.is_empty()
         || file == "."
@@ -459,16 +461,10 @@ pub fn remove(dir: &Path, file: &str) -> Result<(), ContentError> {
         return Err(ContentError::InvalidName(file.to_string()));
     }
     let path = dir.join(file);
-    if path.is_dir() {
-        fs::remove_dir_all(&path).map_err(|error| io_error(&path, error))
-    } else if path.is_file() {
-        fs::remove_file(&path).map_err(|error| io_error(&path, error))
-    } else {
-        Err(ContentError::Io {
-            path,
-            source: io::Error::new(io::ErrorKind::NotFound, "no such file"),
-        })
-    }
+    // Keep the old not-found error: `remove_within` treats a missing parent as
+    // a no-op, which would otherwise hide a typo in the file name.
+    fs::symlink_metadata(&path).map_err(|error| io_error(&path, error))?;
+    tntl_store::remove_within(dir, &path).map_err(|error| io_error(&path, error))
 }
 
 /// Write `png` over the default player skin through a resource pack and switch
@@ -1001,6 +997,20 @@ mod tests {
         assert!(remove(&dir, "a/b.zip").is_err());
         assert!(remove(&dir, "").is_err());
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn remove_unlinks_a_link_instead_of_its_target() {
+        let dir = temp_dir("remove-link");
+        let outside = temp_dir("remove-link-out");
+        fs::write(outside.join("keep.zip"), b"keep").unwrap();
+        std::os::unix::fs::symlink(outside.join("keep.zip"), dir.join("link.zip")).unwrap();
+        remove(&dir, "link.zip").unwrap();
+        assert!(fs::symlink_metadata(dir.join("link.zip")).is_err());
+        assert!(outside.join("keep.zip").is_file());
+        fs::remove_dir_all(dir).unwrap();
+        fs::remove_dir_all(outside).unwrap();
     }
 
     #[test]

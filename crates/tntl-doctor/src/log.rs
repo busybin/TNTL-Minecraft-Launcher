@@ -352,10 +352,9 @@ fn collect(lines: &[&str], lower: &[String], counts: &Counts) -> Vec<Finding> {
     // The report is appended at the end of the log, so the last header wins and
     // only exceptions below it belong to the crash. Scanning from the top used
     // to return unrelated noise from earlier in the run.
-    if findings.iter().all(|finding| finding.code != "mod_crash")
-        && let Some(header) = lower
-            .iter()
-            .rposition(|line| line.contains("---- minecraft crash report ----"))
+    if let Some(header) = lower
+        .iter()
+        .rposition(|line| line.contains("---- minecraft crash report ----"))
         && let Some(index) = lines
             .iter()
             .enumerate()
@@ -366,6 +365,10 @@ fn collect(lines: &[&str], lower: &[String], counts: &Counts) -> Vec<Finding> {
             })
             .map(|(index, _)| index)
     {
+        // A crash report naming the mod is stronger evidence than an earlier
+        // heuristic line. Keep only this attributed finding, otherwise the
+        // user gets sent after the wrong jar.
+        findings.retain(|finding| finding.code != "mod_crash");
         let culprit = failing_mod(lines);
         let message = culprit
             .as_ref()

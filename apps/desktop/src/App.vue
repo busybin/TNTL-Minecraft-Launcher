@@ -370,7 +370,7 @@ async function showLog(name: string) {
   try {
     const text = await api.readInstanceLog(name);
     if (token !== logRequest) return;
-    consoleLines.value = text ? text.split("\n") : [t("app.noLog")];
+    consoleLines.value = text ? text.replace(/\n$/, "").split("\n") : [t("app.noLog")];
   } catch (cause) {
     if (token !== logRequest) return;
     consoleLines.value = [String(cause)];
@@ -782,7 +782,9 @@ async function onFirstRunDone(games: string | null) {
   session.value = await api.session().catch(() => null);
   settings.value = await api.launcherSettings().catch(() => settings.value);
   applyTheme(settings.value.theme);
-  onboardingOpen.value = false;
+  // Picking the data folder is only step one; decide the wizard after the
+  // fresh root's settings have been loaded.
+  onboardingOpen.value = !(session.value?.onboarded || settings.value.onboarded);
   await refresh();
   if (games) openImport(games);
 }
@@ -1122,7 +1124,7 @@ onUnmounted(() => {
         <div class="archive-actions">
           <button class="ghost" @click="archiveOpen = false">{{ t("action.cancel") }}</button>
           <button class="primary" :disabled="archiveBusy || !archiveName.trim()" @click="confirmArchive">
-            {{ archiveBusy ? t("editor.working") : t("instances.import") }}
+            {{ archiveBusy ? t("editor.working") : t("instances.importArchive") }}
           </button>
         </div>
       </section>
@@ -1187,6 +1189,8 @@ onUnmounted(() => {
         @focusin="holdToast"
         @focusout="armToast"
       >{{ toast }}</div>
+    </Transition>
+    <Transition name="toast">
       <div v-if="removedFolder" class="removed-banner">
         <div class="removed-text">
           <span>{{ t("app.removedKept", { name: removedFolder.name }) }}</span>

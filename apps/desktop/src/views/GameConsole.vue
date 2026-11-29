@@ -53,6 +53,20 @@ function schedule() {
 
 watch(() => props.lines, schedule);
 watch(() => props.lines.length, schedule);
+// Diagnostics belong to one log. A report from the previous instance must
+// not linger under the new instance's title.
+watch(
+  () => props.instance,
+  () => {
+    request += 1;
+    analysis.value = null;
+    pending = false;
+    if (timer) {
+      window.clearTimeout(timer);
+      timer = undefined;
+    }
+  },
+);
 
 onBeforeUnmount(() => {
   if (timer) window.clearTimeout(timer);
@@ -255,34 +269,6 @@ header strong {
   padding: 7px 12px;
 }
 
-.body {
-  flex: 1;
-  min-height: 0;
-  padding: 14px 18px;
-  font-size: 11.5px;
-  line-height: 1.62;
-  background: var(--console-bg);
-}
-
-.line {
-  margin: 0;
-  white-space: pre-wrap;
-  word-break: break-all;
-  color: var(--log-text);
-}
-
-.line.err {
-  color: var(--log-err);
-}
-
-.line.warn {
-  color: var(--log-warn);
-}
-
-.line.ok {
-  color: var(--log-ok);
-}
-
 .note {
   color: var(--muted);
 }
@@ -295,25 +281,6 @@ footer {
   align-items: center;
   flex-wrap: wrap;
   background: var(--surface-1);
-}
-
-.follow {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 11px;
-  color: var(--accent);
-}
-
-.follow i {
-  width: 5px;
-  height: 5px;
-  border-radius: 50%;
-  background: currentColor;
-}
-
-.follow.paused {
-  color: var(--muted-2);
 }
 
 .duration {

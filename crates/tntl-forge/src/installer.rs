@@ -400,7 +400,9 @@ fn download_installer(
         // a truncated copy from an interrupted run would fail the sidecar
         // check on every later attempt. Drop it and fetch once more.
         for attempt in 0..2 {
-            match installer.http.download(&DownloadRequest::new(&url, &path), &mut |_| {}) {
+            // The installer's hash arrives in a `.sha1` sidecar below.
+            let request = DownloadRequest::new(&url, &path).with_external_verification();
+            match installer.http.download(&request, &mut |_| {}) {
                 Ok(_) => match verify_sidecar(installer.http, &url, &path) {
                     Ok(()) => {
                         progress(event(
@@ -428,17 +430,16 @@ fn download_installer(
     Err(SourceError::Status { url, status: 404 }.into())
 }
 
-/// Maven publishes `<file>.sha1` next to every artifact; check it when present.
+/// Maven publishes `<file>.sha1` next to every artifact. A missing or empty
+/// sidecar is a verification failure, not a reason to trust the installer.
 fn verify_sidecar(http: &Http, url: &str, path: &Path) -> Result<(), ForgeError> {
     let sidecar = format!("{url}.sha1");
-    let body = match http.get_bytes(&sidecar, 4096) {
-        Ok(body) => body,
-        Err(SourceError::Status { status: 404, .. }) => return Ok(()),
-        Err(error) => return Err(error.into()),
-    };
+    let body = http.get_bytes(&sidecar, 4096)?;
     let expected = String::from_utf8_lossy(&body).trim().to_string();
     if expected.is_empty() {
-        return Ok(());
+        return Err(ForgeError::Inconsistent(format!(
+            "{sidecar} is empty; the installer cannot be verified"
+        )));
     }
     let actual = sha1_file(path).map_err(|source| io(path, source))?;
     if !actual.eq_ignore_ascii_case(&expected) {
@@ -468,6 +469,8 @@ fn installer_download_libraries(
         let mut request = DownloadRequest::new(artifact.url, artifact.dest);
         if let Some(sha1) = artifact.sha1 {
             request = request.with_sha1(sha1);
+        } else {
+            request = request.with_size_check_only();
         }
         if let Some(size) = artifact.size {
             request = request.with_size(size);

@@ -56,6 +56,10 @@ pub struct UpdateStatus {
     pub release: Option<UpdateRelease>,
     /// Why no asset was picked, for the UI to explain.
     pub note: Option<String>,
+    /// This build will verify a detached signature and the chosen release
+    /// publishes one. The UI shows it so "downloaded" is not mistaken for
+    /// "verified" in a digest-only build.
+    pub signed: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -147,6 +151,7 @@ pub fn check_with(kind: InstallKind) -> Result<UpdateStatus> {
             available: false,
             release: None,
             note: Some("no release found".to_string()),
+            signed: false,
         });
     };
     let (asset, note) = match pick_asset(&release.assets, kind) {
@@ -160,10 +165,16 @@ pub fn check_with(kind: InstallKind) -> Result<UpdateStatus> {
             )),
         ),
     };
+    let signed = update_public_key().is_some()
+        && asset
+            .as_ref()
+            .and_then(|asset| asset.signature_url.as_deref())
+            .is_some_and(|url| !url.trim().is_empty());
     Ok(UpdateStatus {
         current,
         latest,
         available: latest > current,
+        signed,
         release: Some(UpdateRelease {
             tag: release.tag_name.clone(),
             version: latest,
@@ -269,17 +280,22 @@ pub fn download(asset: &UpdateAsset, dir: &Path, progress: &mut dyn FnMut(u64)) 
     }
     let dest = dir.join(&name);
     std::fs::create_dir_all(dir).with_context(|| format!("cannot create {}", dir.display()))?;
-    // Without a digest the only check would be a size the same response
-    // provides; require at least one of them and never reuse an old file.
+    // A size alone cannot authenticate a release asset. Require GitHub's
+    // digest or a detached signature; the signature also covers the digest.
     let digest = asset.digest.as_deref().and_then(|value| value.strip_prefix("sha256:"));
-    if digest.is_none() && asset.size == 0 {
-        bail!("the release does not publish a checksum for this file");
+    let has_signature = asset
+        .signature_url
+        .as_deref()
+        .is_some_and(|url| !url.trim().is_empty());
+    if digest.is_none_or(|value| value.trim().is_empty()) && !has_signature {
+        bail!("the release does not publish a checksum or signature for this file");
     }
     if dest.exists() {
         let _ = std::fs::remove_file(&dest);
     }
     let http = Http::new().context("cannot create the HTTP client")?;
-    let mut request = DownloadRequest::new(&asset.url, &dest);
+    // The SHA-256 digest from the release is checked below, after the file lands.
+    let mut request = DownloadRequest::new(&asset.url, &dest).with_external_verification();
     if asset.size > 0 {
         request = request.with_size(asset.size);
     }

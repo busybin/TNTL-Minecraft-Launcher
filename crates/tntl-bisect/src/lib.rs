@@ -444,8 +444,14 @@ impl Session {
             },
             Stage::Verify(module) => {
                 if crashed {
-                    self.finish(Report::Interaction {
-                        suspects: vec![module],
+                    // Removing this jar still crashes, so it is excluded as a
+                    // sole cause. Naming it as the only suspect was the exact
+                    // opposite of what the verification test proved.
+                    self.finish(Report::Inconclusive {
+                        reason: format!(
+                            "{} alone is not the culprit: the remaining set still crashes",
+                            self.assembly.key(module)
+                        ),
                         tests: self.tests,
                     });
                 } else {

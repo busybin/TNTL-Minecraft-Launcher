@@ -26,6 +26,9 @@ const emit = defineEmits<{ close: []; installed: [name: string] }>();
 
 const props = defineProps<{ initialPath?: string | null }>();
 
+/** Where a CurseForge API key is issued. */
+const CURSEFORGE_KEYS = "https://console.curseforge.com/?#/api-keys";
+
 const path = ref(props.initialPath ?? "");
 const name = ref("");
 const info = ref<ModpackInfo | null>(null);
@@ -61,6 +64,8 @@ const ftbLoading = ref(false);
 const ftbError = ref<string | null>(null);
 const ftbChoice = ref<Record<number, number>>({});
 
+/** CurseForge needs the user's own key, so the source is gated on it. */
+const hasCurseforgeKey = ref(false);
 const cursePacks = ref<CursePack[]>([]);
 const curseTotal = ref(0);
 const curseOffset = ref(0);
@@ -100,9 +105,10 @@ watch(
 function curseFile(pack: CursePack): number | null {
   const chosen = curseChoice.value[pack.project_id];
   if (chosen && pack.files.some((file) => file.file_id === chosen)) return chosen;
-  // The backend sorts files newest first; install the newest build unless the
-  // user picked another one instead of silently falling back to the oldest.
-  return pack.files.length ? pack.files[0].file_id : null;
+  // The backend sorts files by file_date ascending: the newest is last.
+  const releases = pack.files.filter((file) => file.release_type === 1);
+  const latest = releases.length ? releases[releases.length - 1] : pack.files[pack.files.length - 1];
+  return latest ? latest.file_id : null;
 }
 
 function curseLabel(file: CursePack["files"][number]): string {
@@ -112,6 +118,12 @@ function curseLabel(file: CursePack["files"][number]): string {
 }
 
 async function searchCurse(next = 0) {
+  if (!hasCurseforgeKey.value) {
+    cursePacks.value = [];
+    curseTotal.value = 0;
+    curseError.value = null;
+    return;
+  }
   curseLoading.value = true;
   curseError.value = null;
   try {
@@ -372,6 +384,7 @@ function onInstall({ job, event }: JobEvent<InstallEvent>) {
 }
 
 onMounted(async () => {
+  hasCurseforgeKey.value = await api.hasCurseforgeKey().catch(() => false);
   for (const listen of [
     () => events.onInstallProgress(onInstall),
     () => events.onPackProgress(onPack),
@@ -492,7 +505,13 @@ onUnmounted(() => {
         </template>
 
         <template v-else-if="source === 'curseforge'">
-          <div v-if="cursePacks.length" class="pack-list">
+          <p v-if="!hasCurseforgeKey" class="hint row sort-row">
+            {{ t("modrinth.needKey") }}
+            <button class="ghost small" type="button" @click="api.openUrl(CURSEFORGE_KEYS)">
+              <Icon name="external" :size="13" /> {{ t("settings.curseforgeGuide") }}
+            </button>
+          </p>
+          <div v-if="hasCurseforgeKey && cursePacks.length" class="pack-list">
             <article v-for="pack in cursePacks" :key="pack.project_id" class="pack-card">
               <img
                 v-if="pack.icon_url && icons[pack.icon_url]"
@@ -525,8 +544,8 @@ onUnmounted(() => {
               </button>
             </article>
           </div>
-          <p v-else-if="!curseLoading" class="hint">{{ t("modpack.noResults") }}</p>
-          <div v-if="curseTotal > cursePacks.length" class="pager">
+          <p v-else-if="hasCurseforgeKey && !curseLoading" class="hint">{{ t("modpack.noResults") }}</p>
+          <div v-if="hasCurseforgeKey && curseTotal > cursePacks.length" class="pager">
             <button class="ghost small" :disabled="curseOffset === 0 || curseLoading" @click="searchCurse(Math.max(0, curseOffset - 20))">
               {{ t("modpack.prev") }}
             </button>

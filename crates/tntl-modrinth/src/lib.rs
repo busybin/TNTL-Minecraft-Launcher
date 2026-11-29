@@ -653,8 +653,11 @@ impl<'a> Modrinth<'a> {
         if filter.has_game_version() {
             body["game_versions"] = serde_json::json!([filter.game_version.trim()]);
         }
-        if filter.has_loader() {
-            body["loaders"] = serde_json::json!([filter.loader]);
+        // A mod installed through an accepted loader (Quilt via Fabric,
+        // NeoForge 1.20.1 via Forge) must get updates through that loader too.
+        let loaders = filter.loaders();
+        if !loaders.is_empty() {
+            body["loaders"] = serde_json::json!(loaders);
         }
         let payload = serde_json::to_string(&body).unwrap_or_else(|_| "{}".to_string());
         let bytes = self.http.post_json(&url, &payload)?;
@@ -900,12 +903,32 @@ impl<'a> Modrinth<'a> {
             });
 
             if kind == ProjectKind::Mod {
-                queue.extend(required_dependencies(&version).into_iter().map(|dependency| Target {
-                    project: dependency.project,
-                    version_id: dependency.version_id,
-                    dependency: true,
-                    replace: false,
-                }));
+                for dependency in required_dependencies(&version) {
+                    let mut dependency = dependency;
+                    if dependency.project.is_empty() {
+                        let id = dependency.version_id.as_deref().ok_or_else(|| {
+                            ModrinthError::Invalid(format!(
+                                "required dependency of {} has no project or version",
+                                version.id
+                            ))
+                        })?;
+                        match self.version(id) {
+                            Ok(resolved) => dependency.project = resolved.project_id,
+                            Err(error) => {
+                                // An unresolvable optional detail of a required
+                                // dependency must not fail the main install.
+                                eprintln!("skipping unresolved dependency {id}: {error:#}");
+                                continue;
+                            }
+                        }
+                    }
+                    queue.push_back(Target {
+                        project: dependency.project,
+                        version_id: dependency.version_id,
+                        dependency: true,
+                        replace: false,
+                    });
+                }
             }
         }
         Ok(installed)
@@ -976,16 +999,23 @@ fn update_for(local: &LocalMod, version: &Version, kind: ProjectKind) -> Option<
     })
 }
 
-/// Required dependencies of a version, in declaration order.
+/// Required dependencies of a version, in declaration order. An entry that
+/// only names a `version_id` keeps an empty project here; the caller resolves
+/// it before queuing, so this stays a pure function for tests.
 fn required_dependencies(version: &Version) -> Vec<Target> {
     version
         .dependencies
         .iter()
         .filter(|dependency| dependency.dependency_type == "required")
         .filter_map(|dependency| {
-            dependency.project_id.as_ref().map(|project| Target {
-                project: project.clone(),
-                version_id: dependency.version_id.clone(),
+            let project = dependency.project_id.clone().unwrap_or_default();
+            let version_id = dependency.version_id.clone();
+            if project.is_empty() && version_id.is_none() {
+                return None;
+            }
+            Some(Target {
+                project,
+                version_id,
                 dependency: true,
                 replace: false,
             })
@@ -1229,9 +1259,12 @@ mod tests {
         )
         .unwrap();
         let dependencies = required_dependencies(&version);
-        assert_eq!(dependencies.len(), 1);
+        assert_eq!(dependencies.len(), 2);
         assert_eq!(dependencies[0].project, "p1");
         assert_eq!(dependencies[0].version_id.as_deref(), Some("v1"));
+        // A version-only dependency is kept; the caller resolves its project.
+        assert!(dependencies[1].project.is_empty());
+        assert_eq!(dependencies[1].version_id.as_deref(), Some("v3"));
     }
 
     #[test]

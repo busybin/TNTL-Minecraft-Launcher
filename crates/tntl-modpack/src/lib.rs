@@ -23,6 +23,10 @@ pub const CLIENT_OVERRIDES_DIR: &str = "client-overrides";
 pub const SERVER_OVERRIDES_DIR: &str = "server-overrides";
 const SUPPORTED_FORMAT: u32 = 1;
 const MAX_INDEX_BYTES: u64 = 8 * 1024 * 1024;
+/// Bounds for sizes published by a pack index. They keep the progress totals
+/// and the accumulated report from overflowing on a hostile manifest.
+const MAX_PACK_FILE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+const MAX_PACK_TOTAL_BYTES: u64 = 16 * 1024 * 1024 * 1024;
 
 #[derive(Debug, Error)]
 pub enum ModpackError {
@@ -183,7 +187,23 @@ fn download_files(
 ) -> Result<PackReport, ModpackError> {
     let mut report = PackReport::default();
     let files_total = files.len();
-    let bytes_total: u64 = files.iter().map(|file| file.file_size).sum();
+    for file in files {
+        if file.file_size > MAX_PACK_FILE_BYTES {
+            return Err(ModpackError::Invalid(format!(
+                "{} is larger than {MAX_PACK_FILE_BYTES} bytes",
+                file.path
+            )));
+        }
+    }
+    let bytes_total = files
+        .iter()
+        .try_fold(0_u64, |sum, file| sum.checked_add(file.file_size))
+        .ok_or_else(|| ModpackError::Invalid("pack file sizes overflow".to_string()))?;
+    if bytes_total > MAX_PACK_TOTAL_BYTES {
+        return Err(ModpackError::Invalid(format!(
+            "pack is larger than {MAX_PACK_TOTAL_BYTES} bytes"
+        )));
+    }
     let mut bytes_done = 0_u64;
     // Two entries that differ only in case land on one file on Windows and
     // macOS; the second would silently replace the first after its `.bak`.
@@ -241,7 +261,7 @@ fn download_files(
         }
         let outcome = http.download(&request, &mut sink)?;
         report.files += 1;
-        bytes_done += file.file_size;
+        bytes_done = bytes_done.saturating_add(file.file_size);
         if matches!(outcome, DownloadOutcome::AlreadyValid) {
             report.skipped += 1;
             progress(PackEvent::Skipped {
@@ -249,7 +269,7 @@ fn download_files(
             });
         } else {
             report.downloaded += 1;
-            report.bytes += file.file_size;
+            report.bytes = report.bytes.saturating_add(file.file_size);
             progress(PackEvent::Installed {
                 path: file.path.clone(),
                 bytes: file.file_size,
@@ -328,6 +348,8 @@ pub struct ExportReport {
 /// assets); copying that into `overrides/` would add hundreds of megabytes the
 /// pack cannot use.
 const EXPORT_SKIP: &[&str] = &[
+    ".trash",
+    ".txn",
     "logs",
     "crash-reports",
     "saves",

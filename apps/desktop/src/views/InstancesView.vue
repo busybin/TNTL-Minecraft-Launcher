@@ -197,7 +197,7 @@ const rest = computed(() => visible.value.filter((instance) => instance !== feat
           <Icon name="package" :size="14" /> {{ t("instances.modpack") }}
         </button>
         <button class="ghost small" @click="$emit('importMc')">
-          <Icon name="folder" :size="13" /> {{ t("instances.import") }}
+          <Icon name="folder" :size="13" /> {{ t("instances.importMc") }}
         </button>
         <button class="ghost small" @click="$emit('importArchive')">
           <Icon name="package" :size="13" /> {{ t("instances.importArchive") }}
@@ -323,7 +323,7 @@ const rest = computed(() => visible.value.filter((instance) => instance !== feat
       <section v-if="rest.length" class="others">
         <header class="section-head">
           <h3>{{ t("instances.all") }}</h3>
-          <span class="count">{{ visible.length }}</span>
+          <span class="count">{{ rest.length }}</span>
         </header>
 
         <div class="grid">

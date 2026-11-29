@@ -5,6 +5,11 @@ edition = "2024"
 publish = false
 license.workspace = true
 
+[features]
+# Only test targets enable this, so local mock servers can exercise the
+# downloader without weakening the allowlist in shipped builds.
+test-urls = []
+
 [dependencies]
 tntl-model = { path = "../tntl-model" }
 tntl-store = { path = "../tntl-store" }

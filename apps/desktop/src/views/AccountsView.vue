@@ -267,7 +267,7 @@ onUnmounted(stopLogin);
           <button v-if="!account.active" class="ghost small" :disabled="busy" @click="use(account)">
             {{ t("accounts.use") }}
           </button>
-          <button class="ghost small" :disabled="busy" @click="openEdit(account)">
+          <button v-if="!account.microsoft" class="ghost small" :disabled="busy" @click="openEdit(account)">
             {{ t("accounts.edit") }}
           </button>
           <button class="ghost small" :disabled="busy" @click="editor = account">

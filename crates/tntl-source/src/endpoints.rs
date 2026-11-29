@@ -28,6 +28,149 @@ pub const JAVA_RUNTIMES: &str =
 pub const ADOPTIUM_API: &str = "https://api.adoptium.net/v3";
 pub const LAUNCHER_NAME: &str = "tntl";
 
+/// Hosts the launcher may contact, from the tables in `docs/02-endpoints.md`.
+/// The browser-only links in that document are listed as well; the client
+/// never requests them itself.
+const ALLOWED_HOSTS: &[&str] = &[
+    "piston-meta.mojang.com",
+    "launchermeta.mojang.com",
+    "piston-data.mojang.com",
+    "launcher.mojang.com",
+    "libraries.minecraft.net",
+    "resources.download.minecraft.net",
+    "api.minecraftservices.com",
+    "login.microsoftonline.com",
+    "login.live.com",
+    "user.auth.xboxlive.com",
+    "xsts.auth.xboxlive.com",
+    "meta.fabricmc.net",
+    "maven.fabricmc.net",
+    "meta.legacyfabric.net",
+    "maven.legacyfabric.net",
+    "meta.quiltmc.org",
+    "maven.quiltmc.org",
+    "maven.minecraftforge.net",
+    "files.minecraftforge.net",
+    "maven.neoforged.net",
+    "repo.spongepowered.org",
+    "repo1.maven.org",
+    "api.modrinth.com",
+    "cdn.modrinth.com",
+    "api.modpacks.ch",
+    "dist.modpacks.ch",
+    "edge.forgecdn.net",
+    "api.curseforge.com",
+    "mediafilez.forgecdn.net",
+    "api.adoptium.net",
+    "api.mojang.com",
+    "sessionserver.mojang.com",
+    "skinsystem.ely.by",
+    "textures.ely.by",
+    "textures.minecraft.net",
+    "api.mineskin.org",
+    "cdn.mineskin.org",
+    "textures.mineskin.org",
+    "api.github.com",
+    "github.com",
+    "objects.githubusercontent.com",
+    "release-assets.githubusercontent.com",
+    "learn.microsoft.com",
+    "console.curseforge.com",
+    "www.curseforge.com",
+    "modrinth.com",
+];
+
+/// Exact, case-insensitive match against the documented host table. A trailing
+/// dot is accepted because it is the same DNS name.
+pub fn allowed_host(host: &str) -> bool {
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    ALLOWED_HOSTS.contains(&host.as_str())
+}
+
+/// Whether the launcher may request `url`.
+///
+/// HTTPS only, an allowlisted domain host, no credentials in the URL, no IP
+/// literal, no port other than the HTTPS default, and no `..` in the raw path.
+/// The last check reads the raw text because the URL parser removes dot
+/// segments before the parsed path is available.
+pub fn safe_url(url: &str) -> bool {
+    let Ok(parsed) = reqwest::Url::parse(url) else {
+        return false;
+    };
+    if parsed.scheme() != "https" || !parsed.has_authority() {
+        return false;
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return false;
+    }
+    let Some(host) = parsed.host_str() else {
+        return false;
+    };
+    if host.is_empty() || host.parse::<std::net::IpAddr>().is_ok() || !allowed_host(host) {
+        return false;
+    }
+    if parsed.port().is_some_and(|port| port != 443) {
+        return false;
+    }
+    let Some(after_scheme) = url.split_once("://").map(|(_, rest)| rest) else {
+        return false;
+    };
+    let raw_path = after_scheme
+        .find(['/', '?', '#'])
+        .map(|index| &after_scheme[index..])
+        .unwrap_or_default();
+    let raw_path = raw_path.split(['?', '#']).next().unwrap_or_default();
+    let decoded = raw_path.replace("%2e", ".").replace("%2E", ".");
+    !decoded.split('/').any(|part| part == "..")
+}
+
 pub fn user_agent() -> String {
     format!("{LAUNCHER_NAME}/{}", env!("CARGO_PKG_VERSION_MAJOR"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn allowlist_matches_documented_hosts_exactly() {
+        for host in [
+            "piston-meta.mojang.com",
+            "libraries.minecraft.net",
+            "resources.download.minecraft.net",
+            "api.minecraftservices.com",
+            "login.microsoftonline.com",
+            "xsts.auth.xboxlive.com",
+            "maven.neoforged.net",
+            "cdn.modrinth.com",
+            "mediafilez.forgecdn.net",
+            "edge.forgecdn.net",
+            "dist.modpacks.ch",
+            "api.adoptium.net",
+            "skinsystem.ely.by",
+            "api.mineskin.org",
+        ] {
+            assert!(allowed_host(host), "{host} must be allowed");
+        }
+        assert!(allowed_host("LIBRARIES.MINECRAFT.NET"));
+        assert!(!allowed_host("evil.example"));
+        assert!(!allowed_host("libraries.minecraft.net.evil.example"));
+        assert!(!allowed_host("cdn.modrinth.com.evil.example"));
+    }
+
+    #[test]
+    fn safe_url_rejects_everything_outside_the_policy() {
+        assert!(safe_url(
+            "https://piston-meta.mojang.com/mc/game/version_manifest_v2.json"
+        ));
+        assert!(safe_url("https://libraries.minecraft.net:443/a.jar"));
+        assert!(!safe_url("http://libraries.minecraft.net/a.jar"));
+        assert!(!safe_url("https://evil.example/a.jar"));
+        assert!(!safe_url("https://user:pass@libraries.minecraft.net/a.jar"));
+        assert!(!safe_url("https://127.0.0.1:8443/a.jar"));
+        assert!(!safe_url("https://[::1]/a.jar"));
+        assert!(!safe_url("https://libraries.minecraft.net:8443/a.jar"));
+        assert!(!safe_url("https://libraries.minecraft.net/a/../b.jar"));
+        assert!(!safe_url("https://libraries.minecraft.net/a/%2e%2e/b.jar"));
+    }
 }

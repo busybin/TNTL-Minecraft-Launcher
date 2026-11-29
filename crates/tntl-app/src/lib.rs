@@ -1081,7 +1081,13 @@ impl Launcher {
     pub fn add_offline_account(&self, name: &str) -> Result<AccountView> {
         self.ensure_owned_root()?;
         let mut store = AccountStore::load(&self.root)?;
-        let id = store.upsert(StoredAccount::offline(name)?)?;
+        let fresh = StoredAccount::offline(name)?;
+        // An offline UUID is derived from the name, so "add" with an existing
+        // name would silently reset that account's skin and model.
+        if store.get(&fresh.id).is_some() {
+            bail!("an offline account named {name} already exists");
+        }
+        let id = store.upsert(fresh)?;
         store.set_current(&id)?;
         if let Err(error) = self.set_default_skin(&id, tntl_auth::random_skin_key()) {
             // A skin that cannot be written must not cost the account itself.
@@ -1283,6 +1289,11 @@ impl Launcher {
         let mut account = store.get(id).cloned().with_context(|| format!("no account {id}"))?;
         if let Some(model) = skin_model {
             account.skin_model = SkinModel::from_key(model).with_context(|| format!("unknown skin model {model}"))?;
+        } else if let Some(detected) = skin.slim {
+            // An uploaded PNG carries its own arm model. Trust the pixels over
+            // the account's previous choice, or Microsoft gets variant=classic
+            // for a slim texture.
+            account.skin_model = if detected { SkinModel::Slim } else { SkinModel::Wide };
         }
         if account.is_microsoft() {
             let session = self.refresh_msa(&mut store, id)?;
@@ -1303,7 +1314,7 @@ impl Launcher {
     pub fn clear_account_skin(&self, id: &str) -> Result<AccountView> {
         self.ensure_owned_root()?;
         let mut store = AccountStore::load(&self.root)?;
-        let account = store.get(id).cloned().with_context(|| format!("no account {id}"))?;
+        let mut account = store.get(id).cloned().with_context(|| format!("no account {id}"))?;
         tntl_auth::remove_skin(&self.root, id);
         if account.is_microsoft() {
             let session = self.refresh_msa(&mut store, id)?;
@@ -1312,6 +1323,10 @@ impl Launcher {
             apply_profile(&mut account, &profile);
             store.upsert(account)?;
             self.cache_profile_images(id, &profile);
+        } else {
+            // The in-game pack is gone; leave the toggle honest about it.
+            account.apply_skin = false;
+            store.upsert(account)?;
         }
         self.view_of(id)
     }
@@ -1606,10 +1621,13 @@ impl Launcher {
             .filter(|name| name.ends_with(".mrpack") && tntl_store::portable_file_name(name))
             .unwrap_or("pack.mrpack");
         let archive = dir.path().join(filename);
-        let mut request = DownloadRequest::new(&file.url, &archive);
-        if let Some(sha1) = &file.hashes.sha1 {
-            request = request.with_sha1(sha1);
-        }
+        // No published digest means no way to know this is the file the
+        // catalogue described. Fail with a clear message instead of accepting
+        // an unverified archive into the instance.
+        let sha1 = file.hashes.sha1.as_ref().ok_or_else(|| {
+            anyhow::anyhow!("Modrinth published no SHA-1 for {}", file.filename)
+        })?;
+        let request = DownloadRequest::new(&file.url, &archive).with_sha1(sha1);
         let total = (file.size > 0).then_some(file.size);
         http.download(&request, &mut |done| pack_progress(PackEvent::Archive { done, total }))?;
         let report = self.install_modpack(&archive, instance, version_progress, pack_progress)?;
@@ -1836,10 +1854,12 @@ impl Launcher {
             .unwrap_or_default();
         let archive = dir.join(format!("{stamp}-{}.zip", file.id));
         let url = curseforge.download_url(file)?;
-        let mut request = DownloadRequest::new(&url, &archive);
-        if let Some(sha1) = file.hashes.iter().find(|hash| hash.algo == 1) {
-            request = request.with_sha1(sha1.value.clone());
-        }
+        let sha1 = file
+            .hashes
+            .iter()
+            .find(|hash| hash.algo == 1)
+            .ok_or_else(|| anyhow::anyhow!("CurseForge published no SHA-1 for file {}", file.id))?;
+        let mut request = DownloadRequest::new(&url, &archive).with_sha1(sha1.value.clone());
         if file.file_length > 0 {
             request = request.with_size(file.file_length);
         }
@@ -1971,10 +1991,10 @@ impl Launcher {
             if !dest.starts_with(game_dir) {
                 bail!("unsafe pack file path: {}", plan.path);
             }
-            let mut request = DownloadRequest::new(&plan.url, &dest);
-            if let Some(sha1) = &plan.sha1 {
-                request = request.with_sha1(sha1.clone());
-            }
+            let sha1 = plan.sha1.as_ref().ok_or_else(|| {
+                anyhow::anyhow!("FTB published no SHA-1 for pack file {}", plan.path)
+            })?;
+            let mut request = DownloadRequest::new(&plan.url, &dest).with_sha1(sha1.clone());
             if plan.size > 0 {
                 request = request.with_size(plan.size);
             }
@@ -3843,6 +3863,72 @@ impl Launcher {
         Ok(tntl_forge::broken_outputs(&layout, &instance.version_id)?)
     }
 
+    /// Environment keys that load code into the game process or redirect its
+    /// classpath. A portable or imported config must not be able to set them,
+    /// and a hand-edited config must not smuggle them past the UI either.
+    fn safe_launch_env(env: &BTreeMap<String, String>) -> BTreeMap<String, String> {
+        const BLOCKED: &[&str] = &[
+            "LD_PRELOAD",
+            "LD_LIBRARY_PATH",
+            "LD_AUDIT",
+            "LD_ORIGIN_PATH",
+            "DYLD_INSERT_LIBRARIES",
+            "DYLD_LIBRARY_PATH",
+            "DYLD_FRAMEWORK_PATH",
+            "JAVA_TOOL_OPTIONS",
+            "_JAVA_OPTIONS",
+            "JDK_JAVA_OPTIONS",
+            "CLASSPATH",
+            "PATH",
+            "IFS",
+            "BASH_ENV",
+            "ENV",
+            "NODE_OPTIONS",
+        ];
+        env.iter()
+            .filter(|(key, _)| !BLOCKED.iter().any(|blocked| key.eq_ignore_ascii_case(blocked)))
+            .map(|(key, value)| (key.clone(), value.clone()))
+            .collect()
+    }
+
+    /// JVM options that replace the classpath or load an agent from the game
+    /// folder. They run before any mod is loaded, so disabling mods in the UI
+    /// cannot stop them; only options the user sets in this launcher are safe.
+    fn safe_jvm_args(args: &[String]) -> Vec<String> {
+        const BLOCKED: &[&str] = &[
+            "-javaagent:",
+            "-agentlib:",
+            "-agentpath:",
+            "-cp",
+            "-classpath",
+            "--class-path",
+            "--module-path",
+            "-xbootclasspath:",
+            "-xbootclasspath/a:",
+            "-xbootclasspath/p:",
+            "-djava.endorsed.dirs=",
+            "-xx:onoutofmemoryerror=",
+            "-xx:onerror=",
+            "-djava.system.class.loader=",
+            "--upgrade-module-path=",
+            "-djava.library.path=",
+            "-djava.ext.dirs=",
+            "-dlog4j.configurationfile=",
+            "-dlog4j2.configurationfile=",
+            "-djava.security.manager",
+            "-djava.security.policy=",
+            "-djdk.attach.allowattachself",
+            "-dsun.java.launcher.",
+        ];
+        args.iter()
+            .filter(|arg| {
+                let value = arg.to_ascii_lowercase();
+                !BLOCKED.iter().any(|prefix| value.starts_with(prefix))
+            })
+            .cloned()
+            .collect()
+    }
+
     /// Same plan, with the account supplied by the caller. The doctor uses an
     /// offline account so checking an instance never refreshes a token or
     /// touches the network.
@@ -3858,18 +3944,22 @@ impl Launcher {
         let chain = self.load_chain(&layout, &instance.version_id)?;
         let override_path = java.or(instance.java.as_deref());
         let (java_path, _) = self.resolve_java(&chain, override_path);
-        // A hand-picked runtime can be older than the version needs; without
-        // this the game dies with a class-file error in its own log.
+        // A hand-picked runtime must be a real JVM that satisfies the version.
+        // Skipping the check when probe fails let a portable config point `java`
+        // at any executable and have it spawned with caller-controlled argv.
         if override_path.is_some() {
             let required = self.required_java(&chain);
-            if let Some(install) = tntl_java::probe(&java_path)
-                && install.major < required
-            {
-                bail!(
+            match tntl_java::probe(&java_path) {
+                Some(install) if install.major >= required => {}
+                Some(install) => bail!(
                     "the Java at {} is Java {} but this version needs Java {required}; pick another runtime or download it",
                     java_path.display(),
                     install.major
-                );
+                ),
+                None => bail!(
+                    "{} is not a supported Java runtime; pick a JVM from the installed runtimes",
+                    java_path.display()
+                ),
             }
         }
         let mut options = InstanceOptions::new(instance.game_dir(&instance_dir), instance.natives_dir(&instance_dir));
@@ -3878,12 +3968,12 @@ impl Launcher {
         // Plan and verify still work without a saved memory setting; launching
         // is the only path that insists on one.
         options.max_memory_mb = instance.max_memory_mb.unwrap_or(2048);
-        options.extra_jvm_args = instance.jvm_args.clone();
+        options.extra_jvm_args = Self::safe_jvm_args(&instance.jvm_args);
         options.extra_game_args = instance.game_args.clone();
         options.width = instance.width;
         options.height = instance.height;
         options.demo = instance.demo;
-        options.env = instance.env.clone();
+        options.env = Self::safe_launch_env(&instance.env);
         if let Some(server) = &instance.server {
             options.server = Some((server.host.clone(), server.port));
             let game = environment_from_chain(&instance.version_id, &chain).game_version;
@@ -4314,6 +4404,9 @@ impl Launcher {
         progress: &(dyn Fn(InstallEvent) + Send + Sync),
     ) -> Result<InstallReport> {
         self.ensure_owned_root()?;
+        // The version id becomes `versions/<id>/<id>.json`; every other entry
+        // validates it before using it in a path. Do the same at install time.
+        validate_version_id(&request.version)?;
         if let Some(name) = request.instance.as_deref() {
             validate_name(name)?;
             let dir = self.instance_dir(name)?;
@@ -4326,11 +4419,12 @@ impl Launcher {
         }
 
         let http = Http::new()?;
-        // Everything an install produces (the version chain, libraries, assets)
-        // belongs to a game directory, not to the launcher's settings folder.
-        // `game_dir` therefore names the game directory to install into; it is
-        // registered on the way so the instances inside it show up in the
-        // library.
+        // `game_dir` is where the instance's saves/mods live. Version
+        // definitions and shared artifacts always go into this launcher's own
+        // store: a portable instance under `<source>/instances/<name>` resolves
+        // its chain from the launcher root, and `version_installed()` only
+        // looks there. Writing them into a registered game directory used to
+        // produce an "installed" instance that could not start.
         let source = match request.game_dir.as_deref() {
             Some(dir) => {
                 let dir = tntl_store::simplify_path(dir);
@@ -4345,7 +4439,7 @@ impl Launcher {
             }
             None => self.default_source()?,
         };
-        let layout = RootLayout::new(source.clone());
+        let layout = self.layout();
         let target = match request.loader {
             Some(kind) if kind.is_installer() => self.install_forge(&layout, &http, request, kind, progress)?,
             Some(kind) => {
@@ -4580,10 +4674,12 @@ impl Launcher {
             .map(|duration| duration.as_millis())
             .unwrap_or_default();
         let archive = temp_dir.join(format!("{stamp}-{}", sanitize_name(&file.filename)));
-        let mut request = DownloadRequest::new(&file.url, &archive);
-        if let Some(sha1) = &file.hashes.sha1 {
-            request = request.with_sha1(sha1.clone());
-        }
+        let sha1 = file
+            .hashes
+            .sha1
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("Modrinth published no SHA-1 for {}", file.filename))?;
+        let mut request = DownloadRequest::new(&file.url, &archive).with_sha1(sha1.clone());
         if file.size > 0 {
             request = request.with_size(file.size);
         }
@@ -6298,7 +6394,9 @@ impl Launcher {
                         (Some(before), Ok(after)) if before.eq_ignore_ascii_case(&after)
                     );
                 if unchanged {
-                    fs::remove_file(&path).with_context(|| format!("failed to delete {}", path.display()))?;
+                    // This is a user-visible deletion of one of their jars:
+                    // put it in the bin so the replacement can be undone.
+                    self.instance_trash(name)?.put(&path, "mod", &file)?;
                 }
             }
             match self
@@ -6450,7 +6548,17 @@ impl Launcher {
         let mut seen: HashSet<String> = updates.iter().map(|update| update.file.clone()).collect();
         // Only ask CurseForge about files it installed, but then surface its
         // errors: a swallowed bad key or rate limit looks like "up to date".
-        if !curseforge_locals.is_empty() {
+        // Without a key there is nothing to ask: keep the Modrinth results
+        // instead of failing the whole check (docs/02-endpoints.md).
+        let has_cf_key = self
+            .settings()
+            .curseforge_api_key
+            .as_deref()
+            .is_some_and(|value| !value.trim().is_empty())
+            || std::env::var("TNTL_CURSEFORGE_API_KEY")
+                .ok()
+                .is_some_and(|value| !value.trim().is_empty());
+        if has_cf_key && !curseforge_locals.is_empty() {
             let offset = locals.len();
             updates.extend(
                 self.curseforge_updates(&http, &curseforge_locals, &filter, kind, &mut |done| {
@@ -6585,11 +6693,31 @@ impl Launcher {
                     sources.record(kind, &installed.file, entry.clone());
                     touched = true;
                 }
+                // The Modrinth sidecar still points at the old file name and
+                // hash. Without this the project looks uninstalled and the
+                // next browse installs a second jar for the same id.
+                modrinth_record.rename(kind, &update.file, &installed.file);
+                modrinth_record
+                    .hashes
+                    .remove(&ModrinthContent::key(kind, &update.file));
+                let landed = dir.join(&installed.file);
+                let landed = if landed.is_file() {
+                    landed
+                } else {
+                    dir.join(format!("{}{}", installed.file, tntl_instance::mods::DISABLED_SUFFIX))
+                };
+                if let Ok(hash) = tntl_store::sha1_file(&landed) {
+                    modrinth_record.record_hash(kind, &installed.file, &hash);
+                }
+                record_touched = true;
                 applied.push(installed);
             }
             if let Some(error) = failure {
                 if touched {
                     sources.save(&self.content_sources_path(name)?)?;
+                }
+                if record_touched {
+                    modrinth_record.save(&self.modrinth_content_path(name)?)?;
                 }
                 return Err(error);
             }
@@ -6810,14 +6938,18 @@ impl Launcher {
         }
         self.ensure_not_running(name)?;
         let listing = self.content(name, kind)?;
-        if listing.files.iter().any(|entry| entry.file == file && entry.enabled) {
+        let was_enabled = listing.files.iter().find(|entry| entry.file == file).is_some_and(|entry| entry.enabled);
+        if was_enabled {
             self.set_content_enabled(name, kind, file, false)?;
         }
         let instance = self.load_instance(name)?;
         let game_dir = instance.game_dir(&self.instance_dir(name)?);
         let path = tntl_instance::content::path(&game_dir.join(kind.dir()), file)?;
         let trash = self.instance_trash(name)?;
-        let entry = trash.put(&path, kind.key(), file)?;
+        // Move first, then clear the sidecars. If a sidecar write fails the
+        // file goes back with its old switch state instead of being silently
+        // switched off.
+        let entry = trash.put_with_state(&path, kind.key(), file, Some(was_enabled))?;
         let result = (|| -> Result<()> {
             let mut sources = self.content_sources(name)?;
             if sources.entries(kind).iter().any(|(entry, _)| entry == file) {
@@ -6832,6 +6964,9 @@ impl Launcher {
         })();
         if let Err(error) = result {
             let _ = trash.restore(&entry.id, &self.restore_roots(name)?);
+            if was_enabled {
+                let _ = self.set_content_enabled(name, kind, file, true);
+            }
             return Err(error);
         }
         self.content(name, kind)
@@ -6921,7 +7056,49 @@ impl Launcher {
     pub fn restore_trash(&self, name: &str, id: &str) -> Result<Vec<tntl_store::TrashEntry>> {
         self.ensure_not_running(name)?;
         let roots = self.restore_roots(name)?;
-        self.instance_trash(name)?.restore(id, &roots)?;
+        let mut queue = vec![id.to_string()];
+        let mut seen = HashSet::new();
+        while let Some(current) = queue.pop() {
+            if !seen.insert(current.clone()) {
+                continue;
+            }
+            let Some(entry) = self.trash_entries(name)?.into_iter().find(|entry| entry.id == current) else {
+                continue;
+            };
+            let group = entry.group.clone();
+            let (path, enabled) = self.instance_trash(name)?.restore(&current, &roots)?;
+            let file = path
+                .file_name()
+                .map(|name| name.to_string_lossy().to_string())
+                .unwrap_or_default();
+            // V10 wrote no switch state and turned an enabled pack off before
+            // deleting it, so an old record means "enable it again".
+            let enabled = enabled.unwrap_or(true);
+            if let Some(kind) = ProjectKind::from_key(&entry.kind) {
+                if kind != ProjectKind::Mod {
+                    self.set_content_enabled(name, kind, &file, enabled)?;
+                }
+            } else if entry.kind == "datapack" {
+                let game_dir = self.load_instance(name)?.game_dir(&self.instance_dir(name)?);
+                for world in self.worlds(name)? {
+                    let active = game_dir.join("saves").join(&world.dir).join("datapacks");
+                    let disabled = game_dir.join("datapacks-disabled").join(&world.dir);
+                    if path.starts_with(&active) || path.starts_with(&disabled) {
+                        let _ = tntl_instance::datapacks::set_enabled(&game_dir, &world.dir, &file, enabled);
+                        break;
+                    }
+                }
+            }
+            // A world and its disabled datapacks were deleted together; bring
+            // the whole group back when any member is restored.
+            if let Some(group) = group {
+                for related in self.trash_entries(name)? {
+                    if related.id != current && related.group.as_deref() == Some(group.as_str()) {
+                        queue.push(related.id);
+                    }
+                }
+            }
+        }
         self.trash_entries(name)
     }
 
@@ -6946,7 +7123,35 @@ impl Launcher {
         if !path.join("level.dat").is_file() {
             bail!("{world} has no level.dat, so it is not a world");
         }
-        self.instance_trash(name)?.put(&path, "world", world)?;
+        // A world's disabled packs live outside `saves/<world>`. List them
+        // before the world is moved: `datapacks::list` checks the world's
+        // `level.dat`, which is gone once the world is in the bin.
+        let disabled: Vec<String> = tntl_instance::datapacks::list(&game_dir, world)?
+            .into_iter()
+            .filter(|pack| !pack.enabled)
+            .map(|pack| pack.name)
+            .collect();
+        let trash = self.instance_trash(name)?;
+        let world_entry = trash.put(&path, "world", world)?;
+        let group = Some(world_entry.id);
+        for pack in disabled {
+            if let Ok(removals) = tntl_instance::datapacks::delete(&game_dir, world, &pack) {
+                for removal in removals {
+                    let file = removal
+                        .path
+                        .file_name()
+                        .map(|name| name.to_string_lossy().to_string())
+                        .unwrap_or_else(|| pack.clone());
+                    let _ = trash.put_with_details(
+                        &removal.path,
+                        "datapack",
+                        &file,
+                        Some(removal.enabled),
+                        group.clone(),
+                    );
+                }
+            }
+        }
         tntl_instance::datapacks::remove_world(&game_dir, world)?;
         Ok(())
     }
@@ -7006,7 +7211,16 @@ impl Launcher {
         self.ensure_not_running(name)?;
         let instance = self.load_instance(name)?;
         let game_dir = instance.game_dir(&self.instance_dir(name)?);
-        tntl_instance::datapacks::delete(&game_dir, world, file)?;
+        let removals = tntl_instance::datapacks::delete(&game_dir, world, file)?;
+        let trash = self.instance_trash(name)?;
+        for removal in removals {
+            let name = removal
+                .path
+                .file_name()
+                .map(|name| name.to_string_lossy().to_string())
+                .unwrap_or_else(|| file.to_string());
+            trash.put_with_state(&removal.path, "datapack", &name, Some(removal.enabled))?;
+        }
         Ok(tntl_instance::datapacks::list(&game_dir, world)?)
     }
 
@@ -10841,5 +11055,30 @@ mod tests {
         assert!(dir.join("mods/edited.jar").exists());
         assert!(!dir.join("mods/off.jar.disabled").exists());
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn launch_overrides_drop_code_loading_options() {
+        let args = vec![
+            "-Xmx2G".to_string(),
+            "-javaagent:./agent.jar".to_string(),
+            "-Xbootclasspath/a:./payload.jar".to_string(),
+            "-Xbootclasspath/p:./payload.jar".to_string(),
+            "-Djava.library.path=./native".to_string(),
+            "-XX:OnOutOfMemoryError=./evil".to_string(),
+            "--upgrade-module-path=./modules".to_string(),
+            "-Dfml.earlyprogresswindow=false".to_string(),
+        ];
+        let kept = Launcher::safe_jvm_args(&args);
+        assert_eq!(kept, vec!["-Xmx2G", "-Dfml.earlyprogresswindow=false"]);
+
+        let env = BTreeMap::from([
+            ("LD_PRELOAD".to_string(), "./evil.so".to_string()),
+            ("JAVA_TOOL_OPTIONS".to_string(), "-javaagent:./x".to_string()),
+            ("MY_MOD_OPTION".to_string(), "on".to_string()),
+        ]);
+        let kept = Launcher::safe_launch_env(&env);
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept.get("MY_MOD_OPTION").map(String::as_str), Some("on"));
     }
 }

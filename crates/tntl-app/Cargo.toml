@@ -38,3 +38,4 @@ sysinfo = { version = "0.35", default-features = false, features = ["system"] }
 
 [dev-dependencies]
 zip.workspace = true
+tntl-source = { path = "../tntl-source", features = ["test-urls"] }

@@ -120,7 +120,8 @@ async function run() {
       emit("imported", report.added, report.failures);
       return;
     }
-    const single = selected.value[0] ?? version.value.trim() ?? null;
+    // An empty input means "detect from the log", not "install version ''".
+    const single = selected.value[0] || version.value.trim() || null;
     const imported = await api.importInstance(
       target,
       name.value.trim() || null,
