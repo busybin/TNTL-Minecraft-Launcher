@@ -70,7 +70,7 @@ Build bundles with the source path remapped, so the binary is reproducible and
 does not embed the builder's absolute paths:
 
 ```sh
-export RUSTFLAGS="--remap-path-prefix=$HOME=/build --remap-path-prefix=$HOME/.cargo=/cargo"
+export RUSTFLAGS="--remap-path-prefix=<home>=/build --remap-path-prefix=<home>/.cargo=/cargo"
 cd apps/desktop && pnpm tauri build
 ```
 
