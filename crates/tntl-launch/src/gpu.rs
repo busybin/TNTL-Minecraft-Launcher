@@ -248,8 +248,7 @@ mod tests {
         }
     }
 
-    /// A two-GPU layout: X on the iGPU, the
-    /// discrete card idle.
+    /// A two-GPU layout: X on the integrated card, the discrete one idle.
     fn igpu_primary() -> Graphics {
         Graphics {
             cards: vec![
@@ -331,8 +330,8 @@ mod tests {
 
     #[test]
     fn parses_the_real_providers_line() {
-        // Shape of an `xrandr --listproviders` line. The count
-        // is the third token, which a "first token" parser reads as `number`.
+        // Shape of an `xrandr --listproviders` line. The count is the third
+        // token, which a "first token" parser reads as `number`.
         assert_eq!(parse_provider_count(" number : 2"), Some(2));
         assert_eq!(parse_provider_count(" 1"), Some(1));
         assert_eq!(parse_provider_count(" number : 3 "), Some(3));
