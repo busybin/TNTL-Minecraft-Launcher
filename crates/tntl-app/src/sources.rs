@@ -285,7 +285,7 @@ mod tests {
         file(root, "versions/1.21.1-NeoForge/1.21.1-NeoForge.json");
         file(root, "versions/1.21.1-NeoForge/options.txt");
         dir(root, "versions/1.21.1-NeoForge/saves");
-        file(root, "versions/1.21.1-neoforge/mods/example.jar");
+        file(root, "versions/1.21.1-lite/mods/example.jar");
         // The installation root itself looks like an instance (`options.txt`),
         // which must not make it one.
         file(root, "options.txt");
@@ -294,7 +294,7 @@ mod tests {
             .into_iter()
             .map(|entry| entry.dir.file_name().unwrap().to_string_lossy().to_string())
             .collect();
-        assert_eq!(found, vec!["1.21.1-NeoForge", "1.21.1-neoforge"]);
+        assert_eq!(found, vec!["1.21.1-NeoForge", "1.21.1-lite"]);
     }
 
     #[test]

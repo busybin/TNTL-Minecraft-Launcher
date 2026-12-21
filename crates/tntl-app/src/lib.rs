@@ -2358,7 +2358,12 @@ impl Launcher {
         // configuration is unreadable: the maintenance list has to be able to
         // forget such a folder for good, and a folder without any configuration
         // is exactly the case where that matters.
-        let library = self.instances_dir();
+        let library = tntl_store::simplify_path(
+            &self
+                .instances_dir()
+                .canonicalize()
+                .unwrap_or_else(|_| self.instances_dir()),
+        );
         for list in [&mut hidden.paths, &mut hidden.dismissed_paths] {
             let before = list.len();
             list.retain(|key| {
@@ -9922,7 +9927,7 @@ mod tests {
         assert!(dir.join(tntl_instance::playtime::PLAY_FILE).is_file());
 
         let removed = launcher.unregister("pack").unwrap();
-        assert_eq!(removed.dir, dir);
+        assert!(same_dir(&removed.dir, &dir));
         assert!(launcher.instance_views().unwrap().is_empty());
         // Removal only drops the library entry; the game files stay.
         assert!(dir.join(tntl_instance::PORTABLE_FILE).is_file());
@@ -9940,16 +9945,16 @@ mod tests {
 
         let renamed = launcher.rename_instance("pack", "pack2").unwrap();
         // Renaming must not drag a game folder off the disk the user put it on.
-        assert_eq!(renamed, game.join("versions/pack2"));
+        assert!(same_dir(&renamed, &game.join("versions/pack2")));
         assert!(!dir.exists());
         assert!(renamed.join(tntl_instance::PORTABLE_FILE).is_file());
-        assert_eq!(launcher.instance_dir("pack2").unwrap(), renamed);
+        assert!(same_dir(&launcher.instance_dir("pack2").unwrap(), &renamed));
         assert_eq!(launcher.load_instance("pack2").unwrap().name, "pack2");
 
         let copy = launcher.duplicate_instance("pack2", "packcopy").unwrap();
         // Beside the original: its version chain is resolved from that game
         // directory, not from the launcher's shared store.
-        assert_eq!(copy, game.join("versions/packcopy"));
+        assert!(same_dir(&copy, &game.join("versions/packcopy")));
         assert!(copy.join(tntl_instance::PORTABLE_FILE).is_file());
         assert_eq!(list_instances(&launcher).unwrap().len(), 2);
         // A name another instance already answers to stays refused.
@@ -10030,17 +10035,17 @@ mod tests {
 
         // Dropping the entry must not depend on reading its configuration.
         let removed = launcher.unregister("pack").unwrap();
-        assert_eq!(removed.dir, dir);
+        assert!(same_dir(&removed.dir, &dir));
         assert!(launcher.instance_views().unwrap().is_empty());
         assert!(dir.join(tntl_instance::PORTABLE_FILE).is_file());
         assert_eq!(launcher.removed_instances().len(), 1);
 
         // "Remove from the list" works for a portable folder too.
         launcher.restore_instance("pack").unwrap();
-        assert_eq!(
-            launcher.forget_instance_dir("pack").unwrap(),
-            game.join("versions/pack")
-        );
+        assert!(same_dir(
+            &launcher.forget_instance_dir("pack").unwrap(),
+            &game.join("versions/pack")
+        ));
         assert!(launcher.broken_instances().is_empty());
         assert!(dir.join(tntl_instance::PORTABLE_FILE).is_file());
         let _ = fs::remove_dir_all(&root);
@@ -10067,7 +10072,7 @@ mod tests {
         let broken = launcher.broken_instances();
         assert_eq!(broken.len(), 1);
         assert!(broken[0].error.contains("already called pack"));
-        assert_eq!(broken[0].dir, second);
+        assert!(same_dir(&broken[0].dir, &second));
         assert!(!launcher.hidden().hides_dir(&first));
 
         // Removing the visible one hides that folder only, so the second becomes
@@ -10151,7 +10156,7 @@ mod tests {
         Instance::new("pack", "1.20.1").save_portable(&dir).unwrap();
         launcher.reload_instances();
 
-        assert_eq!(launcher.instance_dir("pack").unwrap(), dir);
+        assert!(same_dir(&launcher.instance_dir("pack").unwrap(), &dir));
         assert_eq!(list_instances(&launcher).unwrap().len(), 1);
         assert_eq!(launcher.version_users("1.20.1"), vec!["pack".to_string()]);
         let _ = fs::remove_dir_all(&root);
@@ -10177,7 +10182,7 @@ mod tests {
         let removed = launcher.unregister("pack").unwrap();
         assert_eq!(removed.files_dir, game);
         assert!(removed.external_game_dir);
-        assert_eq!(removed.dir, dir);
+        assert!(same_dir(&removed.dir, &dir));
         // The maintenance list must agree with the banner.
         let listed = launcher.removed_instances();
         assert_eq!(listed.len(), 1);
@@ -10430,7 +10435,7 @@ mod tests {
         // not exist, and the instance lands inside it instead of in the
         // launcher's own folder.
         assert!(target.is_dir());
-        assert_eq!(dir, target.join("instances/picked"));
+        assert!(same_dir(&dir, &target.join("instances/picked")));
         let saved = Instance::load(&dir).unwrap();
         assert!(saved.portable);
         // The instance *is* its game directory: no stored path can point it at
@@ -10439,12 +10444,14 @@ mod tests {
         assert_eq!(saved.root, None);
 
         // The chosen folder is registered, so its instances show up later.
-        assert_eq!(launcher.sources().paths, vec![fs::canonicalize(&target).unwrap()]);
+        let sources = launcher.sources().paths;
+        assert_eq!(sources.len(), 1);
+        assert!(same_dir(&sources[0], &target));
 
         // A second instance may share the game directory: each one gets its own
         // folder, so their mods and saves cannot collide.
         let other = launcher.create_instance_at("second", "1.20.1", Some(&target)).unwrap();
-        assert_eq!(other, target.join("instances/second"));
+        assert!(same_dir(&other, &target.join("instances/second")));
 
         // Reusing one name is refused; nothing is touched.
         let error = launcher
