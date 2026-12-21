@@ -1016,12 +1016,12 @@ mod tests {
         // `shaderpacks/`; it is not a pack and must not be listed as one.
         let dir = temp_dir("list");
         fs::write(dir.join("pack.zip"), b"zip").unwrap();
-        fs::write(dir.join("PACK.ZIP"), b"zip").unwrap();
+        fs::write(dir.join("other.ZIP"), b"zip").unwrap();
         fs::write(dir.join("error-logs.txt"), b"txt").unwrap();
         fs::create_dir_all(dir.join("unzipped")).unwrap();
         assert_eq!(
             list(&dir).unwrap(),
-            vec!["PACK.ZIP".to_string(), "pack.zip".to_string(), "unzipped".to_string()]
+            vec!["other.ZIP".to_string(), "pack.zip".to_string(), "unzipped".to_string()]
         );
         fs::remove_dir_all(dir).unwrap();
     }
